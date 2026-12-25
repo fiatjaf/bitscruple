@@ -666,6 +666,30 @@ fn reorg_reaccept_unindex_drops_relay_and_records_adjusted_weight() {
     );
 }
 
+/// A block's tx that comes back in a reorg displaces the pool tx that spent
+/// the same coin. The displaced tx leaves the address index and the
+/// unbroadcast set with it.
+#[test]
+fn reorg_reaccept_unindexes_the_tx_it_replaces() {
+    let (_store, _mp, _q, cbs, hub) = pad_relay_hub(12);
+    let old_spk = ScriptBuf::from_bytes(vec![0x52]);
+    let old = spend_true(cbs[0], 1_000, old_spk.clone());
+    let old_id = old.compute_txid();
+    hub.admit(&old).unwrap();
+    hub.note_unbroadcast(old_id);
+    let sh = rbitcoin_store::script_hash(old_spk.as_bytes());
+    assert!(hub.scripthash_indexes_tx(&sh, &old_id));
+    assert_eq!(hub.unbroadcast_count(), 1);
+
+    let back = spend_true(cbs[0], 100_000, op_true_script());
+    assert_eq!(hub.reorg_reaccept(std::slice::from_ref(&back)), 1);
+    assert!(hub.contains(&back.compute_txid()));
+    assert!(!hub.contains(&old_id));
+    assert!(!hub.scripthash_indexes_tx(&sh, &old_id));
+    assert!(hub.scripthash_mempool(&sh).is_empty());
+    assert_eq!(hub.unbroadcast_count(), 0);
+}
+
 /// A disconnected block's cheap parent comes back before its paying child.
 /// Core `MaybeUpdateMempoolForReorg` bypasses the size limit and trims once,
 /// so the pair displaces cheaper residents and the parent is not lost first.

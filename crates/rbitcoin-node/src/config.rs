@@ -1987,8 +1987,10 @@ impl NodeConfig {
             "rpc" => self.rpc.socket = conf_bool("rpc", val)?,
             "rpc_listen" => {
                 self.rpc.socket = true;
+                self.rpc.listen_default = val.is_empty();
                 if val.is_empty() {
-                    self.rpc.listen_default = true;
+                    // The default is loopback, not an address set before it.
+                    self.rpc.listen = None;
                 } else {
                     self.rpc.listen = Some(
                         val.parse()

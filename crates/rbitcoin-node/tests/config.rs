@@ -815,6 +815,15 @@ fn conf_keys_parse_and_error_paths() {
     assert!(cfg.listen.electrum.is_some());
     assert!(cfg.listen.esplora.is_some());
     assert!(cfg.rpc.listen.is_some());
+    // The command line is applied after the file. A bare flag means the
+    // default, and a later address replaces it.
+    cfg.apply_kv("rpc_listen", "0.0.0.0:9000").unwrap();
+    cfg.apply_kv("rpc_listen", "").unwrap();
+    cfg.resolve_listen_defaults();
+    assert_eq!(cfg.rpc.listen, Some("127.0.0.1:18443".parse().unwrap()));
+    cfg.apply_kv("rpc_listen", "0.0.0.0:9000").unwrap();
+    cfg.resolve_listen_defaults();
+    assert_eq!(cfg.rpc.listen, Some("0.0.0.0:9000".parse().unwrap()));
     assert_eq!(cfg.milestone_height, 100);
     assert_eq!(cfg.listen.max_outbound, 8);
     assert_eq!(cfg.listen.max_inbound, 32);

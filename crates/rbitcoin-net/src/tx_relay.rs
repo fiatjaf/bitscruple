@@ -7922,6 +7922,7 @@ impl MempoolHub {
         };
         let prevouts = match committed.result {
             Ok(r) => {
+                self.unindex_replaced(&r);
                 self.unindex_evicted(&r.evicted);
                 committed.prevouts
             }
