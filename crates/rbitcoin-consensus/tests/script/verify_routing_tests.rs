@@ -240,8 +240,6 @@ fn taproot_inactive_is_anyone_can_spend() {
         );
         let flags = rbitcoin_consensus::block::ScriptVerifyFlags {
             taproot_active: false,
-            p2mr_active: false,
-            tapscript_c2_active: false,
             ..super::standard_flags()
         };
         ScriptCheckJob::with_txid(txid, prevouts, tx, flags)
@@ -547,8 +545,6 @@ fn bip16_inactive_treats_p2sh_as_bare() {
             bip66_active: false,
             bip16_active: false,
             taproot_active: false,
-            p2mr_active: false,
-            tapscript_c2_active: false,
             ..super::standard_flags()
         };
         ScriptCheckJob::with_txid(txid, prevouts, tx, flags)

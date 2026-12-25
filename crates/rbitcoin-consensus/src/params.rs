@@ -44,9 +44,6 @@ pub struct ChainParams {
     /// BIP 54 consensus cleanup. A proposal that Bitcoin hasn't activated, so no
     /// network has it.
     pub enforce_bip54: bool,
-    /// Hashstone: the P2MR (BIP 360) and leaf version 0xc2 (bip-tapscript-c2)
-    /// drafts. Only plain regtest has them.
-    pub hashstone: bool,
     /// Scruple sidechain rules instead of Bitcoin's proof of work and subsidy
     /// (`None` = plain Bitcoin). Set by [`ChainParams::into_sidechain`].
     pub sidechain: Option<crate::sidechain::SidechainParams>,
@@ -67,7 +64,6 @@ impl ChainParams {
         self.btc.pow_target_spacing = u64::from(crate::sidechain::BLOCK_TIME_SECS);
         self.btc.no_pow_retargeting = false;
         self.btc.allow_min_difficulty_blocks = false;
-        self.hashstone = false;
         self.sidechain = Some(sidechain);
         self
     }
@@ -81,7 +77,6 @@ impl ChainParams {
         Self {
             pow_limit: Target::MAX_ATTAINABLE_REGTEST,
             btc,
-            hashstone: true,
             ..Self::mainnet_rules(Network::Regtest)
         }
     }
@@ -102,7 +97,6 @@ impl ChainParams {
             regtest_pow_bits_overlay: None,
             regtest_retarget: None,
             enforce_bip54: false,
-            hashstone: false,
             sidechain: None,
         }
     }

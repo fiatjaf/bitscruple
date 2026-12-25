@@ -154,7 +154,7 @@ pub fn assemble_block_prevouts(
     ConfirmError,
 > {
     assemble_prevout_guards(block, archived_tx_fks, create_txids)?;
-    let flags = rbitcoin_consensus::block::ScriptVerifyFlags::consensus(ctx.params);
+    let flags = rbitcoin_consensus::block::ScriptVerifyFlags::consensus();
 
     let n_tx = block.txdata.len();
     let mut txid_index: TxidMap<usize> =

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use libfuzzer_sys::fuzz_target;
 use rbitcoin_consensus::Milestone;
 use rbitcoin_fuzz::tmp_dir;
-use rbitcoin_fuzz::{check_diff_env, diff_regtest_params, store_reorg_round};
+use rbitcoin_fuzz::{check_diff_env, store_reorg_round};
 use rbitcoin_net::ChainHub;
 use rbitcoin_query::Query;
 
@@ -40,7 +40,7 @@ fn open_base() -> Base {
     let q = Query::open_or_create_tiny(&store).unwrap_or_else(|e| {
         harness_failure(&format!("query open: {e}"));
     });
-    let hub = ChainHub::new(q, diff_regtest_params(), Milestone::NONE);
+    let hub = ChainHub::new(q, ChainParams::regtest(), Milestone::NONE);
     hub.ensure_genesis()
         .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));
     Base { hub, store }

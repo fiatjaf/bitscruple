@@ -1532,7 +1532,6 @@ dependencies = [
  "bitcoin",
  "bitcoin_hashes 0.14.101",
  "loom",
- "rbitcoin-p521",
  "rbitcoin-primitives",
  "shuttle",
 ]
@@ -1604,13 +1603,6 @@ dependencies = [
  "serde_json",
  "socket2",
  "tokio",
-]
-
-[[package]]
-name = "rbitcoin-p521"
-version = "0.10.99"
-dependencies = [
- "cc",
 ]
 
 [[package]]

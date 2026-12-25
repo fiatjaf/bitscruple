@@ -2028,9 +2028,6 @@ pub fn buried_deployments(params: &rbitcoin_consensus::ChainParams) -> Value {
     if params.enforce_bip54 {
         names.push("consensuscleanup");
     }
-    if params.hashstone {
-        names.push("hashstone");
-    }
     let row = json!({ "type": "buried", "height": 1, "active": true });
     names.into_iter().map(|name| (name, row.clone())).collect()
 }

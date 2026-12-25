@@ -120,9 +120,6 @@ pub fn verify_key_path(
 
 #[doc(hidden)]
 pub const TAPSCRIPT_LEAF: u8 = 0xc0;
-/// The leaf version of bip-tapscript-c2 (draft).
-#[doc(hidden)]
-pub const TAPSCRIPT_C2_LEAF: u8 = 0xc2;
 #[doc(hidden)]
 pub const CONTROL_BASE: usize = 33;
 #[doc(hidden)]
@@ -262,8 +259,7 @@ pub fn verify_script_path(
 }
 
 /// Run the `script` of a leaf of version `leaf` on `items`, the witness
-/// without the script, the control block and the annex: BIP342 for 0xc0, and
-/// bip-tapscript-c2 for 0xc2 once it is active.
+/// without the script, the control block and the annex: BIP342 for 0xc0.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)] // spent output is passed in; verify does not resolve it again
 pub fn run_tapleaf(
@@ -281,7 +277,6 @@ pub fn run_tapleaf(
 ) -> Result<(), ConsensusError> {
     let sig_version = match leaf {
         TAPSCRIPT_LEAF => SigVersion::TapScript,
-        TAPSCRIPT_C2_LEAF if job.tapscript_c2_active => SigVersion::TapScriptC2,
         // Unknown leaf versions are valid consensus spends. The script is not run.
         // DISCOURAGE_UPGRADABLE_TAPROOT_VERSION is standardness. Confirm never sets it.
         _ => return Ok(()),

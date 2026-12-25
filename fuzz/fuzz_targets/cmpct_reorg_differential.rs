@@ -7,8 +7,8 @@ use std::sync::OnceLock;
 use libfuzzer_sys::fuzz_target;
 use rbitcoin_consensus::Milestone;
 use rbitcoin_fuzz::{
-    check_diff_env, compare_cmpct_reorg_one, diff_regtest_params, mine_diff_pad, mine_diff_stem,
-    submit_pad_to_oracle, CompareOne, DiffPad, DIFF_MATURE_PAD_HEIGHT,
+    check_diff_env, compare_cmpct_reorg_one, mine_diff_pad, mine_diff_stem, submit_pad_to_oracle,
+    CompareOne, DiffPad, DIFF_MATURE_PAD_HEIGHT,
 };
 use rbitcoin_query::Query;
 
@@ -58,7 +58,7 @@ fn base() -> &'static Base {
         let q = Query::open_or_create_tiny(store.join("store")).unwrap_or_else(|e| {
             harness_failure(&format!("query open: {e}"));
         });
-        let params = diff_regtest_params();
+        let params = ChainParams::regtest();
         let hub = rbitcoin_net::ChainHub::new(q, params, Milestone::NONE);
         hub.ensure_genesis()
             .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));

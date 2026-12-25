@@ -5335,21 +5335,6 @@ async fn paused_serve_params(
     paused_serve_inner(dir, query, blocks, agents, params).await
 }
 
-async fn paused_serve_reopen(
-    label: &str,
-    agents: &[&str],
-    params: ChainParams,
-    store: &std::path::Path,
-    mempool: &std::path::Path,
-) -> PausedServe {
-    let dir = rbitcoin_store::testutil::TempDir::labeled(label).unwrap();
-    let store_path = dir.path().join("store");
-    rbitcoin_store::testutil::copy_store_tree(store, &store_path);
-    rbitcoin_store::testutil::copy_store_tree(mempool, &dir.path().join("mp"));
-    let query = Query::open_or_create_tiny(&store_path).unwrap();
-    paused_serve_inner(dir, query, 0, agents, params).await
-}
-
 async fn paused_serve_inner(
     dir: rbitcoin_store::testutil::TempDir,
     query: Query,

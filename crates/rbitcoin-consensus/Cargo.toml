@@ -26,8 +26,6 @@ testutil = []
 
 [dependencies]
 rbitcoin-primitives = { workspace = true }
-# P-521 Schnorr (bip-tapscript-c2 draft): libsecp521r1, vendored C.
-rbitcoin-p521 = { workspace = true }
 arc-swap = { workspace = true }
 bitcoin = { workspace = true }
 bitcoin_hashes = { workspace = true }

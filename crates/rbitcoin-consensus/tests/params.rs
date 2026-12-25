@@ -110,8 +110,6 @@ fn script_verify_flags_covers_requires_every_flag() {
         bip66_active: false,
         bip16_active: false,
         taproot_active: false,
-        p2mr_active: false,
-        tapscript_c2_active: false,
         minimal_if: false,
         nullfail: false,
         low_s: false,
@@ -143,14 +141,6 @@ fn script_verify_flags_covers_requires_every_flag() {
         },
         ScriptVerifyFlags {
             taproot_active: true,
-            ..none
-        },
-        ScriptVerifyFlags {
-            p2mr_active: true,
-            ..none
-        },
-        ScriptVerifyFlags {
-            tapscript_c2_active: true,
             ..none
         },
         ScriptVerifyFlags {
@@ -225,9 +215,9 @@ fn networks_are_mainnet_and_regtest() {
 }
 
 /// Nothing activates: every block has the same rules, and those are all that
-/// Bitcoin's mainnet has. The drafts it doesn't have are on plain regtest only.
+/// Bitcoin's mainnet has.
 #[test]
-fn every_soft_fork_is_on_and_drafts_are_not() {
+fn every_soft_fork_is_on() {
     use rbitcoin_consensus::block::ScriptVerifyFlags;
     use rbitcoin_consensus::sidechain::SidechainParams;
 
@@ -238,13 +228,13 @@ fn every_soft_fork_is_on_and_drafts_are_not() {
             max_bits: bitcoin::CompactTarget::from_consensus(0x1f7f_ffff),
         })
     };
-    for (params, drafts) in [
-        (ChainParams::mainnet(), false),
-        (ChainParams::regtest(), true),
-        (sidechain(ChainParams::mainnet()), false),
-        (sidechain(ChainParams::regtest()), false),
+    for params in [
+        ChainParams::mainnet(),
+        ChainParams::regtest(),
+        sidechain(ChainParams::mainnet()),
+        sidechain(ChainParams::regtest()),
     ] {
-        let flags = ScriptVerifyFlags::consensus(&params);
+        let flags = ScriptVerifyFlags::consensus();
         for (name, on) in [
             ("bip16", flags.bip16_active),
             ("bip65", flags.bip65_active),
@@ -256,8 +246,6 @@ fn every_soft_fork_is_on_and_drafts_are_not() {
         ] {
             assert!(on, "{name} on {:?}", params.network);
         }
-        assert_eq!(flags.p2mr_active, drafts);
-        assert_eq!(flags.tapscript_c2_active, drafts);
     }
 }
 
@@ -279,14 +267,8 @@ fn tx_rules_unconfirmed_covers_block_rules() {
         }
     }
 
-    let off = TxRules::unconfirmed(false, false);
-    let on = TxRules::unconfirmed(true, false);
-    assert!(on.covers(&off), "drafts-on checks imply drafts-off rules");
-    assert!(
-        !off.covers(&on),
-        "drafts-off evidence cannot cover drafts-on"
-    );
-    let bip54 = TxRules::unconfirmed(true, true);
+    let on = TxRules::unconfirmed(false);
+    let bip54 = TxRules::unconfirmed(true);
     assert!(
         !on.covers(&bip54),
         "unchecked BIP 54 evidence is not covered"

@@ -21,8 +21,6 @@ pub mod script;
 #[cfg(feature = "corpus")]
 pub use script::core_script;
 pub mod script_pool;
-#[doc(hidden)]
-pub mod shrincs;
 pub mod sidechain;
 pub mod silent_payments;
 #[doc(hidden)]
@@ -52,19 +50,13 @@ pub fn verify_tx_scripts_detached(
 }
 
 /// Mempool admit. Constant scriptCode and the legacy sighash byte cap.
-/// `hashstone` enables the P2MR and leaf version 0xc2 drafts. Block connect keeps
-/// [`ScriptVerifyFlags::consensus`].
+/// Block connect keeps [`ScriptVerifyFlags::consensus`].
 pub fn verify_tx_scripts_unconfirmed(
     prevouts: Vec<bitcoin::TxOut>,
     tx: bitcoin::Transaction,
-    hashstone: bool,
 ) -> Result<(), ConsensusError> {
     script_pool::run_detached_join(move || {
-        verify_scripts_with_flags(
-            prevouts,
-            tx,
-            crate::block::ScriptVerifyFlags::unconfirmed(hashstone),
-        )
+        verify_scripts_with_flags(prevouts, tx, crate::block::ScriptVerifyFlags::unconfirmed())
     })
     .unwrap_or(Err(ConsensusError::BadBlock("script worker disconnected")))
 }

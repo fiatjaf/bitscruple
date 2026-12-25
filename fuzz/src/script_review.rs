@@ -156,9 +156,6 @@ pub fn flags_to_ours(flags: u32) -> ScriptVerifyFlags {
         discourage_upgradable_witness: flags & DISCOURAGE_UPGRADABLE_WITNESS != 0,
         const_scriptcode: flags & CONST_SCRIPTCODE != 0,
         cleanstack: flags & CLEANSTACK != 0,
-        // libbitcoinconsensus has no P2MR or leaf version 0xc2 flag.
-        p2mr_active: false,
-        tapscript_c2_active: false,
     }
 }
 
@@ -402,7 +399,7 @@ pub fn compare_in_block(spend_tx: (Vec<TxOut>, Transaction), prefix: &[u8]) -> K
         verify_tx_scripts_with_flags(
             prevouts.clone(),
             tx.clone(),
-            ScriptVerifyFlags::consensus(&crate::diff_regtest_params()),
+            ScriptVerifyFlags::consensus(&crate::ChainParams::regtest()),
         )
         .is_ok()
     });

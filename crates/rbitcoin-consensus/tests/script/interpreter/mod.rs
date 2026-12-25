@@ -1,4 +1,3 @@
-mod leaf_version_parity;
 mod minimal_data_tests;
 mod p2sh_redeem_parse_tests;
 mod stack_items;

@@ -6566,41 +6566,29 @@ fn bip54_block_rejects_too_many_sigops_and_a_64_byte_tx() {
 
 /// Reopening a saved pool after rule changes rechecks loaded entries against
 /// the new chain rules. Before the sweep, unchecked rows are not templated
-/// and a block carrying the draft-invalid spend is rejected; the sweep drops
-/// the BIP 54 64-byte transaction, the draft-invalid spend and its child, and
-/// a mined parent's child survives after the parent is removed by itself.
+/// and a block carrying the now invalid spend is rejected; the sweep drops
+/// the BIP 54 64-byte transaction and its child, and a mined parent's child survives after the parent is removed by itself.
 #[test]
 fn recheck_drops_saved_txs_after_rule_changes() {
     let dir = rbitcoin_store::testutil::TempDir::labeled("recheck-rules").unwrap();
     let store_path = dir.path().join("store");
     rbitcoin_store::testutil::copy_store_tree(generate_commit_pad().path(), &store_path);
     let mp_dir = dir.path().join("mp");
-    let mut v2_script = vec![0x52, 0x20];
-    v2_script.extend_from_slice(&[0x11; 32]);
-    let v2_script = ScriptBuf::from_bytes(v2_script);
 
-    let (bad64, good, draft_bad, draft_child, mined_parent, mined_child) = {
-        let mut params = ChainParams::regtest();
-        params.hashstone = false;
+    let (bad64, good, bad_child, mined_parent, mined_child) = {
         let q = rbitcoin_query::Query::open_or_create_tiny(&store_path).unwrap();
-        let hub = ChainHub::new(q, params, Milestone::NONE);
+        let hub = ChainHub::new(q, ChainParams::regtest(), Milestone::NONE);
         let mp = rbitcoin_net::tx_relay::MempoolHub::open(&mp_dir, Arc::clone(&hub.query)).unwrap();
         assert!(hub.attach_mempool(Arc::clone(&mp)).is_ok());
 
-        // Confirm a transaction paying a witness v2 program so a spend of it
-        // is valid while the drafts are off and invalid too. Mine one more
-        // empty block so four coinbases are mature for the spends below.
-        let mut funding = mature_spend_tx(&hub, 1);
-        funding.output[0].script_pubkey = v2_script.clone();
-        let funding_id = funding.compute_txid();
-        for extra in [vec![funding.clone()], Vec::new()] {
+        // Two more empty blocks so four coinbases are mature for the spends below.
+        for _ in 0..2 {
             let prev = hub.tip_hash().unwrap();
             let time = hub.tip_header().unwrap().time.saturating_add(1);
             let height = hub.tip_height().unwrap() + 1;
-            let block = mine_regtest_paying(prev, time, height, op_true_script(), extra);
-            hub.accept_block(block)
-                .expect("confirm funding and maturity");
-            hub.query.flush().expect("flush funding blocks");
+            let block = mine_regtest_paying(prev, time, height, op_true_script(), Vec::new());
+            hub.accept_block(block).expect("confirm maturity");
+            hub.query.flush().expect("flush the maturity blocks");
         }
 
         let bad64 = Transaction {
@@ -6613,42 +6601,23 @@ fn recheck_drops_saved_txs_after_rule_changes() {
         assert_eq!(bad64.base_size(), 64);
         let good = mature_spend_tx(&hub, 3);
         let mined_parent = mature_spend_tx(&hub, 4);
-        let draft_bad = tx_v2(
-            vec![tx_in_rbf(funding_id, 0)],
-            vec![op_true_out(funding.output[0].value.to_sat() - 1_000)],
-        );
-        let draft_child = tx_v2(
-            vec![tx_in_rbf(draft_bad.compute_txid(), 0)],
-            vec![op_true_out(draft_bad.output[0].value.to_sat() - 1_000)],
+        let bad_child = tx_v2(
+            vec![tx_in_rbf(bad64.compute_txid(), 0)],
+            vec![op_true_out(bad64.output[0].value.to_sat() - 1_000)],
         );
         let mined_child = tx_v2(
             vec![tx_in_rbf(mined_parent.compute_txid(), 0)],
             vec![op_true_out(mined_parent.output[0].value.to_sat() - 1_000)],
         );
-        for tx in [
-            &bad64,
-            &good,
-            &draft_bad,
-            &draft_child,
-            &mined_parent,
-            &mined_child,
-        ] {
+        for tx in [&bad64, &good, &bad_child, &mined_parent, &mined_child] {
             mp.admit(tx).expect("admit saved rule-change tx");
         }
         mp.flush().expect("persist saved pool");
-        (
-            bad64,
-            good,
-            draft_bad,
-            draft_child,
-            mined_parent,
-            mined_child,
-        )
+        (bad64, good, bad_child, mined_parent, mined_child)
     };
     let bad64_id = bad64.compute_txid();
     let good_id = good.compute_txid();
-    let draft_bad_id = draft_bad.compute_txid();
-    let draft_child_id = draft_child.compute_txid();
+    let bad_child_id = bad_child.compute_txid();
     let mined_parent_id = mined_parent.compute_txid();
     let mined_child_id = mined_child.compute_txid();
 
@@ -6662,8 +6631,7 @@ fn recheck_drops_saved_txs_after_rule_changes() {
     for id in [
         bad64_id,
         good_id,
-        draft_bad_id,
-        draft_child_id,
+        bad_child_id,
         mined_parent_id,
         mined_child_id,
     ] {
@@ -6678,18 +6646,21 @@ fn recheck_drops_saved_txs_after_rule_changes() {
     );
 
     let tip = hub.tip_height();
-    let rejected = bip54_block(&hub, op_true_script(), vec![draft_bad.clone()]);
+    let rejected = bip54_block(&hub, op_true_script(), vec![bad64.clone()]);
     let err = hub
         .accept_block(rejected)
-        .expect_err("unchecked draft-invalid saved spend must be script-checked");
-    assert!(err.to_string().to_lowercase().contains("script"), "{err}");
+        .expect_err("an unchecked saved spend must be checked");
+    assert!(
+        err.to_string().to_lowercase().contains("bad-txns-size"),
+        "{err}"
+    );
     assert_eq!(
         hub.tip_height(),
         tip,
         "rejected block does not move the tip"
     );
     assert!(
-        mp.contains(&draft_bad_id),
+        mp.contains(&bad64_id),
         "a rejected block leaves the unchecked row in place"
     );
 
@@ -6704,9 +6675,8 @@ fn recheck_drops_saved_txs_after_rule_changes() {
     mp.recheck_loaded();
     assert!(mp.mempool_loaded(), "recheck marks or drops every row");
     assert!(!mp.contains(&bad64_id), "BIP 54 64-byte rule drops its row");
-    assert!(!mp.contains(&draft_bad_id), "draft rule drops its row");
     assert!(
-        !mp.contains(&draft_child_id),
+        !mp.contains(&bad_child_id),
         "dropping an invalid row removes its descendant"
     );
     assert!(

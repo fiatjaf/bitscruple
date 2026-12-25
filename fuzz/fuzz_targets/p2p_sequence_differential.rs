@@ -12,11 +12,10 @@ use libfuzzer_sys::fuzz_target;
 use rbitcoin_consensus::Milestone;
 use rbitcoin_fuzz::{
     check_diff_env, cmpct_getblocktxn_agrees, cmpct_missing_for_case, compare_one,
-    compare_tx_bytes, diff_regtest_params, encode_cmpctblock_v2, encode_feefilter_payload,
-    encode_getheaders_empty_v2, encode_getheaders_v2, encode_inv_payload, encode_ping_v2,
-    encode_pong_v2, encode_tx_v2, genesis_diff_tip, header_answer_counts, parse_p2p_sequence,
-    prepare_cmpct_fuzz_case, spawn_bitcoind_p2p, tmp_dir, BlockOracle, CompareOne, CoreChild,
-    DiffTip, P2pSeqKind,
+    compare_tx_bytes, encode_cmpctblock_v2, encode_feefilter_payload, encode_getheaders_empty_v2,
+    encode_getheaders_v2, encode_inv_payload, encode_ping_v2, encode_pong_v2, encode_tx_v2,
+    genesis_diff_tip, header_answer_counts, parse_p2p_sequence, prepare_cmpct_fuzz_case,
+    spawn_bitcoind_p2p, tmp_dir, BlockOracle, CompareOne, CoreChild, DiffTip, P2pSeqKind,
 };
 use rbitcoin_net::{
     classify_v2_cmpct_peer, v2_header_hashes, ChainHub, CmpctPeerFrame, MempoolHub, NetError,
@@ -69,7 +68,7 @@ fn base() -> &'static Base {
         let q = Query::open_or_create_tiny(store.join("store")).unwrap_or_else(|e| {
             harness_failure(&format!("query open: {e}"));
         });
-        let params = diff_regtest_params();
+        let params = ChainParams::regtest();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis()
             .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));
@@ -212,7 +211,7 @@ enum StepFate {
 }
 
 fn known_headers(b: &Base) -> Vec<BlockHash> {
-    let genesis = genesis_diff_tip(&diff_regtest_params()).hash;
+    let genesis = genesis_diff_tip(&ChainParams::regtest()).hash;
     let tip = b.hub.tip_hash().unwrap_or(genesis);
     if tip == genesis {
         vec![genesis]

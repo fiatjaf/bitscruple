@@ -811,11 +811,10 @@ fn find_and_delete_clean_script_matches_the_input() {
     assert_eq!(ours, theirs);
 }
 
-/// The element cap belongs to the leaf version: 6000 bytes in 0xc2 and 520 in
-/// 0xc0, for witness items and for pushes, in a script with no signature opcode.
-/// An OP_SUCCESSx still wins over the cap in both.
+/// The element cap is 520 bytes for witness items and for pushes, in a script
+/// with no signature opcode. An OP_SUCCESSx still wins over the cap.
 #[test]
-fn tapscript_element_cap_follows_the_leaf_version() {
+fn tapscript_element_cap() {
     let tx = dummy_tx(
         bitcoin::transaction::Version::TWO,
         LockTime::ZERO,
@@ -832,10 +831,8 @@ fn tapscript_element_cap_follows_the_leaf_version() {
         script.resize(3 + len, 1);
         script
     };
-    for (version, cap) in [
-        (SigVersion::TapScript, 520usize),
-        (SigVersion::TapScriptC2, 6000),
-    ] {
+    {
+        let (version, cap) = (SigVersion::TapScript, 520usize);
         let (fits, over) = (vec![1u8; cap], vec![1u8; cap + 1]);
         assert!(run(version, &[0x51], &fits).is_ok(), "{version:?} item");
         let err = run(version, &[0x51], &over).unwrap_err();
@@ -846,7 +843,6 @@ fn tapscript_element_cap_follows_the_leaf_version() {
             err.to_string().contains("push too large"),
             "{version:?}: {err}"
         );
-        // OP_SUCCESS210 is where an earlier draft had OP_CHECKSHRINCS.
         assert!(!run(version, &[0xd2], &over).unwrap(), "{version:?}");
     }
 }

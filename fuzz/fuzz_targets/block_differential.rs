@@ -5,9 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use libfuzzer_sys::fuzz_target;
-use rbitcoin_fuzz::{
-    compare_one, diff_regtest_params, genesis_diff_tip, CompareOne, CoreChild, DiffTip,
-};
+use rbitcoin_fuzz::{compare_one, genesis_diff_tip, CompareOne, CoreChild, DiffTip};
 
 struct Base {
     hub: rbitcoin_net::ChainHub,
@@ -42,7 +40,7 @@ fn base() -> &'static Base {
     BASE.get_or_init(|| {
         let (hub, core, store) =
             rbitcoin_fuzz::open_diff_hub("rbtc-diff-store", "rbtc-diff-core", harness_failure);
-        let params = diff_regtest_params();
+        let params = ChainParams::regtest();
         Base {
             hub,
             core,

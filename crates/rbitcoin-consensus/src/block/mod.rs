@@ -855,11 +855,6 @@ pub struct ScriptVerifyFlags {
     pub bip66_active: bool,
     pub bip16_active: bool,
     pub taproot_active: bool,
-    /// BIP 360 P2MR (draft): a 32-byte witness v2 program is a script tree.
-    pub p2mr_active: bool,
-    /// bip-tapscript-c2 (draft): leaf version 0xc2 runs, with SHRINCS and
-    /// P-521 keys and 6000-byte stack elements.
-    pub tapscript_c2_active: bool,
     pub minimal_if: bool,
     pub nullfail: bool,
     pub low_s: bool,
@@ -890,8 +885,6 @@ impl ScriptVerifyFlags {
             bip66_active,
             bip16_active,
             taproot_active,
-            p2mr_active: false,
-            tapscript_c2_active: false,
             minimal_if: false,
             nullfail: false,
             low_s: false,
@@ -910,25 +903,16 @@ impl ScriptVerifyFlags {
     /// Constant scriptCode is on so a legacy `OP_CODESEPARATOR` cannot force
     /// a new sighash per signature. The interpreter also counts legacy sighash
     /// bytes only while this flag is on.
-    ///
-    /// The P2MR and leaf version 0xc2 drafts are on when `hashstone` is true
-    /// ([`ChainParams::hashstone`]). Without it, unknown witness
-    /// versions and unknown leaf versions stay anyone-can-spend.
-    pub const fn unconfirmed(hashstone: bool) -> Self {
+    /// Unknown witness versions and unknown leaf versions stay anyone-can-spend.
+    pub const fn unconfirmed() -> Self {
         let mut flags = Self::buried(true, true, true, true, true);
         flags.const_scriptcode = true;
-        flags.p2mr_active = hashstone;
-        flags.tapscript_c2_active = hashstone;
         flags
     }
 
     /// Core `GetBlockScriptFlags`: what every block after genesis is held to.
-    pub const fn consensus(params: &ChainParams) -> Self {
-        let mut flags = Self::buried(true, true, true, true, true);
-        // One switch for both drafts.
-        flags.p2mr_active = params.hashstone;
-        flags.tapscript_c2_active = params.hashstone;
-        flags
+    pub const fn consensus() -> Self {
+        Self::buried(true, true, true, true, true)
     }
 
     /// Passing scripts under `self` implies passing them under `required`.
@@ -950,8 +934,6 @@ impl ScriptVerifyFlags {
             bip66_active,
             bip16_active,
             taproot_active,
-            p2mr_active,
-            tapscript_c2_active,
             minimal_if,
             nullfail,
             low_s,
@@ -969,19 +951,17 @@ impl ScriptVerifyFlags {
             | ((bip66_active as u32) << 2)
             | ((bip16_active as u32) << 3)
             | ((taproot_active as u32) << 4)
-            | ((p2mr_active as u32) << 5)
-            | ((tapscript_c2_active as u32) << 6)
-            | ((minimal_if as u32) << 7)
-            | ((nullfail as u32) << 8)
-            | ((low_s as u32) << 9)
-            | ((strictenc as u32) << 10)
-            | ((null_dummy as u32) << 11)
-            | ((minimal_data as u32) << 12)
-            | ((witness_pubkeytype as u32) << 13)
-            | ((witness_active as u32) << 14)
-            | ((discourage_upgradable_witness as u32) << 15)
-            | ((const_scriptcode as u32) << 16)
-            | ((cleanstack as u32) << 17)
+            | ((minimal_if as u32) << 5)
+            | ((nullfail as u32) << 6)
+            | ((low_s as u32) << 7)
+            | ((strictenc as u32) << 8)
+            | ((null_dummy as u32) << 9)
+            | ((minimal_data as u32) << 10)
+            | ((witness_pubkeytype as u32) << 11)
+            | ((witness_active as u32) << 12)
+            | ((discourage_upgradable_witness as u32) << 13)
+            | ((const_scriptcode as u32) << 14)
+            | ((cleanstack as u32) << 15)
     }
 }
 
@@ -996,22 +976,22 @@ pub struct TxRules {
 
 impl TxRules {
     /// The rules unconfirmed admission and the post-startup recheck apply.
-    pub const fn unconfirmed(hashstone: bool, enforce_bip54: bool) -> Self {
+    pub const fn unconfirmed(enforce_bip54: bool) -> Self {
         Self {
-            scripts: ScriptVerifyFlags::unconfirmed(hashstone),
+            scripts: ScriptVerifyFlags::unconfirmed(),
             bip54: enforce_bip54,
         }
     }
 
     /// The rules a chain's mempool applies, from its parameters.
     pub fn from_chain(params: &ChainParams) -> Self {
-        Self::unconfirmed(params.hashstone, params.enforce_bip54)
+        Self::unconfirmed(params.enforce_bip54)
     }
 
     /// Rules a block connect requires.
     pub fn for_block(params: &ChainParams) -> Self {
         Self {
-            scripts: ScriptVerifyFlags::consensus(params),
+            scripts: ScriptVerifyFlags::consensus(),
             bip54: params.enforce_bip54,
         }
     }

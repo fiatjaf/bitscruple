@@ -158,7 +158,7 @@ fn multisig_spend(n: usize) -> (Transaction, Vec<TxOut>) {
 }
 
 fn work_error(tx: &Transaction, prevouts: &[TxOut]) -> bool {
-    match verify_tx_scripts_unconfirmed(prevouts.to_vec(), tx.clone(), true) {
+    match verify_tx_scripts_unconfirmed(prevouts.to_vec(), tx.clone()) {
         Ok(()) => false,
         Err(e) => {
             assert!(e.to_string().contains("legacy sighash work"), "{e}");
@@ -216,7 +216,7 @@ fn p2sh_multisig_spends_of_22_30_and_60_inputs_pass_the_unconfirmed_check() {
             n < 22 || need > OLD_FLAT_BUDGET,
             "{n} inputs: the old flat 400,000 byte budget refuses this"
         );
-        verify_tx_scripts_unconfirmed(prevouts.clone(), tx.clone(), true)
+        verify_tx_scripts_unconfirmed(prevouts.clone(), tx.clone())
             .unwrap_or_else(|e| panic!("{n} inputs: {e}"));
         verify_tx_scripts_detached(prevouts, tx).unwrap();
     }
@@ -242,8 +242,7 @@ fn a_multisig_signed_with_two_hash_types_is_admitted_at_any_input_count() {
             );
         }
         verify_tx_scripts_detached(prevouts.clone(), tx.clone()).expect("consensus valid");
-        verify_tx_scripts_unconfirmed(prevouts, tx, true)
-            .unwrap_or_else(|e| panic!("{n} inputs: {e}"));
+        verify_tx_scripts_unconfirmed(prevouts, tx).unwrap_or_else(|e| panic!("{n} inputs: {e}"));
     }
 }
 
@@ -262,7 +261,7 @@ fn a_three_of_three_with_three_hash_types_passes_at_100_kvb() {
         tx.base_size()
     );
     verify_tx_scripts_detached(prevouts.clone(), tx.clone()).expect("consensus valid");
-    verify_tx_scripts_unconfirmed(prevouts, tx, true).expect("admitted");
+    verify_tx_scripts_unconfirmed(prevouts, tx).expect("admitted");
 }
 
 /// Bare `OP_TRUE` inputs hash nothing, so they must not pay for the inputs
@@ -353,7 +352,7 @@ fn p2pkh_inputs_are_charged_to_the_budget_they_share() {
             .map(|i| preimage_len(&tx, i, p2pkh.as_bytes()))
             .sum::<u64>();
     assert!(hashed > 2_000_000 && hashed < MAX_UNCONFIRMED_LEGACY_SIGHASH_BYTES);
-    verify_tx_scripts_unconfirmed(prevouts, tx, true).expect("admitted");
+    verify_tx_scripts_unconfirmed(prevouts, tx).expect("admitted");
 }
 
 /// The most a P2PKH-only transaction can hash at the 400,000 weight limit is
@@ -367,7 +366,7 @@ fn a_p2pkh_spend_at_the_standard_weight_limit_is_admitted() {
         .map(|i| preimage_len(&tx, i, p2pkh.as_bytes()))
         .sum();
     assert!(hashed > 22_000_000 && hashed < MAX_UNCONFIRMED_LEGACY_SIGHASH_BYTES);
-    verify_tx_scripts_unconfirmed(prevouts, tx, true).expect("admitted");
+    verify_tx_scripts_unconfirmed(prevouts, tx).expect("admitted");
 }
 
 /// P2PKH hashing counts against the same total: the 23 MB above plus 297
@@ -409,7 +408,7 @@ fn p2pkh_hashing_and_script_hashing_share_one_ceiling() {
 fn a_repeated_hash_type_and_script_code_is_hashed_and_paid_once() {
     let (tx, prevouts) = checksig_spend(5, 99, 8_000, |_| 1);
     assert!(charged(&tx, &prevouts, 99) > MAX_UNCONFIRMED_LEGACY_SIGHASH_BYTES);
-    verify_tx_scripts_unconfirmed(prevouts, tx, true).expect("one hash serves every check");
+    verify_tx_scripts_unconfirmed(prevouts, tx).expect("one hash serves every check");
 }
 
 #[test]
@@ -456,7 +455,7 @@ fn the_unconfirmed_check_refuses_exactly_where_the_budget_ends() {
 #[test]
 fn the_memo_is_bounded_and_a_miss_is_charged() {
     let (tx, prevouts) = checksig_spend(6, 90, 9_000, |i| u8::try_from(i % 8 + 1).unwrap());
-    verify_tx_scripts_unconfirmed(prevouts, tx, true).expect("eight hash types fit the memo");
+    verify_tx_scripts_unconfirmed(prevouts, tx).expect("eight hash types fit the memo");
     let (tx, prevouts) = checksig_spend(6, 90, 9_000, |i| u8::try_from(i % 9 + 1).unwrap());
     assert!(work_error(&tx, &prevouts));
 }

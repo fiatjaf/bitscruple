@@ -9,9 +9,9 @@ use std::time::Duration;
 use libfuzzer_sys::fuzz_target;
 use rbitcoin_consensus::Milestone;
 use rbitcoin_fuzz::{
-    cmpct_getblocktxn_agrees, cmpct_missing_for_case, diff_regtest_params, encode_cmpctblock_v2,
-    encode_pong_v2, encode_sendcmpct_hb_v2, encode_tx_v2, follow_reconstructed_cmpct,
-    prepare_cmpct_fuzz_case, BlockOracle, CompareOne,
+    cmpct_getblocktxn_agrees, cmpct_missing_for_case, encode_cmpctblock_v2, encode_pong_v2,
+    encode_sendcmpct_hb_v2, encode_tx_v2, follow_reconstructed_cmpct, prepare_cmpct_fuzz_case,
+    BlockOracle, CompareOne,
 };
 use rbitcoin_fuzz::{spawn_bitcoind_p2p, tmp_dir, CoreChild};
 use rbitcoin_net::{classify_v2_cmpct_peer, CmpctPeerFrame, NetError, V2PlainSession};
@@ -66,7 +66,7 @@ fn base() -> &'static Base {
         let q = Query::open_or_create_tiny(store.join("store")).unwrap_or_else(|e| {
             harness_failure(&format!("query open: {e}"));
         });
-        let params = diff_regtest_params();
+        let params = ChainParams::regtest();
         let hub = rbitcoin_net::ChainHub::new(q, params, Milestone::NONE);
         hub.ensure_genesis()
             .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));

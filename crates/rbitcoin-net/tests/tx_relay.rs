@@ -521,7 +521,7 @@ fn stub_entry(tx: &Transaction) -> rbitcoin_mempool::TxEntry {
         slot: 0,
         seq: 0,
         height: 0,
-        checked: Some(rbitcoin_consensus::TxRules::unconfirmed(true, false)),
+        checked: Some(rbitcoin_consensus::TxRules::unconfirmed(false)),
         parents: BTreeSet::new(),
         children: BTreeSet::new(),
     }

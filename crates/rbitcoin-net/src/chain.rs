@@ -6437,7 +6437,7 @@ fn check_block_proposal_with(
     let paid = i64::try_from(fees).map_err(|_| "bad-txns-fee-outofrange")?;
     rbitcoin_consensus::block::check_coinbase_subsidy(block, &vctx, paid)
         .map_err(|e| rbitcoin_consensus::block_reject_reason(&e))?;
-    let flags = rbitcoin_consensus::ScriptVerifyFlags::consensus(params);
+    let flags = rbitcoin_consensus::ScriptVerifyFlags::consensus();
     // Structure counts legacy sigops only. Prevouts are already in hand, so
     // P2SH and witness sigops count here (BIP141 limit, 80_000).
     let mut sigops = rbitcoin_consensus::tx_sigop_cost(

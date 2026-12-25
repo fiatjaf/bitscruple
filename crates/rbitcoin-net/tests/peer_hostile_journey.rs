@@ -725,20 +725,15 @@ async fn pong_after(raw: &mut V2PlainSession, nonce: u64) -> bool {
 }
 
 /// A relay peer sends transactions whose scripts fail. Nine of them and a
-/// policy reject leave the session up. A draft-only-breaking spend is admitted
-/// without hashstone, and the tenth script failure closes it.
-/// Reopening with hashstone on rechecks the saved
-/// pool asynchronously, drops the draft-invalid entry, and keeps the valid
-/// one usable in templates and block connect.
+/// policy reject leave the session up. A spend of an unknown witness version is
+/// admitted, and the tenth script failure closes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
-    let mut params = ChainParams::regtest();
-    params.hashstone = false;
     let mut t = paused_serve_params(
         "script-reject-score",
         0,
         &["/rbitcoin:test(script-reject)/"],
-        params,
+        ChainParams::regtest(),
     )
     .await;
     let hub = Arc::clone(&t.node.hub);
@@ -765,11 +760,10 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
         rbitcoin_consensus::testutil::tx_v2(vec![rbitcoin_consensus::testutil::tx_in_max(coinbase.compute_txid(), 0)], vec![rbitcoin_consensus::testutil::tx_out(value.saturating_add_signed(extra), op_true.clone())])
     };
     let (raw, _) = &mut t.clients[0];
-    // Empty witness spends a 32-byte witness v2 output: valid when the
-    // hashstone drafts are off.
-    let draft = spend(&hub, 1, -20_000);
-    let draft_id = draft.compute_txid();
-    write_peer_msg(raw, NetworkMessage::Tx(draft)).await;
+    // Empty witness spends a 32-byte witness v2 output, an unknown version.
+    let unknown = spend(&hub, 1, -20_000);
+    let unknown_id = unknown.compute_txid();
+    write_peer_msg(raw, NetworkMessage::Tx(unknown)).await;
     for height in 2..=10 {
         write_peer_msg(raw, NetworkMessage::Tx(spend(&hub, height, -20_000))).await;
     }
@@ -777,143 +771,15 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
     write_peer_msg(raw, NetworkMessage::Tx(spend(&hub, 12, 1))).await;
     assert!(
         pong_after(raw, 1).await,
-        "the draft spend, nine script failures and a policy reject keep the peer"
+        "the witness v2 spend, nine script failures and a policy reject keep the peer"
     );
-    assert!(mp.contains(&draft_id), "the witness v2 spend was admitted");
+    assert!(mp.contains(&unknown_id), "the witness v2 spend was admitted");
     write_peer_msg(raw, NetworkMessage::Tx(spend(&hub, 11, -20_000))).await;
     assert!(
         !pong_after(raw, 2).await,
         "the tenth script failure disconnects the peer"
     );
-
-    // Save a valid spend next to the draft-only-breaking one, then reopen
-    // with hashstone on. Both reload unchecked: they
-    // are listed, absent from the template, and never skip block scripts,
-    // until the asynchronous startup recheck drops the bad entry, marks the
-    // valid one checked, and makes it template-eligible.
-    let valid = spend(&hub, 12, -20_000);
-    let valid_id = valid.compute_txid();
-    mp.admit(&valid).expect("valid saved spend");
-    mp.flush().expect("persist the hashstone-off store and pool");
-    hub.query.flush().expect("flush store for active-draft copy");
-    let active_store = t.dir.path().join("store");
-    let active_saved_mp = t.dir.path().join("mp");
-    let mut active = paused_serve_reopen(
-        "script-reject-active",
-        &["/rbitcoin:test(script-active)/"],
-        ChainParams::regtest(),
-        &active_store,
-        &active_saved_mp,
-    )
-    .await;
-    let active_hub = Arc::clone(&active.node.hub);
-    let active_mp = rbitcoin_net::tx_relay::MempoolHub::open(
-        active.dir.join("mp"),
-        Arc::clone(&active_hub.query),
-    )
-    .unwrap();
-    assert!(
-        active_mp.contains(&draft_id) && active_mp.contains(&valid_id),
-        "the saved entries reload before attach"
-    );
-    assert!(
-        !active_mp.mempool_loaded(),
-        "loaded rows carry no script evidence before the recheck"
-    );
-    let active_draft = spend(&active_hub, 1, -20_000);
-    let active_draft_id = active_draft.compute_txid();
-    let (_, skip_before) = active_mp.tip_script_pres(&[
-        active_draft.clone(),
-        valid.clone(),
-    ]);
-    assert!(
-        skip_before.is_empty(),
-        "unchecked loaded rows must not skip block scripts"
-    );
-    let picked_before = active_mp.select_block_template(active_mp.template_budget(0));
-    assert!(
-        picked_before.is_empty(),
-        "unchecked loaded rows must not enter a template"
-    );
-    active_mp.set_relay_enabled(true);
-    let attach_hub = Arc::clone(&active_hub);
-    let attach_mp = Arc::clone(&active_mp);
-    tokio::task::spawn_blocking(move || {
-        let _g = rbitcoin_net::BlockingRegion::enter();
-        assert!(attach_hub.attach_mempool(attach_mp).is_ok());
-    })
-    .await
-    .expect("attach on a blocking worker");
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while !active_mp.mempool_loaded() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the startup recheck did not finish"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(
-        !active_mp.contains(&draft_id),
-        "the recheck drops the draft-invalid saved entry"
-    );
-    assert!(
-        active_mp.contains(&valid_id),
-        "the recheck keeps the valid saved entry"
-    );
-    let picked = active_mp.select_block_template(active_mp.template_budget(0));
-    assert!(
-        picked.iter().any(|(tx, _)| tx.compute_txid() == valid_id)
-            && picked.iter().all(|(tx, _)| tx.compute_txid() != draft_id),
-        "only the rechecked valid entry enters the template"
-    );
-    let (active_raw, _) = &mut active.clients[0];
-    write_peer_msg(active_raw, NetworkMessage::Tx(active_draft.clone())).await;
-    for height in 2..=10 {
-        write_peer_msg(
-            active_raw,
-            NetworkMessage::Tx(spend(&active_hub, height, -20_000)),
-        )
-        .await;
-    }
-    assert!(
-        !pong_after(active_raw, 1).await,
-        "hashstone scores the empty witness v2 spend and disconnects the peer"
-    );
-    assert!(
-        !active_mp.contains(&active_draft_id),
-        "the draft-active pool refused the witness v2 spend"
-    );
-    let prev = active_hub.tip_hash().unwrap();
-    let time = active_hub.tip_header().unwrap().time.saturating_add(1);
-    let height = active_hub.tip_height().unwrap().saturating_add(1);
-    let block = rbitcoin_consensus::mine_regtest_paying(
-        prev,
-        time,
-        height,
-        op_true.clone(),
-        vec![active_draft],
-    );
-    assert!(
-        active_hub.accept_block(block).is_err(),
-        "a block carrying the draft-invalid saved spend is rejected"
-    );
-    let (_, skip_after) = active_mp.tip_script_pres(std::slice::from_ref(&valid));
-    assert!(
-        skip_after.contains(&valid_id.to_byte_array()),
-        "a rechecked valid saved spend is eligible for the block-connect script skip"
-    );
-    let valid_block = rbitcoin_consensus::mine_regtest_paying(
-        prev,
-        time.saturating_add(1),
-        height,
-        op_true.clone(),
-        vec![valid],
-    );
-    active_hub
-        .accept_block(valid_block)
-        .expect("the rechecked valid saved spend connects");
 }
-
 
 #[allow(clippy::cognitive_complexity)] // address-relay chapter of the same session
 async fn hostile_addr_relay(

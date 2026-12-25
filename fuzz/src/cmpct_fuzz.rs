@@ -476,7 +476,7 @@ mod tests {
         }
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow");
-        let params = crate::block_diff::diff_regtest_params();
+        let params = crate::block_diff::ChainParams::regtest();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -517,7 +517,7 @@ mod tests {
         }
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow-reject");
-        let params = crate::block_diff::diff_regtest_params();
+        let params = crate::block_diff::ChainParams::regtest();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -577,7 +577,7 @@ mod tests {
         use rbitcoin_net::ChainHub;
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-        let params = crate::block_diff::diff_regtest_params();
+        let params = crate::block_diff::ChainParams::regtest();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -693,7 +693,7 @@ mod tests {
         assert_eq!(block.txdata[1].input[0].previous_output.vout, 0);
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-seen-invalid");
-        let params = crate::block_diff::diff_regtest_params();
+        let params = crate::block_diff::ChainParams::regtest();
         let hub = ChainHub::new(q, params, Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let oracle = HeavierTipDuplicate {
@@ -807,7 +807,7 @@ mod tests {
             after: OracleReply::Reason("time-too-new".into()),
         };
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow-future");
-        let params = crate::block_diff::diff_regtest_params();
+        let params = crate::block_diff::ChainParams::regtest();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);

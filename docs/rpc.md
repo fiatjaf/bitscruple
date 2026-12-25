@@ -594,7 +594,7 @@ A tip at or above an invalidated block or a kept connect failure is `invalid`, a
 
 ### `getdeploymentinfo`
 
-All networks. Every soft fork is a `buried` row with height 1 and `active` `true`. `hashstone` (the P2MR and leaf version 0xc2 drafts) has a row only on regtest without `--slot`.
+All networks. Every soft fork is a `buried` row with height 1 and `active` `true`.
 
 `blockhash` may name a stored block off the active chain. A block more than 10,000 blocks above its fork point is `side header walk exceeded`, where Core answers. A `blockhash` that is not a string is `-3` `Wrong type passed`; null or omitted is the tip.
 

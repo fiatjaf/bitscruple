@@ -1248,7 +1248,7 @@ impl ActiveMempool {
             node_clock: Arc::new(AtomicU64::new(0)),
             loaded_accept: ingested.accept_secs,
             trust_kept: ingested.trust_kept,
-            rules: rbitcoin_consensus::TxRules::unconfirmed(true, false),
+            rules: rbitcoin_consensus::TxRules::unconfirmed(false),
             tentative: std::collections::HashMap::new(),
             sequence: PoolSequence::default(),
             compact_stats: CompactStats::default(),

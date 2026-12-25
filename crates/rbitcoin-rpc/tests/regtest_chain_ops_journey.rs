@@ -1451,13 +1451,10 @@ fn chain_ops_at_genesis(
     let info = rpc_ok0(ctx, "getdeploymentinfo");
     assert_eq!(info["height"], 0);
     let active = json!({"type": "buried", "height": 1, "active": true});
-    for name in ["bip34", "bip66", "bip65", "csv", "segwit", "taproot", "hashstone"] {
+    for name in ["bip34", "bip66", "bip65", "csv", "segwit", "taproot"] {
         assert_eq!(info["deployments"][name], active, "{name}");
     }
-    assert_eq!(info["deployments"].as_object().unwrap().len(), 7, "{info}");
-    let mainnet = buried_deployments(&rbitcoin_consensus::ChainParams::mainnet());
-    assert_eq!(mainnet["taproot"], active);
-    assert!(mainnet.get("hashstone").is_none(), "a draft: {mainnet}");
+    assert_eq!(info["deployments"].as_object().unwrap().len(), 6, "{info}");
     reported
 }
 

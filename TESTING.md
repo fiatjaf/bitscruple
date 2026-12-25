@@ -1120,10 +1120,10 @@ A getdata past the byte budget pauses and is served once the writer drains (`get
 The `cap_*` tests fill the header cap with non-connecting `headers` pages, or send one fork sibling through `on_headers` and insert the rest with `fill_pending` (about 8000 messages would be too many).
 They read the result as a store write, a body `getdata`, or whether a block `inv` draws `getheaders`, and still read which pending header was evicted from the map (`dropped` counts, `heavier_tip`, `loser_hash`).
 
-Over a live session, the tenth script failure a relay peer sends disconnects it, and a policy reject scores nothing (`script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not`). A draft-only-breaking witness v2 spend is admitted and scores nothing where hashstone has no height; reopening the saved pool where hashstone has a height reloads saved entries unchecked (neither templated nor script-skipped), then the async startup recheck drops the draft-invalid entry, keeps the valid saved entry template-eligible and connect-skippable, counts a fresh draft send as a script failure, and rejects a block carrying it.
+Over a live session, the tenth script failure a relay peer sends disconnects it, and a policy reject scores nothing (`script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not`). A spend of an unknown witness version is admitted.
 `tip_script_pres_skips_only_matching_wtxid` is the mempool-graph result, not this peer session.
 
-A saved pool reopened across rule changes keeps unchecked rows out of templates and block-connect skips until the recheck runs (`recheck_drops_saved_txs_after_rule_changes`): it drops a BIP 54 64-byte transaction, a draft-invalid spend with its child, and a mined parent on its own, while a valid spend and the mined parent's child survive. The consensus-boundary unit covers every network and `hashstone@H` activation side (`tx_rules_unconfirmed_covers_block_rules_at_every_activation_boundary`).
+A saved pool reopened across rule changes keeps unchecked rows out of templates and block-connect skips until the recheck runs (`recheck_drops_saved_txs_after_rule_changes`): it drops a BIP 54 64-byte transaction, its child, and a mined parent on its own, while a valid spend and the mined parent's child survive. `tx_rules_unconfirmed_covers_block_rules` is the consensus unit.
 
 ### `peer_blocksonly_and_orphan_tx`
 

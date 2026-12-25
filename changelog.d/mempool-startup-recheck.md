@@ -8,5 +8,3 @@ Fixed
   checks until the background recheck verifies them. Invalid entries leave with
   their descendants and sigop costs are recomputed; passing entries are marked
   checked. `getmempoolinfo.loaded` stays `false` until the recheck finishes.
-  The narrow persisted hashstone drafts-unchecked flag and whole-pool drop are
-  removed.
