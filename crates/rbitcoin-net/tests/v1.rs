@@ -296,11 +296,12 @@ async fn p2p_v1_wallet_sync_listener() {
         wallet.write_all(&other).await.unwrap();
         closed(&mut wallet).await;
 
-        // A length past 4,000,000 ends the session before any payload.
+        // A length past MAX_PROTOCOL_MESSAGE_LENGTH ends the session before any payload.
         let mut big = v1_handshake(v1_bind).await;
         let mut head = v1_frame(Magic::REGTEST, NetworkMessage::Ping(11));
         head.truncate(24);
-        head[16..20].copy_from_slice(&4_000_001u32.to_le_bytes());
+        let over = rbitcoin_net::codec::MAX_PROTOCOL_MESSAGE_LENGTH + 1;
+        head[16..20].copy_from_slice(&u32::try_from(over).unwrap().to_le_bytes());
         big.write_all(&head).await.unwrap();
         closed(&mut big).await;
 

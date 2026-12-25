@@ -143,7 +143,10 @@ fn check_headers_cap_and_ping_nonce() {
 
 #[test]
 fn core_limits_documented() {
-    assert_eq!(MAX_PROTOCOL_MESSAGE_LENGTH, 4_000_000);
+    assert_eq!(
+        MAX_PROTOCOL_MESSAGE_LENGTH,
+        4_000_000 + 3 + rbitcoin_consensus::sidechain::MAX_PROOF_BYTES
+    );
     assert_eq!(MAX_INV_SIZE, 50_000);
     let mut payload = vec![0xfd];
     payload.extend_from_slice(&50_001u16.to_le_bytes());

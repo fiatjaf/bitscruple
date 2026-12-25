@@ -44,7 +44,11 @@ pub fn outbound_msg_bytes(msg: &NetworkMessage) -> usize {
             v.len().saturating_mul(36)
         }
         NetworkMessage::Tx(tx) => tx.total_size(),
-        NetworkMessage::Block(b) => b.total_size(),
+        NetworkMessage::Block(b) => {
+            // A merge-mining proof rides with the block on a sidechain.
+            let proof = rbitcoin_consensus::sidechain::get().map_or(0, |_| 1_000);
+            b.total_size() + proof
+        }
         NetworkMessage::BlockTxn(bt) => {
             // BlockTransactions: hash, compact count, then each transaction.
             let txs = &bt.transactions.transactions;

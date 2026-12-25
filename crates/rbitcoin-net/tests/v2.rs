@@ -59,10 +59,16 @@ fn v2_short_ids_encode_parse_and_error_contracts() {
         v2_invalid_message_type_log(),
         "v2 peer sent a message type we do not know"
     );
-    assert_eq!(MAX_V2_CONTENTS_LEN, 4_000_013);
     assert_eq!(
-        v2_packet_too_large_log(4_000_014),
-        "p2p: v2 packet is longer than the cap (4000014 bytes)"
+        MAX_V2_CONTENTS_LEN,
+        1 + 12 + rbitcoin_net::codec::MAX_PROTOCOL_MESSAGE_LENGTH
+    );
+    assert_eq!(
+        v2_packet_too_large_log(MAX_V2_CONTENTS_LEN + 1),
+        format!(
+            "p2p: v2 packet is longer than the cap ({} bytes)",
+            MAX_V2_CONTENTS_LEN + 1
+        )
     );
     assert_eq!(V2_CIPHER_EXPANSION, 20);
     assert_eq!(v2_msg_bytes(3), 23);
@@ -779,7 +785,7 @@ fn encode_v2_contents_rejects_oversize_version_user_agent() {
 }
 
 /// Neighborhood of BIP324 encode/parse: inv and locator caps, an unknown
-/// command, a payload at Core's 4_000_000-byte limit, and the 12-byte
+/// command, a payload at `MAX_PROTOCOL_MESSAGE_LENGTH`, and the 12-byte
 /// command terminator.
 #[test]
 fn v2_encode_parse_caps_and_unknown_command() {

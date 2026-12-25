@@ -14,11 +14,15 @@ use bitcoin::consensus::encode::Decodable;
 use bitcoin::p2p::message::{CommandString, NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::Magic;
 
-/// Bitcoin Core `MAX_PROTOCOL_MESSAGE_LENGTH` — max P2P payload bytes.
+/// Bitcoin Core `MAX_PROTOCOL_MESSAGE_LENGTH` plus the largest merge-mining
+/// proof a sidechain appends to a `block` message: max P2P payload bytes.
 ///
 /// Note: rust-bitcoin's `MAX_MSG_SIZE` is 5_000_000; Core enforces 4_000_000.
-/// We use Core's limit so we never accept (or send) messages Core would reject.
-pub const MAX_PROTOCOL_MESSAGE_LENGTH: usize = 4_000_000;
+/// The extra room is the proof's 3-byte compact-size length prefix and
+/// [`rbitcoin_consensus::sidechain::MAX_PROOF_BYTES`], so a maximum-size block
+/// plus its proof still fits. A message without a proof never needs it.
+pub const MAX_PROTOCOL_MESSAGE_LENGTH: usize =
+    4_000_000 + 3 + rbitcoin_consensus::sidechain::MAX_PROOF_BYTES;
 
 /// Bitcoin Core `MAX_INV_SZ` — max inventory items in inv/getdata/notfound.
 pub const MAX_INV_SIZE: usize = 50_000;
@@ -603,7 +607,8 @@ fn decode_header_and_short_ids(
 
 /// A merge-mining proof: its length and bytes. On a sidechain this follows every
 /// header of a `headers` message, in place of the transaction count that is always
-/// 0, and the whole of a `cmpctblock`. Empty when the sender has none.
+/// 0, the whole of a `cmpctblock`, and the whole of a `block`. Empty when the
+/// sender has none.
 fn read_proof<'a>(d: &mut &'a [u8]) -> Result<&'a [u8], bitcoin::consensus::encode::Error> {
     let len = bitcoin::consensus::encode::VarInt::consensus_decode(d)?.0;
     let len = usize::try_from(len)
@@ -640,6 +645,11 @@ pub(crate) fn encode_payload(msg: &NetworkMessage) -> Vec<u8> {
         NetworkMessage::CmpctBlock(compact) => {
             let mut out = serialize(msg);
             write_proof(&mut out, compact.compact_block.header.block_hash());
+            out
+        }
+        NetworkMessage::Block(block) => {
+            let mut out = serialize(block);
+            write_proof(&mut out, block.block_hash());
             out
         }
         _ => serialize(msg),
@@ -683,7 +693,16 @@ pub fn decode_cmd_payload(
         "notfound" => one(d, NetworkMessage::NotFound)?,
         "getblocks" => one(d, NetworkMessage::GetBlocks)?,
         "getheaders" => one(d, NetworkMessage::GetHeaders)?,
-        "block" => one(d, NetworkMessage::Block)?,
+        "block" => {
+            let block = bitcoin::Block::consensus_decode(d)?;
+            if let Some(sidechain) = rbitcoin_consensus::sidechain::get() {
+                let proof = read_proof(d)?;
+                if !proof.is_empty() {
+                    sidechain.offer_proof(block.block_hash(), proof);
+                }
+            }
+            NetworkMessage::Block(block)
+        }
         "tx" => one(d, NetworkMessage::Tx)?,
         "ping" => one(d, NetworkMessage::Ping)?,
         "pong" => one(d, NetworkMessage::Pong)?,

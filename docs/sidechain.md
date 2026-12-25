@@ -114,8 +114,8 @@ nothing activates later, and there is nothing to signal for. The exceptions:
 - **Proof of work** is a scruple `AuxProof` that commits to the block hash, for the chain id
   `blake3("bitscruple-chain-id-v1", "<scruple network>/<slot>")` in scruple's domain-separated form. Its
   RandomX hash has to meet `nBits`. The proof isn't part of the block. In P2P messages, each header
-  in `headers` is followed by the length and bytes of its proof instead of the transaction count, and a `cmpctblock` by
-  those of its own. A proof has at most 1,900 bytes.
+  in `headers` is followed by the length and bytes of its proof instead of the transaction count,
+  and a `cmpctblock` or `block` by those of its own. A proof has at most 1,900 bytes.
 - **Difficulty** changes at every block: `target *= 2^((t - 600) / 21600)`, where `t` is the
   time between the block's parent and grandparent. The initial and the easiest target are scruple's.
 - **Reference to scruple:** after BIP34's height push, the coinbase script has a 36-byte push of a scruple
