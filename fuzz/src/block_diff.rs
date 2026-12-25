@@ -161,22 +161,12 @@ pub enum CompareOne {
     Harness(&'static str),
 }
 
-/// Turn the P2MR and leaf version 0xc2 drafts (hashstone) off on regtest. The
+/// Regtest without the P2MR and leaf version 0xc2 drafts (hashstone). The
 /// oracle is a released bitcoind, where a witness v2 program and a 0xc2 leaf
-/// are still unencumbered; our regtest enforces both from height 1.
-/// `i32::MAX - 1` is the highest height the overlay takes.
-pub(crate) fn drafts_off(params: &mut ChainParams) {
-    params
-        .apply_test_activation_height("hashstone", i32::MAX as u32 - 1)
-        .expect("regtest overlay");
-}
-
+/// are still unencumbered.
 pub fn diff_regtest_params() -> ChainParams {
     let mut params = ChainParams::regtest();
-    params
-        .apply_test_activation_height("bip34", 1)
-        .expect("regtest overlay");
-    drafts_off(&mut params);
+    params.hashstone = false;
     params
 }
 
@@ -2231,11 +2221,8 @@ mod tests {
     /// off at every height a differential chain reaches.
     #[test]
     fn diff_regtest_params_turn_the_drafts_off() {
-        let params = diff_regtest_params();
-        for height in [0, 1, 1_000, i32::MAX as u32 - 2] {
-            assert!(!params.hashstone_active_at(height), "hashstone at {height}");
-        }
-        assert!(ChainParams::regtest().hashstone_active_at(1));
+        assert!(ChainParams::regtest().hashstone);
+        assert!(!diff_regtest_params().hashstone);
     }
 
     #[test]

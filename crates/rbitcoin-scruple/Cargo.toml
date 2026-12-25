@@ -1,0 +1,33 @@
+[package]
+name = "rbitcoin-scruple"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "What a scruple sidechain needs from a scruple node: deposits, merge-mining proofs and peg-outs"
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "bitscruple-miner"
+path = "src/bin/miner.rs"
+test = false
+
+[dependencies]
+rbitcoin-primitives = { workspace = true }
+rbitcoin-log = { workspace = true }
+rbitcoin-query = { workspace = true }
+rbitcoin-consensus = { workspace = true }
+rbitcoin-net = { workspace = true }
+bitcoin = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+getrandom = "0.4"
+redb = "2"
+scruple = { path = "../../../scruple" }
+ureq = { version = "2", features = ["json"] }
+
+[lints]
+workspace = true

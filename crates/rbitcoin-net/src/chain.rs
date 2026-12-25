@@ -14,8 +14,7 @@ use bitcoin::{
     Work,
 };
 use rbitcoin_consensus::{
-    genesis_block, mine_op_true_signet_paying, try_mine_regtest_paying_bits,
-    validate_header_on_parent, ChainParams, Milestone,
+    genesis_block, try_mine_regtest_paying_bits, validate_header_on_parent, ChainParams, Milestone,
 };
 use rbitcoin_log::{debug, info, warn};
 use rbitcoin_primitives::{Fk, Height};
@@ -630,11 +629,7 @@ pub enum AcceptOutcome {
 /// served by an honest body, so the hash is not cached as failed.
 ///
 /// The reason matches exactly, or as the tail of a `consensus:` / `bad block:`
-/// / `reconstruct:` line. A substring would treat `signet: no witness
-/// commitment` as malleation. That output is in the block hash: Core's
-/// `CheckSignetBlockSolution` is `BLOCK_CONSENSUS` and the hash is invalid.
-/// Witness bytes with no commitment stay here (`missing witness commitment`);
-/// Core reports `unexpected-witness` before the signet check.
+/// / `reconstruct:` line.
 const MUTATED_REASONS: &[&str] = &[
     "merkle root mismatch",
     "bad-txnmrklroot",
@@ -643,7 +638,6 @@ const MUTATED_REASONS: &[&str] = &[
     "missing witness commitment",
     "witness commitment mismatch",
     "bad-witness-nonce-size",
-    "unexpected witness before segwit",
 ];
 
 fn has_reject_reason(reason: &str, exact: &str) -> bool {
@@ -667,9 +661,7 @@ pub(crate) fn mutated_copy_log_reason(reason: &str) -> &'static str {
     let reason = reason.trim().to_ascii_lowercase();
     if has_reject_reason(&reason, "witness commitment mismatch") {
         "bad-witness-merkle-match"
-    } else if has_reject_reason(&reason, "missing witness commitment")
-        || has_reject_reason(&reason, "unexpected witness before segwit")
-    {
+    } else if has_reject_reason(&reason, "missing witness commitment") {
         "unexpected-witness"
     } else if has_reject_reason(&reason, "bad-witness-nonce-size") {
         "bad-witness-nonce-size"
@@ -771,7 +763,7 @@ fn soften_parent_header(
 fn rules_are_temporary_time(e: &rbitcoin_consensus::ConsensusError) -> bool {
     matches!(
         rbitcoin_consensus::block_reject_reason(e).as_str(),
-        "time-too-new"
+        "time-too-new" | rbitcoin_consensus::sidechain::MAIN_REF_UNKNOWN
     )
 }
 
@@ -782,7 +774,9 @@ pub fn accept_err_is_temporary_time(e: &NetError) -> bool {
     match e {
         NetError::Consensus(s) | NetError::ConnectFailed { msg: s, .. } => {
             let s = s.to_ascii_lowercase();
-            s.contains("time-too-new") || s.contains("timestamp too far in future")
+            s.contains("time-too-new")
+                || s.contains("timestamp too far in future")
+                || s.contains(rbitcoin_consensus::sidechain::MAIN_REF_UNKNOWN)
         }
         _ => false,
     }
@@ -1675,13 +1669,13 @@ impl ChainHub {
         self.mining.block_version.store(v, Ordering::Relaxed);
     }
 
-    /// Core `BlockAssembler` version: `--block-version`, else `ComputeBlockVersion`.
-    pub fn gbt_block_version(&self, deployments: &[rbitcoin_query::DeploymentState]) -> i32 {
+    /// Core `BlockAssembler` version: `--block-version`, else one that signals nothing.
+    pub fn gbt_block_version(&self) -> i32 {
         let v = self.mining.block_version.load(Ordering::Relaxed);
         if v != 0 {
             v
         } else {
-            rbitcoin_query::compute_block_version(deployments)
+            rbitcoin_consensus::versionbits::VERSIONBITS_TOP_BITS
         }
     }
 
@@ -1925,7 +1919,8 @@ impl ChainHub {
     /// Claimed nBits meet `pow_limit` and the hash meets that target.
     pub fn header_claimed_pow_ok(&self, header: &Header) -> bool {
         let target = Target::from_compact(header.bits);
-        target <= self.params.pow_limit && header.validate_pow(target).is_ok()
+        target <= self.params.pow_limit
+            && rbitcoin_consensus::sidechain::headers_pow_ok(std::slice::from_ref(header))
     }
 
     /// Work of `header` hanging off a known parent (tip-extend, header-only
@@ -3221,6 +3216,18 @@ impl ChainHub {
         if height == 0 {
             return Ok(genesis_block(&self.params).header.bits);
         }
+        if self.params.sidechain.is_some() {
+            return rbitcoin_consensus::next_work_bits(
+                &self.params,
+                height,
+                parent.bits,
+                parent.time,
+                header.time,
+                first,
+                |_| None,
+            )
+            .ok_or_else(|| NetError::Consensus("missing retarget first header".into()));
+        }
         if !height.is_multiple_of(interval) {
             return Ok(self.min_diff_off_tip(header, parent, parent_height, in_batch));
         }
@@ -3631,11 +3638,8 @@ impl ChainHub {
         )
     }
 
-    /// Regtest mines at the next-work bits. An `OP_TRUE` signet uses signet
-    /// bits and an empty BIP325 solution so `generatetoaddress` can extend
-    /// that challenge the way Bitcoin Core's miner does. The header version is
-    /// Core `BlockAssembler`'s: `--block-version`, else `ComputeBlockVersion`
-    /// at `prev`.
+    /// Regtest mines at the next-work bits. The header version is
+    /// [`Self::gbt_block_version`].
     #[doc(hidden)]
     pub fn mine_paying_block(
         &self,
@@ -3645,53 +3649,16 @@ impl ChainHub {
         script_pubkey: ScriptBuf,
         extra_txs: Vec<Transaction>,
     ) -> Result<bitcoin::Block, NetError> {
-        let op_true = self
-            .params
-            .signet_challenge
-            .as_ref()
-            .is_some_and(|s| s.as_bytes() == [rbitcoin_primitives::OP_TRUE]);
-        let deployments = self
-            .query
-            .deployment_states(
-                &self.params,
-                Height(height.saturating_sub(1)),
-                &prev.to_byte_array(),
-            )
-            .map_err(NetError::store)?;
-        let version = self.gbt_block_version(&deployments);
-        if !op_true {
-            let bits = rbitcoin_query::expected_next_bits(
-                self.query.as_ref(),
-                &self.params,
-                Height(height),
-                time,
-            )
-            .map_err(NetError::from_confirm)?;
-            return try_mine_regtest_paying_bits(
-                prev,
-                time,
-                height,
-                script_pubkey,
-                extra_txs,
-                bits,
-                version,
-            )
-            .map_err(|e| NetError::Consensus(e.into()));
-        }
-        let bits = self
-            .tip_header()
-            .map(|h| h.bits)
-            .ok_or(NetError::Protocol("generate: no tip header"))?;
-        Ok(mine_op_true_signet_paying(
+        let version = self.gbt_block_version();
+        let bits = rbitcoin_query::expected_next_bits(
+            self.query.as_ref(),
             &self.params,
-            prev,
+            Height(height),
             time,
-            height,
-            bits,
-            script_pubkey,
-            extra_txs,
-            version,
-        ))
+        )
+        .map_err(NetError::from_confirm)?;
+        try_mine_regtest_paying_bits(prev, time, height, script_pubkey, extra_txs, bits, version)
+            .map_err(|e| NetError::Consensus(e.into()))
     }
 
     /// One `generate` call refuses more than this many blocks.
@@ -5863,21 +5830,15 @@ impl ChainHub {
         tip_accept_stats_reset(&self.query);
         let t_wall = std::time::Instant::now();
         let t_pres = std::time::Instant::now();
-        let block_rules =
-            rbitcoin_consensus::TxRules::for_block(&self.params, height, &hash.to_byte_array());
+        let block_rules = rbitcoin_consensus::TxRules::for_block(&self.params);
         let (mut pres, preverified) = match self.mempool() {
             Some(mp) => mp.tip_script_pres_for_rules(&block.txdata, block_rules),
             None => rbitcoin_query::pres_for_tip(&block.txdata, true, |_| false),
         };
         let (pair_pres, pair_pre) = match &pair {
             Some(p) => {
-                let pair_rules = rbitcoin_consensus::TxRules::for_block(
-                    &self.params,
-                    height,
-                    &p.block_hash().to_byte_array(),
-                );
                 let (pres, pre) = match self.mempool() {
-                    Some(mp) => mp.tip_script_pres_for_rules(&p.txdata, pair_rules),
+                    Some(mp) => mp.tip_script_pres_for_rules(&p.txdata, block_rules),
                     None => rbitcoin_query::pres_for_tip(&p.txdata, true, |_| false),
                 };
                 (Some(pres), Some(pre))
@@ -6473,23 +6434,10 @@ fn check_block_proposal_with(
     }
     let lock_time_cutoff = rbitcoin_consensus::block::lock_time_cutoff(&vctx, block, mtp);
     let (fees, prevouts) = proposal_connect(query, params, block, height, mtp, lock_time_cutoff)?;
-    let subsidy = rbitcoin_consensus::block_subsidy(height, params) as u64;
-    let mut coinbase_out = 0u64;
-    for o in &block.txdata[0].output {
-        coinbase_out = coinbase_out
-            .checked_add(o.value.to_sat())
-            .ok_or("bad-txns-txouttotal-toolarge")?;
-    }
-    let allowed = subsidy.checked_add(fees).ok_or("bad-txns-fee-outofrange")?;
-    if coinbase_out > allowed {
-        return Err("bad-cb-amount".into());
-    }
-    let flags = rbitcoin_consensus::ScriptVerifyFlags::for_block(
-        params,
-        height,
-        &block.block_hash().to_byte_array(),
-        mtp,
-    );
+    let paid = i64::try_from(fees).map_err(|_| "bad-txns-fee-outofrange")?;
+    rbitcoin_consensus::block::check_coinbase_subsidy(block, &vctx, paid)
+        .map_err(|e| rbitcoin_consensus::block_reject_reason(&e))?;
+    let flags = rbitcoin_consensus::ScriptVerifyFlags::consensus(params);
     // Structure counts legacy sigops only. Prevouts are already in hand, so
     // P2SH and witness sigops count here (BIP141 limit, 80_000).
     let mut sigops = rbitcoin_consensus::tx_sigop_cost(
@@ -6559,11 +6507,7 @@ fn proposal_header_checks(params: &ChainParams, header: ProposalHeader<'_>) -> R
         return Err(rbitcoin_consensus::block_reject_reason(&e));
     }
     if let Err(e) = rbitcoin_consensus::with_now(u64::from(now), || {
-        rbitcoin_consensus::header::check_header_version_and_future_time(
-            params,
-            Height(height),
-            &block.header,
-        )
+        rbitcoin_consensus::header::check_header_version_and_future_time(&block.header)
     }) {
         return Err(rbitcoin_consensus::block_reject_reason(&e));
     }
@@ -6655,9 +6599,7 @@ pub fn proposal_connect(
         }
         let fee = proposal_tx_fee(in_val, out_val)?;
         fees = fees.checked_add(fee).ok_or("bad-txns-fee-outofrange")?;
-        if params.csv_active_at(height) {
-            proposal_sequence_locks(query, tx, &coin_heights, height, mtp)?;
-        }
+        proposal_sequence_locks(query, tx, &coin_heights, height, mtp)?;
         prevouts.push(tx_prevouts);
         for (vout, o) in tx.output.iter().enumerate() {
             created.insert(

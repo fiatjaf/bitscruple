@@ -5,8 +5,8 @@ use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::key::PublicKey;
 use bitcoin::script::Builder;
-use bitcoin::{Address, Block, BlockHash, Network as BtcNetwork, ScriptBuf, Transaction, Txid};
-use rbitcoin_consensus::versionbits::ThresholdState;
+use bitcoin::{Block, BlockHash, Network as BtcNetwork, ScriptBuf, Transaction, Txid};
+use rbitcoin_consensus::address;
 use rbitcoin_net::Selected;
 use rbitcoin_primitives::{Height, Network};
 
@@ -24,28 +24,12 @@ pub fn require_regtest(ctx: &RpcContext, method: &str) -> Result<(), Value> {
     Ok(())
 }
 
-/// Regtest, or signet whose challenge is exactly `OP_TRUE` (mine-on-demand).
-#[doc(hidden)]
-pub fn allow_local_miner(ctx: &RpcContext) -> bool {
-    if ctx.network == Network::Regtest {
-        return true;
-    }
-    ctx.network == Network::Signet
-        && ctx
-            .chain
-            .params
-            .signet_challenge
-            .as_ref()
-            .is_some_and(|s| s.as_bytes() == [rbitcoin_primitives::OP_TRUE])
-}
-
 pub fn require_regtest_miner<'a>(
     ctx: &'a RpcContext,
     method: &str,
 ) -> Result<&'a dyn RpcRegtest, Value> {
-    if !allow_local_miner(ctx) {
-        return Err(rpc_error(ERR_MISC, format!("{method} is regtest only")));
-    }
+    super::sidechain::refuse_bitcoin_mining()?;
+    require_regtest(ctx, method)?;
     ctx.regtest
         .as_deref()
         .ok_or_else(|| rpc_error(ERR_MISC, format!("{method} requires a live chain hub")))
@@ -54,9 +38,6 @@ pub fn require_regtest_miner<'a>(
 pub fn rpc_btc_network(n: Network) -> BtcNetwork {
     match n {
         Network::Mainnet => BtcNetwork::Bitcoin,
-        Network::Testnet => BtcNetwork::Testnet,
-        Network::Signet => BtcNetwork::Signet,
-        Network::Testnet4 | Network::Testnet5 => BtcNetwork::Testnet4,
         Network::Regtest => BtcNetwork::Regtest,
     }
 }
@@ -75,8 +56,8 @@ pub fn script_json(script: &bitcoin::Script, network: BtcNetwork) -> Value {
         "type": TxoutType::of(script).name(),
         "desc": infer_descriptor(script, network),
     });
-    if let Ok(addr) = Address::from_script(script, network) {
-        obj["address"] = json!(addr.to_string());
+    if let Some(addr) = address::encode(script, network) {
+        obj["address"] = json!(addr);
     }
     obj
 }
@@ -155,14 +136,12 @@ pub fn is_p2anchor(script: &bitcoin::Script) -> bool {
 }
 
 pub fn decode_output_script(ctx: &RpcContext, s: &str) -> Result<ScriptBuf, Value> {
-    let btc_net = rpc_btc_network(ctx.network);
-    if let Some(a) = parse_address(s) {
-        match a.require_network(btc_net) {
-            Ok(addr) => return Ok(addr.script_pubkey()),
-            Err(_) => {
-                return Err(rpc_error(ERR_INVALID_ADDRESS_OR_KEY, "Invalid address"));
-            }
+    match parse_address(s, rpc_btc_network(ctx.network)) {
+        Ok(script) => return Ok(script),
+        Err(address::AddressError::WrongNetwork) => {
+            return Err(rpc_error(ERR_INVALID_ADDRESS_OR_KEY, "Invalid address"));
         }
+        Err(address::AddressError::Invalid) => {}
     }
     let bytes = rbitcoin_primitives::hex_decode(s).map_err(|e| {
         rpc_error(
@@ -415,7 +394,7 @@ pub fn parse_generateblock_output(ctx: &RpcContext, output: &str) -> Result<Scri
         if let Some(s) = parse_addr_descriptor(ctx, output) {
             return Ok(s);
         }
-        if let Some(s) = parse_combo_descriptor(ctx, output) {
+        if let Some(s) = parse_combo_descriptor(output) {
             return Ok(s);
         }
         if let Some(s) = parse_wrapped_multi(output) {
@@ -433,13 +412,7 @@ pub fn parse_generateblock_output(ctx: &RpcContext, output: &str) -> Result<Scri
         }
         return Err(invalid());
     }
-    let btc_net = rpc_btc_network(ctx.network);
-    if let Some(a) = parse_address(output) {
-        if let Ok(addr) = a.require_network(btc_net) {
-            return Ok(addr.script_pubkey());
-        }
-    }
-    Err(invalid())
+    parse_address(output, rpc_btc_network(ctx.network)).map_err(|_| invalid())
 }
 
 #[doc(hidden)]
@@ -462,19 +435,14 @@ pub fn parse_addr_descriptor(ctx: &RpcContext, desc: &str) -> Option<ScriptBuf> 
 }
 
 /// Core `combo(pubkey)` for `generateblock`: compressed → P2WPKH, else P2PKH.
-pub fn parse_combo_descriptor(ctx: &RpcContext, desc: &str) -> Option<ScriptBuf> {
-    use bitcoin::key::CompressedPublicKey;
+pub fn parse_combo_descriptor(desc: &str) -> Option<ScriptBuf> {
     let bare = desc.split('#').next()?.trim();
     let inner = bare.strip_prefix("combo(")?.strip_suffix(")")?;
     let pk = PublicKey::from_str(inner).ok()?;
-    let btc_net = rpc_btc_network(ctx.network);
-    let spk = if pk.compressed {
-        let cpk = CompressedPublicKey(pk.inner);
-        Address::p2wpkh(&cpk, btc_net).script_pubkey()
-    } else {
-        Address::p2pkh(pk, btc_net).script_pubkey()
-    };
-    Some(spk)
+    Some(match pk.wpubkey_hash() {
+        Ok(hash) => ScriptBuf::new_p2wpkh(&hash),
+        Err(_) => ScriptBuf::new_p2pkh(&pk.pubkey_hash()),
+    })
 }
 
 /// `sh(multi(...))` / `wsh(multi(...))` / `sh(wsh(multi(...)))` → scriptPubKey.
@@ -520,7 +488,7 @@ pub fn parse_output_descriptor(ctx: &RpcContext, desc: &str) -> Result<ScriptBuf
     if let Some(s) = parse_addr_descriptor(ctx, desc) {
         return Ok(s);
     }
-    if let Some(s) = parse_combo_descriptor(ctx, desc) {
+    if let Some(s) = parse_combo_descriptor(desc) {
         return Ok(s);
     }
     if let Some(s) = parse_wrapped_multi(desc) {
@@ -582,7 +550,6 @@ pub fn mocktime_i64(v: &Value) -> Result<i64, Value> {
 
 const SEGWIT_RULE_REQUIRED: &str =
     r#"getblocktemplate must be called with the segwit rule set (call with {"rules": ["segwit"]})"#;
-const SIGNET_RULE_REQUIRED: &str = r#"getblocktemplate must be called with the signet rule set (call with {"rules": ["segwit", "signet"]})"#;
 /// Core's reply when an active deployment is not an optional rule and the
 /// client did not name it. BIP 54 changes what a valid coinbase is.
 const CLEANUP_RULE_REQUIRED: &str =
@@ -672,9 +639,6 @@ pub(crate) fn getblocktemplate(ctx: &RpcContext, params: &RpcParams) -> Result<V
         return Err(rpc_error(ERR_CLIENT_NOT_CONNECTED, "Shutting down"));
     }
     let params = super::ctx_params(ctx);
-    if params.signet_challenge.is_some() && !rules.contains(&"signet") {
-        return Err(rpc_error(ERR_INVALID_PARAMETER, SIGNET_RULE_REQUIRED));
-    }
     if !rules.contains(&"segwit") {
         return Err(rpc_error(ERR_INVALID_PARAMETER, SEGWIT_RULE_REQUIRED));
     }
@@ -947,16 +911,13 @@ struct GbtSketch {
     updates: u32,
     next_h: u32,
     params: rbitcoin_consensus::ChainParams,
-    pre_segwit: bool,
-    legacy_scale: u64,
-    deployments: Vec<rbitcoin_query::DeploymentState>,
     mintime: u32,
     curtime: u32,
     bits: u32,
     warnings: Vec<String>,
 }
 
-/// Header and version-bit reads. The caller holds the store permit on its
+/// Header reads. The caller holds the store permit on its
 /// first try, and none when it starts over.
 fn gbt_sketch(
     query: &rbitcoin_query::Query,
@@ -972,11 +933,6 @@ fn gbt_sketch(
     let updates = mempool.template_updates() as u32;
     let next_h = tip_h.saturating_add(1);
     let params = chain.params.clone();
-    let pre_segwit = next_h < params.segwit_height();
-    let legacy_scale = if pre_segwit { 4 } else { 1 };
-    let deployments = query
-        .deployment_states(&params, Height(tip_h), &parse_hash32_display(&prev_hex)?)
-        .map_err(|e| rpc_error(ERR_MISC, e.to_string()))?;
     let NextBlock {
         mintime,
         curtime,
@@ -993,9 +949,6 @@ fn gbt_sketch(
         updates,
         next_h,
         params,
-        pre_segwit,
-        legacy_scale,
-        deployments,
         mintime,
         curtime,
         bits,
@@ -1010,6 +963,7 @@ fn gbt_template_inner(
     blocksonly: bool,
     warnings: impl Fn() -> Vec<String>,
 ) -> Result<Value, Value> {
+    super::sidechain::refuse_bitcoin_mining()?;
     // Core builds the whole template under `cs_main`. Here a block can connect
     // between the header reads and the selection, so start over when one did.
     // That is rare, and reads its few header rows without a permit.
@@ -1041,8 +995,7 @@ pub fn gbt_template_from_hub(
     network: Network,
     blocksonly: bool,
 ) -> Result<Value, Value> {
-    let warnings =
-        || rbitcoin_net::versionbit_warning_strings(chain.query.as_ref(), network, &chain.params);
+    let warnings = || rbitcoin_net::versionbit_warning_strings(chain.query.as_ref(), network);
     gbt_template_inner(&chain.query, chain, mempool, blocksonly, warnings)
 }
 
@@ -1058,9 +1011,6 @@ fn gbt_render(
         updates,
         next_h,
         params,
-        pre_segwit,
-        legacy_scale,
-        deployments,
         mintime,
         curtime,
         bits,
@@ -1086,7 +1036,7 @@ fn gbt_render(
             "hash": tx.compute_wtxid().to_string(),
             "depends": depends,
             "fee": sel.fee_sat,
-            "sigops": sel.sigop_cost / legacy_scale,
+            "sigops": sel.sigop_cost,
             "weight": tx.weight().to_wu(),
         }));
     }
@@ -1099,36 +1049,15 @@ fn gbt_render(
         .iter()
         .map(|(tx, _)| tx.compute_wtxid().to_byte_array());
     let witness_commit = rbitcoin_consensus::witness_commitment_script(wtxids, &[0u8; 32]);
-    let mut rules = vec!["csv"];
-    if !pre_segwit {
-        rules.extend(["!segwit", "taproot"]);
-    }
-    if params.signet_challenge.is_some() {
-        rules.push("!signet");
-    }
+    let mut rules = vec!["csv", "!segwit", "taproot"];
     if params.enforce_bip54 {
         rules.push("!consensuscleanup");
     }
-    let mut vbavailable = serde_json::Map::new();
-    let mut version = chain.gbt_block_version(&deployments);
-    for d in &deployments {
-        match d.state {
-            ThresholdState::Started => {
-                vbavailable.insert(d.id.name().into(), json!(d.bit));
-            }
-            ThresholdState::LockedIn => {
-                version |= 1 << d.bit;
-                vbavailable.insert(d.id.name().into(), json!(d.bit));
-            }
-            ThresholdState::Active => rules.push(d.id.name()),
-            ThresholdState::Defined | ThresholdState::Failed => {}
-        }
-    }
     let mut template = json!({
         "capabilities": ["proposal"],
-        "version": version,
+        "version": chain.gbt_block_version(),
         "rules": rules,
-        "vbavailable": vbavailable,
+        "vbavailable": {},
         "vbrequired": 0,
         "previousblockhash": prev_hex,
         "transactions": tx_json,
@@ -1139,19 +1068,14 @@ fn gbt_render(
         "mintime": mintime,
         "mutable": ["time", "transactions", "prevblock"],
         "noncerange": "00000000ffffffff",
-        "sigoplimit": rbitcoin_consensus::block::MAX_BLOCK_SIGOPS_COST / legacy_scale,
-        "sizelimit": 4_000_000 / legacy_scale,
+        "sigoplimit": rbitcoin_consensus::block::MAX_BLOCK_SIGOPS_COST,
+        "sizelimit": 4_000_000,
         "curtime": curtime,
         "bits": format!("{bits:08x}"),
         "height": next_h,
+        "weightlimit": 4_000_000,
         "default_witness_commitment": rbitcoin_primitives::hex_encode(&witness_commit),
     });
-    if !pre_segwit {
-        template["weightlimit"] = json!(4_000_000);
-    }
-    if let Some(challenge) = &params.signet_challenge {
-        template["signet_challenge"] = json!(rbitcoin_primitives::hex_encode(challenge.as_bytes()));
-    }
     if !warnings.is_empty() {
         template["warnings"] = json!(warnings);
     }
@@ -1240,9 +1164,6 @@ pub fn getmininginfo(ctx: &RpcContext) -> Result<Value, Value> {
     let min_sat = ctx.chain.block_min_tx_fee_sat_kvb();
     m.insert("blockmintxfee".into(), sat_btc_json(min_sat as i64));
     m.insert("chain".into(), json!(chain_name(ctx.network)));
-    if let Some(challenge) = super::chain::signet_challenge_hex(ctx) {
-        m.insert("signet_challenge".into(), json!(challenge));
-    }
     m.insert("bits".into(), json!(bits));
     m.insert("target".into(), json!(target));
     m.insert(
@@ -1305,7 +1226,7 @@ pub fn network_hash_ps(ctx: &RpcContext, nblocks: i32, height: i32) -> Result<f6
         return Ok(0.0);
     }
     let interval = ctx.chain.params.difficulty_adjustment_interval();
-    // The interval is 0 when a signet block time exceeds the retarget timespan.
+    // The interval is 0 when the block time exceeds the retarget timespan.
     let since_change = || end.checked_rem(interval).unwrap_or(end) + 1;
     let start = end.saturating_sub(window.unwrap_or_else(since_change));
     let mut min_time = u32::MAX;
@@ -1338,18 +1259,13 @@ pub fn header_time(ctx: &RpcContext, h: u32) -> Option<u32> {
 }
 
 /// Core `UpdateUncommittedBlockStructures`: a coinbase that commits to
-/// witnesses but carries no witness gets the 32 zero bytes, once segwit is
-/// active for this block. Mining software may leave it out.
+/// witnesses but carries no witness gets the 32 zero bytes. Mining software may leave it out.
 #[doc(hidden)]
-pub fn fill_witness_reserved_value(hub: &rbitcoin_net::ChainHub, block: &mut Block) {
-    let segwit = hub
-        .stored_header_height(&block.header.prev_blockhash)
-        .is_some_and(|h| hub.params.segwit_active_at(h.saturating_add(1)));
+pub fn fill_witness_reserved_value(block: &mut Block) {
     let Some(coinbase) = block.txdata.first_mut() else {
         return;
     };
-    if !segwit
-        || rbitcoin_consensus::witness_commitment_vout_index(coinbase).is_none()
+    if rbitcoin_consensus::witness_commitment_vout_index(coinbase).is_none()
         || coinbase.input.iter().any(|i| !i.witness.is_empty())
     {
         return;
@@ -1376,7 +1292,6 @@ enum SubmitPrep {
 /// connect so HTTP can relay the block first and await connect off the
 /// blocking pool.
 fn prepare_submit(hub: &rbitcoin_net::ChainHub, mut block: Block) -> SubmitPrep {
-    use bitcoin::Target;
     let hash = block.block_hash();
     if hub.is_block_invalid(&hash) {
         return SubmitPrep::Done(SubmitBlockOutcome::Rejected("duplicate-invalid".into()));
@@ -1384,8 +1299,7 @@ fn prepare_submit(hub: &rbitcoin_net::ChainHub, mut block: Block) -> SubmitPrep 
     // Read before accept parks a first-time side block. A block we already
     // hold, and that still does not beat the tip, is Core's `duplicate`.
     let already_held = hub.held_body(&hash).is_some();
-    let target = Target::from_compact(block.header.bits);
-    if block.header.validate_pow(target).is_err() {
+    if !rbitcoin_consensus::sidechain::headers_pow_ok(&[block.header]) {
         return SubmitPrep::Done(SubmitBlockOutcome::Rejected("high-hash".into()));
     }
     let prev = block.header.prev_blockhash.to_byte_array();
@@ -1408,7 +1322,7 @@ fn prepare_submit(hub: &rbitcoin_net::ChainHub, mut block: Block) -> SubmitPrep 
     if hub.is_block_invalid(&block.header.prev_blockhash) {
         return SubmitPrep::Done(SubmitBlockOutcome::Rejected("bad-prevblk".into()));
     }
-    fill_witness_reserved_value(hub, &mut block);
+    fill_witness_reserved_value(&mut block);
     match hub.check_block_on_parent(&block) {
         Err(e) if e.is_local_fault() => SubmitPrep::Done(SubmitBlockOutcome::Error(e.to_string())),
         Err(e) => SubmitPrep::Done(reject_submit(hub, &block, submit_reject_reason(&e))),
@@ -1495,6 +1409,7 @@ fn submit_reason_sticks(hub: &rbitcoin_net::ChainHub, block: &Block, reason: &st
         && reason != "prev-blk-not-found"
         && reason != "bad-prevblk"
         && reason != "time-too-new"
+        && reason != rbitcoin_consensus::sidechain::MAIN_REF_UNKNOWN
         && reason != "time-too-old";
     if prefix {
         if hub.query.trust_peer() && rbitcoin_consensus::reason_is_warn_and_apply(reason) {
@@ -1629,7 +1544,10 @@ pub fn submit_reject_reason(e: &rbitcoin_net::NetError) -> String {
 
 pub async fn submitblock_async(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
     params.reject_unknown(&["hexdata", "dummy"])?;
-    let hex = params.req_str(0, "hexdata")?.to_string();
+    submit_block_hex(ctx, params.req_str(0, "hexdata")?.to_string()).await
+}
+
+pub async fn submit_block_hex(ctx: &RpcContext, hex: String) -> Result<Value, Value> {
     let chain = Arc::clone(&ctx.chain);
     let peers = Arc::clone(&ctx.peers);
     // The hook is this thread's, and the task runs on any worker.
@@ -1672,9 +1590,7 @@ async fn submit_block(
             // Core `AcceptBlock` fires `NewPoWValidBlock` here, before
             // `ConnectBlock` reads the inputs.
             let staged = match relay {
-                Some((targets, height)) => {
-                    rbitcoin_net::peer::hb_relay_send(&chain, &block, height, targets).await
-                }
+                Some(targets) => rbitcoin_net::peer::hb_relay_send(&chain, &block, targets).await,
                 None => None,
             };
             #[cfg(debug_assertions)]

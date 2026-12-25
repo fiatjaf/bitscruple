@@ -285,10 +285,8 @@ fn publish_empty_packed_sh_shard(q: &Query) {
     q.store().scripthash.publish_packed_shard(0, pack).unwrap();
 }
 
-fn open_signet_err(dir: &Path, challenge: Option<&str>) -> String {
-    open_and_close(tiny_signet(dir, challenge))
-        .unwrap_err()
-        .to_string()
+fn open_err(cfg: NodeConfig) -> String {
+    open_and_close(cfg).unwrap_err().to_string()
 }
 
 #[cfg(unix)]
@@ -1345,11 +1343,6 @@ fn seed_selection_proxy_pin_retry_and_answer_rules() {
 fn check_default_and_proxy_seed_gates() {
     use rbitcoin_net::OnlyNet;
 
-    let mut signet = NodeConfig::default().with_network(Network::Signet);
-    assert!(should_resolve_default_seeds(&signet));
-    signet.signet_challenge = Some(bitcoin::ScriptBuf::from_bytes(vec![0x51]));
-    assert!(!should_resolve_default_seeds(&signet));
-
     let mut local_proxy = NodeConfig::default();
     assert!(should_resolve_default_seeds(&local_proxy));
     local_proxy.listen.proxy = Some("127.0.0.1:9050".parse().unwrap());
@@ -1380,22 +1373,19 @@ fn check_default_and_proxy_seed_gates() {
             && should_add_fixed_seeds_behind_proxy(&main_proxied)
     );
 
-    assert!(should_queue_proxy_seeds(&proxied(Network::Signet)));
     assert!(
         !should_queue_proxy_seeds(&NodeConfig::default())
             && !should_queue_proxy_seeds(&proxied(Network::Regtest))
     );
-    let mut connect = proxied(Network::Signet);
-    connect.listen.connect = vec![NetAddr::from_socket("127.0.0.1:38333".parse().unwrap())];
-    let mut named = proxied(Network::Signet);
-    named.listen.connect_dns = vec!["node.example:38333".into()];
-    let mut custom = proxied(Network::Signet);
-    custom.signet_challenge = Some(bitcoin::ScriptBuf::from_bytes(vec![0x51]));
-    let mut no_seeds = proxied(Network::Signet);
+    let mut connect = proxied(Network::Mainnet);
+    connect.listen.connect = vec![NetAddr::from_socket("127.0.0.1:8333".parse().unwrap())];
+    let mut named = proxied(Network::Mainnet);
+    named.listen.connect_dns = vec!["node.example:8333".into()];
+    let mut no_seeds = proxied(Network::Mainnet);
     no_seeds.listen.use_seeds = false;
-    let mut trusted = proxied(Network::Signet);
-    trusted.trust_peer = Some(NetAddr::from_socket("127.0.0.1:38333".parse().unwrap()));
-    for cfg in [&connect, &named, &custom, &no_seeds, &trusted] {
+    let mut trusted = proxied(Network::Mainnet);
+    trusted.trust_peer = Some(NetAddr::from_socket("127.0.0.1:8333".parse().unwrap()));
+    for cfg in [&connect, &named, &no_seeds, &trusted] {
         assert!(!should_queue_proxy_seeds(cfg));
     }
 }
@@ -1435,24 +1425,21 @@ fn check_proxied_connect_pin_and_retry() {
     );
 
     let (peers, mut rx) = peer_hub_with_dialer();
+    let seeds = rbitcoin_net::seeds::dns_seeds(Network::Mainnet);
     assert_eq!(
-        queue_proxy_seed_addrfetch(&peers, Network::Signet),
-        2,
-        "signet has two default DNS seeds"
+        queue_proxy_seed_addrfetch(&peers, Network::Mainnet),
+        seeds.len()
     );
-    for host_want in [
-        "seed.signet.bitcoin.sprovoost.nl.",
-        "seed.signet.achownodes.org.",
-    ] {
+    for host_want in seeds {
         let req = rx.try_recv().expect("queued dial request");
         assert_eq!(req.typ, PeerConnType::AddrFetch);
-        assert_eq!(req.target, domain(host_want, 38333));
+        assert_eq!(req.target, domain(host_want, 8333));
     }
-    assert!(rx.try_recv().is_err(), "no third seed dial");
+    assert!(rx.try_recv().is_err(), "one dial per seed");
 
     // In-flight retry skip and standalone seed wait gate.
     let (peers, mut rx) = peer_hub_with_dialer();
-    let seed: NetAddr = "1.2.3.4:38333".parse().unwrap();
+    let seed: NetAddr = "1.2.3.4:8333".parse().unwrap();
     let connecting = peers
         .claim_dial(&rbitcoin_net::peers::DialTarget::from_net(seed))
         .expect("first dial of the seed");
@@ -1587,7 +1574,7 @@ async fn p2p_bind_errors_match_core_init_error_text() {
 async fn proxy_only_net_onion_dials_a_fixed_onion_seed() {
     let dir = scratch("proxy-only-onion");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut cfg = headless_node_cfg(dir.path(), Network::Signet);
+    let mut cfg = headless_node_cfg(dir.path(), Network::Mainnet);
     cfg.apply_kv("milestone", "0").unwrap();
     cfg.apply_kv("max_inbound", "0").unwrap();
     cfg.apply_kv("only_net", "onion").unwrap();
@@ -2474,17 +2461,17 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
     use std::sync::atomic::AtomicU64;
 
     let (peers, mut rx) = peer_hub_with_dialer();
-    let signet = Network::Signet;
+    let mainnet = Network::Mainnet;
     let shared = Arc::new(Mutex::new(AddrMan::new()));
     shared
         .lock()
         .unwrap()
-        .add_addr("1.2.3.4:38333".parse().unwrap());
+        .add_addr("1.2.3.4:8333".parse().unwrap());
     let replies = Arc::new(AtomicU64::new(0));
     let sd = Shutdown::new();
     let short = Duration::from_millis(50);
 
-    let at: SocketAddr = "127.0.0.1:38333".parse().unwrap();
+    let at: SocketAddr = "127.0.0.1:8333".parse().unwrap();
     let answering = register_peer(&peers, NetAddr::Ip(at), PeerConnType::AddrFetch);
     let counted = Arc::clone(&replies);
     let timed_out = await_seed_book(
@@ -2496,7 +2483,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
         },
         short,
         Duration::from_millis(400),
-        || requeue_proxy_seeds(&peers, signet),
+        || requeue_proxy_seeds(&peers, mainnet),
     )
     .await;
     assert!(
@@ -2517,7 +2504,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
             shared
                 .lock()
                 .unwrap()
-                .add_addr("5.6.7.8:38333".parse().unwrap());
+                .add_addr("5.6.7.8:8333".parse().unwrap());
             replies.fetch_add(1, Ordering::SeqCst);
         })
     };
@@ -2533,7 +2520,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
             },
             short,
             Duration::from_secs(60),
-            || requeue_proxy_seeds(&peers, signet),
+            || requeue_proxy_seeds(&peers, mainnet),
         ),
     )
     .await
@@ -2553,7 +2540,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
         },
         Duration::from_secs(60),
         Duration::from_secs(60),
-        || requeue_proxy_seeds(&peers, signet),
+        || requeue_proxy_seeds(&peers, mainnet),
     )
     .await;
     assert!(book.is_none(), "shutdown ends the wait with no book");
@@ -2562,7 +2549,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
     let (peers, mut rx) = peer_hub_with_dialer();
     let shared = Arc::new(Mutex::new(AddrMan::new()));
     let _dns_seed = register_peer(&peers, NetAddr::Ip(at), PeerConnType::AddrFetch);
-    let seed_addr: NetAddr = "1.2.3.4:38333".parse().unwrap();
+    let seed_addr: NetAddr = "1.2.3.4:8333".parse().unwrap();
     let book = await_seed_book(
         &shared,
         &Shutdown::new(),
@@ -3121,13 +3108,9 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
     );
 }
 
-fn tiny_signet(dir: &Path, challenge: Option<&str>) -> NodeConfig {
-    let mut cfg = NodeConfig::default()
-        .with_datadir(dir)
-        .with_network(Network::Signet)
-        .with_tiny_heads();
-    cfg.signet_challenge =
-        challenge.map(|c| rbitcoin_node::config::parse_signet_challenge(c).unwrap());
+fn tiny_sidechain(dir: &Path, slot: u8) -> NodeConfig {
+    let mut cfg = tiny_regtest(dir);
+    cfg.slot = Some(slot);
     cfg
 }
 
@@ -3135,85 +3118,61 @@ fn open_and_close(cfg: NodeConfig) -> Result<(), rbitcoin_node::NodeError> {
     run_node(cfg)?.shutdown()
 }
 
-/// Signet datadirs reopen under their own challenge and refuse a different
-/// custom or default signet challenge with the stored/started magic bytes.
+/// A datadir reopens for its own sidechain and refuses another slot, or no
+/// slot at all, with the stored and started magic bytes. All of these start
+/// from one genesis block.
 #[test]
-fn datadir_signet_challenge_reopen_and_mismatch_refusal() {
-    let dir = scratch("net-signet-custom");
-    open_and_close(tiny_signet(dir.path(), Some("51"))).expect("first open");
-    open_and_close(tiny_signet(dir.path(), Some("51"))).expect("same challenge reopens");
-    let text = open_signet_err(dir.path(), Some("52"));
-    let started = rbitcoin_consensus::signet_magic(
-        rbitcoin_node::config::parse_signet_challenge("52")
-            .unwrap()
-            .as_script(),
-    );
-    let stored = rbitcoin_consensus::signet_magic(
-        rbitcoin_node::config::parse_signet_challenge("51")
-            .unwrap()
-            .as_script(),
-    );
-    assert!(
-        text.contains("Wrong datadir for network?")
-            && text.contains(&format!(
-                "stored network signet {}",
-                bitcoin::p2p::Magic::from_bytes(stored)
-            ))
-            && text.contains(&format!(
-                "started network signet {}",
-                bitcoin::p2p::Magic::from_bytes(started)
-            )),
-        "{text}"
-    );
-
-    let def_dir = scratch("net-default");
-    open_and_close(tiny_signet(def_dir.path(), None)).expect("default signet opens");
-    let err1 = open_signet_err(def_dir.path(), Some("51"));
-    assert!(err1.contains("stored network signet 0a03cf40"), "{err1}");
-    let err2 = open_signet_err(def_dir.path(), Some(""));
-    assert!(err2.contains("Wrong datadir for network?"), "{err2}");
-    open_and_close(tiny_signet(def_dir.path(), None)).expect("default signet reopens");
+fn datadir_of_one_sidechain_refuses_another() {
+    let dir = scratch("net-slot");
+    open_and_close(tiny_sidechain(dir.path(), 1)).expect("first open");
+    open_and_close(tiny_sidechain(dir.path(), 1)).expect("same slot reopens");
+    let magic = |cfg: NodeConfig| {
+        rbitcoin_net::service::magic_for_params(&cfg.chain_params().unwrap()).to_string()
+    };
+    let stored = magic(tiny_sidechain(dir.path(), 1));
+    for other in [tiny_sidechain(dir.path(), 2), tiny_regtest(dir.path())] {
+        let started = magic(other.clone());
+        assert_ne!(stored, started);
+        let text = open_and_close(other).unwrap_err().to_string();
+        assert!(
+            text.contains("Wrong datadir for network?")
+                && text.contains(&format!("stored network regtest {stored}"))
+                && text.contains(&format!("started network regtest {started}")),
+            "{text}"
+        );
+    }
 }
 
-/// Missing or empty markers adopt the started network (including legacy signet
-/// adopting the first challenge passed), whereas foreign genesis refusal writes
-/// no marker.
+/// Missing or empty markers adopt the started network, whereas foreign
+/// genesis refusal writes no marker.
 #[test]
 fn datadir_network_marker_adoption_and_foreign_refusal() {
-    let dir = scratch("net-legacy");
-    open_and_close(tiny_signet(dir.path(), Some("51"))).expect("first open");
-    std::fs::remove_file(dir.path().join(NETWORK_MARKER)).expect("marker written on create");
-    let (reopened, lines) =
-        capture_logs_during(|| open_and_close(tiny_signet(dir.path(), Some("51"))));
-    reopened.expect("legacy datadir opens");
-    assert!(
-        lines
-            .iter()
-            .any(|(_, l)| l.contains("no network marker") && l.contains("adopting signet")),
-        "no adopt line in {lines:?}"
-    );
-    assert!(open_and_close(tiny_signet(dir.path(), Some("52"))).is_err());
-
     let no_adopt = scratch("net-no-adopt");
     plant_regtest_genesis(no_adopt.path());
     let mainnet = tiny_regtest(no_adopt.path()).with_network(Network::Mainnet);
     assert!(open_and_close(mainnet).is_err() && !no_adopt.path().join(NETWORK_MARKER).exists());
     open_and_close(tiny_regtest(no_adopt.path())).expect("regtest datadir still opens");
 
-    let first = scratch("net-legacy-first");
-    open_and_close(tiny_signet(first.path(), Some("51"))).expect("first open");
-    std::fs::remove_file(first.path().join(NETWORK_MARKER)).expect("marker written on create");
-    open_and_close(tiny_signet(first.path(), Some("52"))).expect("legacy datadir adopts 52");
-    assert!(open_signet_err(first.path(), Some("51")).contains("Wrong datadir for network?"));
-
-    let empty = scratch("net-empty");
-    open_and_close(tiny_signet(empty.path(), Some("51"))).expect("first open");
-    std::fs::write(empty.path().join(NETWORK_MARKER), "").unwrap();
-    let (reopened, lines) =
-        capture_logs_during(|| open_and_close(tiny_signet(empty.path(), Some("51"))));
-    reopened.expect("empty marker adopts");
-    assert!(lines.iter().any(|(_, l)| l.contains("adopting signet")));
-    assert!(open_and_close(tiny_signet(empty.path(), Some("52"))).is_err());
+    for empty in [false, true] {
+        let dir = scratch("net-no-marker");
+        let marker = dir.path().join(NETWORK_MARKER);
+        open_and_close(tiny_sidechain(dir.path(), 1)).expect("first open");
+        if empty {
+            std::fs::write(&marker, "").unwrap();
+        } else {
+            std::fs::remove_file(&marker).expect("marker written on create");
+        }
+        let (reopened, lines) =
+            capture_logs_during(|| open_and_close(tiny_sidechain(dir.path(), 1)));
+        reopened.expect("a datadir without a marker opens");
+        assert!(
+            lines
+                .iter()
+                .any(|(_, l)| l.contains("no network marker") && l.contains("adopting regtest")),
+            "no adopt line in {lines:?}"
+        );
+        open_err(tiny_sidechain(dir.path(), 2));
+    }
 }
 
 /// The marker write is synced: the datadir entry for the renamed file is
@@ -3223,7 +3182,7 @@ fn datadir_network_marker_adoption_and_foreign_refusal() {
 fn marker_write_syncs_the_datadir() {
     let dir = scratch("net-sync");
     rbitcoin_store::file::arm_fsync_dir_trace();
-    let opened = open_and_close(tiny_signet(dir.path(), Some("51")));
+    let opened = open_and_close(tiny_regtest(dir.path()));
     let synced = rbitcoin_store::file::take_fsynced_dirs();
     opened.expect("first open");
     assert!(
@@ -3245,7 +3204,7 @@ fn marker_refuses_oversized_and_symlink_paths() {
         link_dir.path().join(format!("{NETWORK_MARKER}.tmp")),
     )
     .unwrap();
-    open_and_close(tiny_signet(link_dir.path(), Some("51"))).expect("first open");
+    open_and_close(tiny_regtest(link_dir.path())).expect("first open");
     assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me\n");
     assert!(
         !std::fs::symlink_metadata(link_dir.path().join(NETWORK_MARKER))
@@ -3255,28 +3214,28 @@ fn marker_refuses_oversized_and_symlink_paths() {
     );
 
     let dir = scratch("net-huge");
-    open_and_close(tiny_signet(dir.path(), Some("51"))).expect("first open");
+    open_and_close(tiny_regtest(dir.path())).expect("first open");
     let huge = "x".repeat(1 << 20);
     std::fs::write(dir.path().join(NETWORK_MARKER), &huge).unwrap();
-    let msg = open_signet_err(dir.path(), Some("51"));
+    let msg = open_err(tiny_regtest(dir.path()));
     assert!(
         msg.len() < 512 && msg.contains("longer than 64 bytes"),
         "{msg}"
     );
 
     std::fs::write(dir.path().join(NETWORK_MARKER), "x".repeat(64)).unwrap();
-    let msg64 = open_signet_err(dir.path(), Some("51"));
+    let msg64 = open_err(tiny_regtest(dir.path()));
     assert!(!msg64.contains("longer than 64 bytes"), "{msg64}");
 
     std::fs::write(dir.path().join(NETWORK_MARKER), "x".repeat(65)).unwrap();
-    let msg65 = open_signet_err(dir.path(), Some("51"));
+    let msg65 = open_err(tiny_regtest(dir.path()));
     assert!(msg65.contains("longer than 64 bytes"), "{msg65}");
 
     let target = dir.path().join("elsewhere");
     std::fs::write(&target, &huge).unwrap();
     std::fs::remove_file(dir.path().join(NETWORK_MARKER)).unwrap();
     std::os::unix::fs::symlink(&target, dir.path().join(NETWORK_MARKER)).unwrap();
-    let link_msg = open_signet_err(dir.path(), Some("51"));
+    let link_msg = open_err(tiny_regtest(dir.path()));
     assert!(
         link_msg.len() < 512,
         "error carries the file: {} bytes",

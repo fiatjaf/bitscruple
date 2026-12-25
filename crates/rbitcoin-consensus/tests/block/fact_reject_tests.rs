@@ -50,10 +50,7 @@ fn retarget_boundary_requires_the_period_first_header() {
         "{err:?}"
     );
     assert!(require_retarget_first(true, true, None).unwrap().is_none());
-    let first = PeriodFirst {
-        time: 1,
-        bits: bitcoin::CompactTarget::from_consensus(0x207f_ffff),
-    };
+    let first = PeriodFirst { time: 1 };
     assert!(require_retarget_first(true, false, Some(first))
         .unwrap()
         .is_some());

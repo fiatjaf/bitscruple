@@ -268,13 +268,7 @@ pub async fn start_rpc_listener(
         package_dialect: config.rpc.package_dialect,
         client_version: config.rpc.client_version,
     };
-    let op_true_signet = config.network == Network::Signet
-        && config
-            .signet_challenge
-            .as_ref()
-            .is_some_and(|s| s.as_bytes() == [rbitcoin_primitives::OP_TRUE]);
-    let miner: Option<Arc<dyn RpcRegtest>> = if config.network == Network::Regtest || op_true_signet
-    {
+    let miner: Option<Arc<dyn RpcRegtest>> = if config.network == Network::Regtest {
         Some(Arc::new(HubRegtest(Arc::clone(&node.hub))))
     } else {
         None
@@ -429,8 +423,8 @@ fn request_forced_sh_rebuild(config: &NodeConfig) -> Result<(), NodeError> {
 }
 
 /// The network a datadir was created for: its name and P2P message start,
-/// one line in [`NETWORK_MARKER`]. Every signet shares one genesis block, so
-/// [`refuse_foreign_genesis`] cannot tell two signets apart. The message
+/// one line in [`NETWORK_MARKER`]. Every sidechain has Bitcoin's genesis
+/// block, so [`refuse_foreign_genesis`] cannot tell them apart. The message
 /// start can.
 #[doc(hidden)]
 #[must_use = "record the marker once the store has opened"]
@@ -471,8 +465,6 @@ impl DatadirNetwork {
 
     /// Write a missing or empty marker. A datadir from before the marker
     /// adopts the started network here, after the genesis check passed.
-    /// Every signet shares one genesis, so a legacy signet datadir adopts
-    /// whichever challenge this start passed.
     pub fn record(self) -> Result<(), NodeError> {
         if !self.missing {
             return Ok(());
@@ -628,12 +620,26 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             milestone.height
         );
     }
-    apply_startup_index_mode(&handle.query, &config, params.taproot_height())?;
+    apply_startup_index_mode(&handle.query, &config, SP_TWEAKS_ORIGIN)?;
     rbitcoin_query::prepare_live_indexes(&handle.query)
         .map_err(|e| crate::error::NodeError::Init(format!("index startup repair failed: {e}")))?;
     let clearnet_listen = config.listen.p2p_bind_addr(config.network).is_some();
     let bind = config.listen.start_p2p_bind(config.network);
     let p2p_inbound = bind.is_some() && config.listen.max_inbound > 0;
+
+    let sidechain = match config.scruple()? {
+        Some(scruple) => {
+            let (params, datadir) = (params.clone(), config.datadir.path().to_path_buf());
+            let stop = Shutdown::new();
+            spawn_signal_handler(Arc::clone(&stop));
+            let started = tokio::task::spawn_blocking(move || {
+                rbitcoin_scruple::Node::start(scruple, params, &datadir, || stop.requested())
+            });
+            let started = started.await.map_err(|e| NodeError::Init(e.to_string()))?;
+            Some(started.map_err(NodeError::Init)?)
+        }
+        None => None,
+    };
 
     let start_tip = handle.query.tip_height().map(|h| h.0).unwrap_or(0);
     let run_started = Instant::now();
@@ -836,6 +842,9 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     .await
     .map_err(|e| NodeError::Config(format!("mempool open join: {e}")))?
     .map_err(NodeError::Config)?;
+    if let Some(sidechain) = &sidechain {
+        sidechain.attach(Arc::clone(&node.hub), Arc::clone(&mempool));
+    }
     mempool.start_recheck_loaded();
     node.peers.attach_mempool(&mempool);
     // Before inbound opens at `publish_local_endpoints`, so no session is
@@ -1099,12 +1108,12 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             let fixed = addrman.add_fixed_seeds(config.network);
             info!("ibd: no clearnet reachable behind the proxy; +{fixed} fixed seeds");
         }
-    } else if config.signet_challenge.is_some()
+    } else if config.slot.is_some()
         && !config.listen.has_pinned_connect()
         && config.listen.seednodes.is_empty()
         && addrman.is_empty()
     {
-        warn!("custom signet has no peers; use --connect ADDR or reuse a datadir with known peers");
+        warn!("no seeds are known for this network; use --connect ADDR or reuse a datadir with known peers");
     }
     let shared_peers = std::sync::Arc::new(std::sync::Mutex::new(addrman.clone()));
     node.peers.set_addrman(std::sync::Arc::clone(&shared_peers));
@@ -2137,7 +2146,7 @@ fn seeds_allowed(config: &NodeConfig) -> bool {
     config.listen.use_seeds
         && !config.trust_peer_set()
         && !config.listen.has_pinned_connect()
-        && config.signet_challenge.is_none()
+        && config.slot.is_none()
 }
 
 /// DNS seed hostnames are looked up only when this node can dial IPv4 or
@@ -2725,7 +2734,7 @@ fn api_surfaces(config: &NodeConfig) -> Vec<rbitcoin_query::ApiSurface> {
 fn startup_seqsigwit_keep(
     query: &Query,
     config: &NodeConfig,
-    taproot_height: u32,
+    tweaks_origin: u32,
 ) -> Result<(), NodeError> {
     query.set_seqsigwit_keep_heights(config.prune_seqsigwit_keep_heights)?;
     if config.prune_seqsigwit
@@ -2761,17 +2770,20 @@ fn startup_seqsigwit_keep(
         && (!query.prune_seqsigwit() || stem_still_names_rows)
     {
         query
-            .refuse_adding_prune_with_tweaks(rbitcoin_primitives::Height(taproot_height))
+            .refuse_adding_prune_with_tweaks(rbitcoin_primitives::Height(tweaks_origin))
             .map_err(|e| NodeError::Config(e.to_string()))?;
     }
     Ok(())
 }
 
+/// Taproot is active from the start, so the tweak index covers every block.
+const SP_TWEAKS_ORIGIN: u32 = 0;
+
 #[doc(hidden)]
 pub fn apply_startup_index_mode(
     query: &Query,
     config: &NodeConfig,
-    taproot_height: u32,
+    tweaks_origin: u32,
 ) -> Result<(), NodeError> {
     query.store().set_datadir_hdd(config.datadir_hdd);
     let cores = std::thread::available_parallelism()
@@ -2791,11 +2803,11 @@ pub fn apply_startup_index_mode(
     query.set_max_sh_creates(config.max_sh_creates);
     query.set_heavy_sh_creates(config.heavy_sh_creates);
     query.set_seqsigwit_ram_threshold_bytes(config.prune_seqsigwit_ram_threshold_bytes)?;
-    startup_seqsigwit_keep(query, config, taproot_height)?;
+    startup_seqsigwit_keep(query, config, tweaks_origin)?;
     if config.prune_seqsigwit {
         query.set_prune_seqsigwit(true)?;
     }
-    let origin = rbitcoin_primitives::Height(taproot_height);
+    let origin = rbitcoin_primitives::Height(tweaks_origin);
     let tweaks_on = if config.sptweaks {
         match query.set_sptweaks_enabled(true, origin) {
             Ok(()) => true,
@@ -2829,7 +2841,7 @@ pub fn apply_startup_index_mode(
         query.apply_prune_seqsigwit_tip()?;
     }
     if tweaks_on {
-        info!("sp_tweaks: enabled origin={taproot_height}");
+        info!("sp_tweaks: enabled origin={tweaks_origin}");
     } else if let Some(warning) = query.sp_tweaks_prune_omit_warning() {
         warn!("{}", warning.log_line());
     }

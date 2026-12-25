@@ -601,6 +601,62 @@ fn decode_header_and_short_ids(
     })
 }
 
+/// A merge-mining proof: its length and bytes. On a sidechain this follows every
+/// header of a `headers` message, in place of the transaction count that is always
+/// 0, and the whole of a `cmpctblock`. Empty when the sender has none.
+fn read_proof<'a>(d: &mut &'a [u8]) -> Result<&'a [u8], bitcoin::consensus::encode::Error> {
+    let len = bitcoin::consensus::encode::VarInt::consensus_decode(d)?.0;
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|len| *len <= rbitcoin_consensus::sidechain::MAX_PROOF_BYTES && *len <= d.len())
+        .ok_or(bitcoin::consensus::encode::Error::ParseFailed(
+            "bad merge-mining proof length",
+        ))?;
+    let (proof, rest) = d.split_at(len);
+    *d = rest;
+    Ok(proof)
+}
+
+/// Serialize the payload of a message. See [`read_proof`] for what a sidechain adds.
+pub(crate) fn encode_payload(msg: &NetworkMessage) -> Vec<u8> {
+    use bitcoin::consensus::encode::{serialize, VarInt};
+    let Some(sidechain) = rbitcoin_consensus::sidechain::get() else {
+        return serialize(msg);
+    };
+    let write_proof = |out: &mut Vec<u8>, hash| {
+        let proof = sidechain.proof(hash).unwrap_or_default();
+        out.extend(serialize(&VarInt::from(proof.len())));
+        out.extend(proof);
+    };
+    match msg {
+        NetworkMessage::Headers(headers) => {
+            let mut out = serialize(&VarInt::from(headers.len()));
+            for header in headers {
+                out.extend(serialize(header));
+                write_proof(&mut out, header.block_hash());
+            }
+            out
+        }
+        NetworkMessage::CmpctBlock(compact) => {
+            let mut out = serialize(msg);
+            write_proof(&mut out, compact.compact_block.header.block_hash());
+            out
+        }
+        _ => serialize(msg),
+    }
+}
+
+/// Largest contents a `headers` message can have on this node's chain.
+pub fn max_headers_contents() -> usize {
+    match rbitcoin_consensus::sidechain::get() {
+        Some(_) => {
+            MAX_HEADERS_CONTENTS
+                + MAX_HEADERS_RESULTS * (2 + rbitcoin_consensus::sidechain::MAX_PROOF_BYTES)
+        }
+        None => MAX_HEADERS_CONTENTS,
+    }
+}
+
 #[doc(hidden)]
 pub fn decode_cmd_payload(
     cmd: &str,
@@ -643,8 +699,13 @@ pub fn decode_cmd_payload(
         "alert" => one(d, NetworkMessage::Alert)?,
         "sendcmpct" => one(d, NetworkMessage::SendCmpct)?,
         "cmpctblock" => {
+            let compact_block = decode_header_and_short_ids(d)?;
+            if let Some(sidechain) = rbitcoin_consensus::sidechain::get() {
+                let proof = read_proof(d)?;
+                sidechain.offer_proof(compact_block.header.block_hash(), proof);
+            }
             NetworkMessage::CmpctBlock(bitcoin::p2p::message_compact_blocks::CmpctBlock {
-                compact_block: decode_header_and_short_ids(d)?,
+                compact_block,
             })
         }
         "getblocktxn" => one(d, NetworkMessage::GetBlockTxn)?,
@@ -673,6 +734,13 @@ pub fn decode_cmd_payload(
             let mut hs = Vec::with_capacity(n);
             for _ in 0..n {
                 hs.push(bitcoin::block::Header::consensus_decode(d)?);
+                if let Some(sidechain) = rbitcoin_consensus::sidechain::get() {
+                    let proof = read_proof(d)?;
+                    if let (Some(header), false) = (hs.last(), proof.is_empty()) {
+                        sidechain.offer_proof(header.block_hash(), proof);
+                    }
+                    continue;
+                }
                 let txn: u8 = Decodable::consensus_decode(d)?;
                 if txn != 0 {
                     return Err(bitcoin::consensus::encode::Error::ParseFailed(

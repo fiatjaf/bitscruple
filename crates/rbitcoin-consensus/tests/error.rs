@@ -58,10 +58,6 @@ fn block_reject_reason_bip113_and_bip112_needles() {
         "bad-diffbits"
     );
     assert_eq!(
-        block_reject_reason(&ConsensusError::BadBlock("signet solution invalid")),
-        "bad-signet-blksig"
-    );
-    assert_eq!(
         block_reject_reason(&ConsensusError::InvalidPow),
         "high-hash"
     );
@@ -129,8 +125,6 @@ fn trust_reason_class() {
         ConsensusError::BadBlock("bad-blk-sigops"),
         ConsensusError::BadBlock("coinbase excess value"),
         ConsensusError::BadBlock("bad-cb-amount"),
-        ConsensusError::BadBlock("signet solution invalid"),
-        ConsensusError::BadBlock("signet: bad"),
         ConsensusError::BadTx("not final"),
         ConsensusError::BadTx("bad-txns-nonfinal"),
         ConsensusError::BadTx("coinbase immature"),
@@ -143,7 +137,6 @@ fn trust_reason_class() {
         ConsensusError::BadHeader("incorrect proof of work bits"),
         ConsensusError::BadHeader("target above pow limit"),
         ConsensusError::BadHeader("bad-diffbits"),
-        ConsensusError::BadBlock("unexpected witness before segwit"),
         ConsensusError::BadBlock("bad-witness-nonce-size"),
         ConsensusError::BadBlock("witness commitment mismatch"),
         ConsensusError::BadBlock("missing witness commitment"),
@@ -156,7 +149,6 @@ fn trust_reason_class() {
         ConsensusError::BadTx("in < out"),
         ConsensusError::BadBlock("duplicate txid"),
         ConsensusError::BadBlock("no transactions"),
-        ConsensusError::BadBlock("signet encode"),
     ];
     for err in &apply {
         let reason = block_reject_reason(err);
@@ -184,14 +176,17 @@ fn trust_reason_class() {
     drop(guard);
     assert!(rbitcoin_consensus::drain_warnings().is_empty());
     let guard = rbitcoin_consensus::TrustCollect::enter();
-    let encode = soften_signet_encode();
+    let mismatch = soften_merkle_mismatch();
     drop(guard);
     assert!(
-        matches!(encode, Err(ConsensusError::BadBlock("signet encode"))),
-        "{encode:?}"
+        matches!(
+            mismatch,
+            Err(ConsensusError::BadBlock("merkle root mismatch"))
+        ),
+        "{mismatch:?}"
     );
 }
 
-fn soften_signet_encode() -> Result<(), ConsensusError> {
-    rbitcoin_consensus::soften(ConsensusError::BadBlock("signet encode"))
+fn soften_merkle_mismatch() -> Result<(), ConsensusError> {
+    rbitcoin_consensus::soften(ConsensusError::BadBlock("merkle root mismatch"))
 }

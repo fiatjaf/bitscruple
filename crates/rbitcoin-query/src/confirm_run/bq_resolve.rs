@@ -481,25 +481,20 @@ pub struct BqResolveWaveStats {
     pub undrained_skip: u32,
 }
 
-/// Push external prev_txids (+ pre-BIP34 create txids) into the wave TipOnly set.
+/// Push external prev_txids into the wave TipOnly set.
 ///
 /// Spend keys record every non-coinbase prev (including the ones `skip`
 /// holds) so a later load chunk can bind in-flight. A prev `skip` holds goes
 /// to [`WaveKeys::skipped`], not the need.
 #[doc(hidden)]
 pub fn push_resolve_keys<S: BuildHasher>(
-    params: &ChainParams,
-    height: u32,
     block: &Block,
-    pres: &[TxPrecompute],
     skip: &UndrainedCreates<S>,
     keys: &mut WaveKeys,
     n_inputs: u32,
 ) -> Vec<[u8; 32]> {
-    let bip34 = params.bip34_active_at(height);
     let mut spends = Vec::with_capacity(n_inputs as usize);
-    let mut bip30 = Vec::new();
-    for (tx, p) in block.txdata.iter().zip(pres.iter()) {
+    for tx in &block.txdata {
         for inp in &tx.input {
             if inp.previous_output.is_null() {
                 continue;
@@ -510,20 +505,12 @@ pub fn push_resolve_keys<S: BuildHasher>(
             }
             spends.push(prev);
         }
-        if !bip34 {
-            bip30.push(p.txid);
-        }
     }
     for (prev, held) in spends.iter().zip(skip.holds_each(&spends)) {
         if held {
             keys.skipped.push(*prev);
         } else {
             keys.need.insert(*prev);
-        }
-    }
-    for (txid, held) in bip30.iter().zip(skip.holds_each(&bip30)) {
-        if !held {
-            keys.need.insert(*txid);
         }
     }
     // One key per parent txid: inputs spending the same parent share it.
@@ -545,7 +532,6 @@ pub fn push_resolve_keys<S: BuildHasher>(
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 pub fn confirm_bq_resolve_wave_capped<S: BuildHasher>(
     query: &Query,
-    params: &ChainParams,
     milestone: Milestone,
     heights: &[u32],
     gen: u32,
@@ -686,10 +672,7 @@ pub fn confirm_bq_resolve_wave_capped<S: BuildHasher>(
         let t_col = Instant::now();
         undrained.note_block(h, pres.iter().map(|p| p.txid));
         let spends = push_resolve_keys(
-            params,
-            h,
             block.as_ref(),
-            pres.as_ref(),
             undrained,
             &mut keys,
             n_inputs_at.get(&h).copied().unwrap_or(0),

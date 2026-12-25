@@ -336,7 +336,6 @@ fn tx_matches_bip352_simple_send() {
 fn pruned_scan_returns_a_sealed_payment() {
     use bitcoin::secp256k1::{PublicKey, Scalar, SecretKey};
     use rbitcoin_consensus::silent_payments::tagged_hash;
-    use rbitcoin_consensus::ChainParams;
     use rbitcoin_primitives::{hex_encode, Fk, Height};
     use rbitcoin_query::testutil::FixtureChain;
     use rbitcoin_query::tweaks_for_height;
@@ -394,8 +393,7 @@ fn pruned_scan_returns_a_sealed_payment() {
     q.put_sp_tweaks_block(Height(0), fk, &[Some(tweak)])
         .unwrap();
     q.set_prune_seqsigwit(true).unwrap();
-    let chain = ChainParams::regtest();
-    let walked = tweaks_for_height(&q, &chain, Height(0)).unwrap_err();
+    let walked = tweaks_for_height(&q, Height(0)).unwrap_err();
     assert!(
         walked.to_string().contains("unavailable"),
         "the witness walk must stay refused, got {walked}"
@@ -410,7 +408,7 @@ fn pruned_scan_returns_a_sealed_payment() {
         &no_times,
     )
     .unwrap();
-    let hits = scan_hits(&q, &chain, &sub, 0, 0).unwrap();
+    let hits = scan_hits(&q, &sub, 0, 0).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0]["height"], 0);
     drop(q);
@@ -688,10 +686,9 @@ impl SpChain {
 #[test]
 fn sp_chain_fixture_pays_the_synthetic_keys() {
     let chain = SpChain::new("el-sp-fixture", 300, &[7]);
-    let params = rbitcoin_consensus::ChainParams::regtest();
     let sub = parse_sub(&chain.sub(json!(0)), Network::Regtest, Some(300), &no_times).unwrap();
     assert_eq!(sub.start, 0);
-    let hits = scan_hits(&chain.q, &params, &sub, 0, 300).unwrap();
+    let hits = scan_hits(&chain.q, &sub, 0, 300).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
     assert_eq!(hits[0]["height"], 7);
 }

@@ -1,49 +1,5 @@
 # Labs and constrained hosts
 
-## Signet lab
-
-Signet is a place to try a wallet or a short connectivity run. It is not a
-gate in front of mainnet. The mainnet runbook, including when to turn
-Electrum on and how SIGTERM resume works, is [`mainnet.md`](mainnet.md). Prefer
-SIGTERM over `kill -9` (last uncommitted mempool batch may be lost on hard
-kill). Same `--datadir` resumes tip from the relational archive.
-
-### Custom Signet
-
-A custom Signet derives its P2P message magic from the challenge. Default
-Signet seeds are not used, so provide at least one peer with `--connect`.
-Use a dedicated datadir for each challenge.
-
-```bash
-mkdir -p ./datadir-custom-signet
-./target/release/rbitcoin-node \
-  --datadir ./datadir-custom-signet \
-  --network signet \
-  --signet-challenge 51 \
-  --signet-block-time 60 \
-  --connect 192.0.2.1:38333 \
-  --listen 0.0.0.0:38333 \
-  --milestone 0 \
-  --log-level info
-```
-
-One trusted signet peer, with listen left off. The warn list is
-[`COMPAT.md`](../../COMPAT.md); the flag is
-[`operations.md`](operations.md). A Bitcoin Core peer that is still under
-its minimum chain work needs a download whitelist on Core's side; that
-grant is in [`operations.md`](operations.md).
-
-```bash
-./target/release/rbitcoin-node \
-  --datadir ./datadir-signet \
-  --network signet \
-  --trust-peer 192.0.2.1:38333
-```
-
-The equivalent conf-file keys are `signet_challenge` and `signet_block_time`.
-Replace the illustrative `OP_TRUE` challenge and documentation-only peer with
-the parameters supplied by the custom Signet operator.
-
 ## 16 GiB RAM / sluggish disk (mainnet)
 
 The ordinary command, the milestone rule, and when to attach a wallet are
@@ -57,7 +13,7 @@ from `std::thread::available_parallelism()` (fallback: 4). There is no node
 worker-count option, and `RAYON_NUM_THREADS` does not configure this pool.
 
 ```bash
-# The omitted --milestone uses the anchored mainnet checkpoint at 966143.
+# The omitted --milestone checks every script.
 # Use --milestone 0 for full historical script validation.
 nice -n 10 ionice -c 3 ./target/release/rbitcoin-node \
   --datadir /mnt/dedicated/datadir-mainnet \
@@ -100,6 +56,6 @@ Full validation has fixed several pre-soft-fork script edges:
 | Lax DER pre-BIP66 | always `from_der_lax`; BIP66 is encoding check |
 | High-bit S, `from_der`≠lax | never prefer strict-first |
 | CODESEPARATOR in scriptSig | full EvalScript(scriptSig) for bare |
-| Pre-BIP16 P2SH shape | bare HASH160/EQUAL; Core BIP16Exception @ 170060 (testnet3 `00000000dd30…b105`) |
+| Pre-BIP16 P2SH shape | bare HASH160/EQUAL; P2SH binds from block 1 here, without Core's BIP16Exception |
 
 In-memory **confirm reject blacklist** clears only on process restart after a binary fix.

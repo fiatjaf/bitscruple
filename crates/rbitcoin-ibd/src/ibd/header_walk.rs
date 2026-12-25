@@ -3981,6 +3981,10 @@ pub fn batch_context_ok(
     let Some(mut height) = height_of(st, hub, parent.block_hash()) else {
         return false;
     };
+    // A sidechain retargets from the grandparent, which a snapshot of the
+    // period's first header doesn't have.
+    let per_block = hub.params.sidechain.is_some();
+    let mut grandparent = parent_header(st, hub, parent.prev_blockhash).filter(|_| per_block);
     let mut times = times_ending_at(st, hub, parent.block_hash());
     let mut parent_hash = parent.block_hash();
     // The min-difficulty walk-back can land on a header earlier in this
@@ -4017,7 +4021,13 @@ pub fn batch_context_ok(
             None => 0,
         };
         parent_hash = hash;
-        let first = period_first(hub, height, st, &diff);
+        let first = if per_block {
+            grandparent
+                .as_ref()
+                .map(rbitcoin_consensus::PeriodFirst::of)
+        } else {
+            period_first(hub, height, st, &diff)
+        };
         let Some(bits) = expected_lookahead_bits(hub, height, &parent, hdr.time, first, st, &diff)
         else {
             stopped = Some((
@@ -4048,6 +4058,7 @@ pub fn batch_context_ok(
         times.push(hdr.time);
         note_period_snap(&mut diff, hub, *hdr, height);
         note_full_diff_snap(&mut diff, hub, hdr, height);
+        grandparent = per_block.then_some(parent);
         parent = *hdr;
     }
     let warns = if own_guard {
@@ -4175,10 +4186,11 @@ pub fn header_on_store(st: &IbdWorkState, hub: &ChainHub, height: u32) -> Option
 #[doc(hidden)]
 pub fn pow_linked(headers: &[Header]) -> bool {
     let mut prev_hash = None;
+    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
+        return false;
+    }
     for hdr in headers {
-        let Ok(hash) = hdr.validate_pow(hdr.target()) else {
-            return false;
-        };
+        let hash = hdr.block_hash();
         if prev_hash.is_some_and(|prev| hdr.prev_blockhash != prev) {
             return false;
         }
@@ -4965,10 +4977,7 @@ pub fn answer_witness_ask(
     if st.header_walk.witness_lead.open != Some(peer) {
         return false;
     }
-    if headers
-        .iter()
-        .any(|hdr| hdr.validate_pow(hdr.target()).is_err())
-    {
+    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
         return false;
     }
     let _ = take_asked_tip(st, peer);

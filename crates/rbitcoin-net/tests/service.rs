@@ -145,34 +145,7 @@ fn magic_for_all_networks() {
         magic_for_params(&ChainParams::mainnet()),
         Magic::from(bitcoin::Network::Bitcoin)
     );
-    assert_eq!(
-        magic_for_params(&ChainParams::testnet()),
-        Magic::from(bitcoin::Network::Testnet)
-    );
-    assert_eq!(
-        magic_for_params(&ChainParams::signet()),
-        Magic::from(bitcoin::Network::Signet)
-    );
     assert_eq!(magic_for_params(&ChainParams::regtest()), Magic::REGTEST);
-    assert_eq!(
-        magic_for_params(&ChainParams::testnet4()),
-        Magic::from(bitcoin::Network::Testnet4)
-    );
-    assert_eq!(
-        magic_for_params(&ChainParams::testnet5()),
-        Magic::from_bytes(*b"FIVE"),
-        "BIP 95 message start"
-    );
-}
-
-#[test]
-fn custom_signet_uses_challenge_derived_magic() {
-    let challenge = rbitcoin_consensus::testutil::op_true_script();
-    let params = ChainParams::custom_signet(challenge, 60).unwrap();
-    assert_eq!(
-        magic_for_params(&params),
-        Magic::from_bytes([0x54, 0xd2, 0x6f, 0xbd])
-    );
 }
 
 /// One outbound dial, to its end.

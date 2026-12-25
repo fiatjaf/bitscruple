@@ -195,6 +195,17 @@ pub fn check_libre_shape(tx: &Transaction, weight: u64) -> PolicyResult {
     }) {
         return PolicyResult::NonStandard("scriptpubkey");
     }
+    if crate::sidechain::get().is_some_and(|sidechain| {
+        let withdrawals = tx.output.iter().filter_map(|o| {
+            let (version, _) = crate::sidechain::withdrawal(o.script_pubkey.as_bytes())?;
+            Some((version, o.value.to_sat()))
+        });
+        !withdrawals
+            .into_iter()
+            .all(|(v, sat)| sidechain.withdrawal_ok(v, sat))
+    }) {
+        return PolicyResult::NonStandard("bad-txns-pegout");
+    }
     if dust_vouts(tx).nth(1).is_some() {
         return PolicyResult::NonStandard("dust");
     }

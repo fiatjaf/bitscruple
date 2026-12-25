@@ -18,8 +18,7 @@ pub const REGTEST_BLOCK_SPACING: u32 = 600;
 
 /// Grind `header.nonce` until PoW matches `header.bits`. Does not change version.
 ///
-/// Regtest bits (`0x207fffff`) hit in the first few nonces. An `OP_TRUE`
-/// signet keeps genesis bits (`0x1e0377ae`), about 5e6 hashes. Past the
+/// Regtest bits (`0x207fffff`) hit in the first few nonces. Past the
 /// trivial prefix the search reuses the SHA256 midstate of the first 64
 /// header bytes. Off the `tip-accept` thread that search uses up to four
 /// cores; on `tip-accept` it stays on one core so the lane cannot join
@@ -53,9 +52,7 @@ pub fn try_grind_regtest_pow(header: &mut Header) -> bool {
 ///
 /// The ratio of the regtest pow limit to the target is at most 2^31.
 /// Compared in the compact exponent (8 bits per step) and the 23-bit
-/// mantissa. Signet does not use this: its pow limit is already far below
-/// the regtest limit, and [`grind_regtest_pow`] searches whatever target
-/// the signet header carries.
+/// mantissa.
 #[doc(hidden)]
 pub fn regtest_mine_fits_one_nonce_span(bits: CompactTarget) -> bool {
     let limit = ChainParams::regtest()
@@ -227,8 +224,7 @@ pub fn try_mine_regtest_paying_bits(
     bits: CompactTarget,
     version: i32,
 ) -> Result<Block, &'static str> {
-    // The nonce search is shared with signet. Only regtest generate refuses
-    // a target one span cannot meet, and it does that before searching.
+    // Refuse a target that one span cannot meet before searching.
     if !regtest_mine_fits_one_nonce_span(bits) {
         return Err("regtest pow grind exhausted");
     }
@@ -289,65 +285,6 @@ fn assemble_regtest_paying_bits(
         block.header.merkle_root = root;
     }
     block
-}
-
-/// One signet block whose challenge is `OP_TRUE`.
-///
-/// Bits come from the caller (the parent header at height 1). The coinbase
-/// witness commitment carries an empty scriptSig / empty witness solution,
-/// which is the only solution `OP_TRUE` accepts. PoW is a nonce grind against
-/// signet's genesis target (`0x1e0377ae`, about 5e6 hashes, not regtest's
-/// `0x207fffff`).
-#[allow(clippy::too_many_arguments)] // the header fields and the coinbase payee
-pub fn mine_op_true_signet_paying(
-    params: &ChainParams,
-    prev: BlockHash,
-    time: u32,
-    height: u32,
-    bits: CompactTarget,
-    script_pubkey: ScriptBuf,
-    extra_txs: Vec<Transaction>,
-    version: i32,
-) -> Block {
-    let header = Header {
-        version: Version::from_consensus(version),
-        prev_blockhash: prev,
-        merkle_root: TxMerkleNode::from_byte_array([0u8; 32]),
-        time,
-        bits,
-        nonce: 0,
-    };
-    let mut txdata = Vec::with_capacity(1 + extra_txs.len());
-    txdata.push(coinbase_paying_params(height, script_pubkey, params));
-    txdata.extend(extra_txs);
-    let mut block = Block { header, txdata };
-    block.txdata[0].input[0].witness = Witness::from_slice(&[vec![0u8; 32]]);
-    apply_witness_commitment(&mut block);
-    append_op_true_signet_push(&mut block);
-    grind_regtest_pow(&mut block.header);
-    block
-}
-
-/// BIP325: second push in the witness-commitment script is header `ecc7daa2`
-/// plus an empty scriptSig and an empty witness (`0x00 0x00`).
-#[doc(hidden)]
-pub fn append_op_true_signet_push(block: &mut Block) {
-    const SIGNET_HEADER: [u8; 4] = [0xec, 0xc7, 0xda, 0xa2];
-    let mut payload = Vec::with_capacity(6);
-    payload.extend_from_slice(&SIGNET_HEADER);
-    payload.extend_from_slice(&[0x00, 0x00]);
-    let spk = &mut block.txdata[0]
-        .output
-        .last_mut()
-        .expect("witness commitment output")
-        .script_pubkey;
-    let mut bytes = spk.as_bytes().to_vec();
-    bytes.push(u8::try_from(payload.len()).expect("signet solution push"));
-    bytes.extend_from_slice(&payload);
-    *spk = ScriptBuf::from_bytes(bytes);
-    if let Some(root) = block.compute_merkle_root() {
-        block.header.merkle_root = root;
-    }
 }
 
 #[doc(hidden)]

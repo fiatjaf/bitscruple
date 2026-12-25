@@ -423,17 +423,6 @@ fn secp256k1_lax_der_corpus_parses() {
     }
 }
 
-/// BIP66 height on mainnet is 363725 — document gate used by confirm.
-#[test]
-fn bip66_height_mainnet_documented() {
-    use rbitcoin_consensus::params::ChainParams;
-    let p = ChainParams::mainnet();
-    assert_eq!(p.btc.bip66_height, 363_725);
-    assert!(!p.bip66_active_at(124_276));
-    assert!(p.bip66_active_at(363_725));
-    assert!(p.bip66_active_at(840_000));
-}
-
 /// Mainnet height 170060: P2SH-**shaped** bare spend before BIP16 activation.
 ///
 /// scriptSig is a single push of `OP_1 <pk> OP_1 CHECKMULTISIG`; scriptPubKey is
@@ -1121,86 +1110,4 @@ fn legacy_sighash_single_past_last_output_is_uint256_one() {
         .legacy_signature_hash(0, spk.as_script(), EcdsaSighashType::Single as u32)
         .unwrap();
     assert_ne!(in_hash.to_byte_array(), one);
-}
-
-/// A taproot key-path signature with hashtype byte `0x00` is invalid when
-/// taproot is on and ignored when the mainnet exception turns taproot off.
-/// A P2SH redeem of `OP_0` matches the template hash either way. On the BIP16
-/// exception the redeem is not executed. On the next hash it is, and fails.
-#[test]
-fn exception_hashes_change_which_scripts_run() {
-    use bitcoin::transaction::Version as TxVersion;
-    use rbitcoin_consensus::block::{
-        ScriptVerifyFlags, BIP16_EXCEPTION_MAINNET, TAPROOT_EXCEPTION_MAINNET,
-    };
-    use rbitcoin_consensus::params::ChainParams;
-
-    let main = Box::leak(Box::new(ChainParams::mainnet()));
-
-    let mut program = vec![0x51, 0x20];
-    program.extend_from_slice(&[0xff; 32]);
-    let mut sig = vec![0x11u8; 65];
-    sig[64] = 0x00;
-    let tap_tx = Transaction {
-        version: TxVersion::TWO,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: ScriptBuf::new(),
-            sequence: Sequence::MAX,
-            witness: Witness::from_slice(&[sig.as_slice()]),
-        }],
-        output: vec![rbitcoin_consensus::testutil::op_true_out(1)],
-    };
-    let tap_prev = vec![rbitcoin_consensus::testutil::tx_out(
-        2,
-        ScriptBuf::from_bytes(program),
-    )];
-    let tap_flags = |hash: &[u8; 32]| ScriptVerifyFlags::for_block(main, 692_261, hash, 0);
-    let accept = ScriptCheckJob::new(
-        tap_prev.clone(),
-        tap_tx.clone(),
-        tap_flags(&TAPROOT_EXCEPTION_MAINNET),
-    );
-    script::verify_job_all_inputs(&accept).expect("taproot exception does not run the key path");
-    let reject = ScriptCheckJob::new(tap_prev, tap_tx, tap_flags(&[1u8; 32]));
-    let err = script::verify_job_all_inputs(&reject).expect_err("neighbor enforces taproot");
-    assert!(
-        format!("{err}").contains("sighash"),
-        "expected hashtype 0x00 reject, got {err}"
-    );
-
-    let redeem = [0x00u8];
-    let redeem_hash = hash160::Hash::hash(&redeem);
-    let mut p2sh = vec![0xa9, 0x14];
-    p2sh.extend_from_slice(redeem_hash.as_byte_array());
-    p2sh.push(0x87);
-    let p2sh_tx = Transaction {
-        version: TxVersion::TWO,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: ScriptBuf::from_bytes(vec![0x01, 0x00]),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![rbitcoin_consensus::testutil::op_true_out(1)],
-    };
-    let p2sh_prev = vec![rbitcoin_consensus::testutil::tx_out(
-        2,
-        ScriptBuf::from_bytes(p2sh),
-    )];
-    let p2sh_flags = |hash: &[u8; 32]| ScriptVerifyFlags::for_block(main, 170_060, hash, 0);
-    let bare = ScriptCheckJob::new(
-        p2sh_prev.clone(),
-        p2sh_tx.clone(),
-        p2sh_flags(&BIP16_EXCEPTION_MAINNET),
-    );
-    script::verify_job_all_inputs(&bare)
-        .expect("BIP16 exception checks the hash and does not run the redeem");
-    let enforced = ScriptCheckJob::new(p2sh_prev, p2sh_tx, p2sh_flags(&[2u8; 32]));
-    assert!(
-        script::verify_job_all_inputs(&enforced).is_err(),
-        "neighbor executes the OP_0 redeem"
-    );
 }

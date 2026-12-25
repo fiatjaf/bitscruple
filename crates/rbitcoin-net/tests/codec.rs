@@ -5,15 +5,15 @@ use bitcoin::p2p::Magic;
 use bitcoin::Network;
 use rbitcoin_net::codec::*;
 
-fn signet_magic() -> Magic {
-    Magic::from(Network::Signet)
+fn mainnet_magic() -> Magic {
+    Magic::from(Network::Bitcoin)
 }
 
 #[test]
 fn frame_decode_headers_block_and_command_validation() {
     // 1. Verack ignores checksum; command byte validation accepts null-padded digits.
     let frame = FramedMessage {
-        magic: signet_magic(),
+        magic: mainnet_magic(),
         command: *b"verack\0\0\0\0\0\0",
         payload: Vec::new(),
     };
@@ -103,7 +103,7 @@ fn check_headers_cap_and_ping_nonce() {
         v
     };
     let over = FramedMessage {
-        magic: signet_magic(),
+        magic: mainnet_magic(),
         command: *b"headers\0\0\0\0\0",
         payload: count_payload((MAX_HEADERS_RESULTS as u64) + 1),
     };
@@ -112,7 +112,7 @@ fn check_headers_cap_and_ping_nonce() {
         Err(NetError::MessageTooLarge(n)) if n == MAX_HEADERS_RESULTS + 1
     ));
     let at_cap = FramedMessage {
-        magic: signet_magic(),
+        magic: mainnet_magic(),
         command: *b"headers\0\0\0\0\0",
         payload: count_payload(MAX_HEADERS_RESULTS as u64),
     };
@@ -123,7 +123,7 @@ fn check_headers_cap_and_ping_nonce() {
     let nonce = 0x1122_3344_5566_7788u64;
     assert_eq!(
         FramedMessage {
-            magic: signet_magic(),
+            magic: mainnet_magic(),
             command: *b"ping\0\0\0\0\0\0\0\0",
             payload: nonce.to_le_bytes().to_vec(),
         }
@@ -132,7 +132,7 @@ fn check_headers_cap_and_ping_nonce() {
     );
     assert_eq!(
         FramedMessage {
-            magic: signet_magic(),
+            magic: mainnet_magic(),
             command: *b"ping\0\0\0\0\0\0\0\0",
             payload: vec![1, 2, 3],
         }
@@ -207,7 +207,7 @@ fn core_limits_documented() {
 
 #[test]
 fn frame_helpers_ping_headers_notfound_and_encode_cost() {
-    let magic = signet_magic();
+    let magic = mainnet_magic();
     let nonce: u64 = 0x1122_3344_5566_7788;
     let payload = nonce.to_le_bytes().to_vec();
     let ping = FramedMessage {
@@ -433,7 +433,7 @@ fn peer_frames_keep_rare_commands_and_feefilter_bounds() {
 
 fn frame(command: [u8; 12], payload: Vec<u8>) -> FramedMessage {
     FramedMessage {
-        magic: signet_magic(),
+        magic: mainnet_magic(),
         command,
         payload,
     }

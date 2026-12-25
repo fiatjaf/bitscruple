@@ -909,9 +909,9 @@ fn mature_spend_tx(hub: &ChainHub, height: u32) -> Transaction {
     tx_v2(vec![tx_in_rbf(cb, 0)], vec![op_true_out(49_9999_0000)])
 }
 
-/// One regtest hub with DERSIG at 102 and CLTV at 111, mined forward:
+/// One regtest hub, mined forward:
 /// the compact prefill knob, a mock clock behind the tip, the SH index
-/// after generate, the version floors, and which txs a generated or
+/// after generate, the version floor, and which txs a generated or
 /// submitted block prefills.
 #[test]
 fn chain_hub_prefill_and_version() {
@@ -920,10 +920,7 @@ fn chain_hub_prefill_and_version() {
     use rbitcoin_store::script_hash;
 
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled("prefill-version");
-    let mut params = ChainParams::regtest();
-    params.apply_test_activation_height("dersig", 102).unwrap();
-    params.apply_test_activation_height("cltv", 111).unwrap();
-    let hub = ChainHub::new(q, params, Milestone::NONE);
+    let hub = ChainHub::new(q, ChainParams::regtest(), Milestone::NONE);
     let hub = std::sync::Arc::new(hub);
     hub.ensure_genesis().unwrap();
     let op_true = || op_true_script();
@@ -989,7 +986,7 @@ fn chain_hub_prefill_and_version() {
         "generate must drain SH so the height-4 coinbase is indexed, got {hist:?}"
     );
 
-    // `feature_dersig.py`: from 102 a version-2 block is `bad-version`.
+    // Version 4 is the least, as after BIP65 on Bitcoin.
     hub.confirm_empty_regtest(97).unwrap();
     assert_eq!(hub.tip_height(), Some(101));
     let bad_version = |height: u32, version: i32| {
@@ -1010,7 +1007,9 @@ fn chain_hub_prefill_and_version() {
             format!("{hash}, {needle}")
         );
     };
+    bad_version(102, 1);
     bad_version(102, 2);
+    bad_version(102, 3);
 
     // With the knob on and a mempool attached, a generated block
     // prefills a tx the mempool lacks, not one it already has; a
@@ -1046,11 +1045,6 @@ fn chain_hub_prefill_and_version() {
         other => panic!("submit must connect: {other:?}"),
     }
     assert_eq!(hub.cmpct_prefill_indexes(&hash), Some(vec![0, 1]));
-
-    // `feature_cltv.py`: from 111 a version-3 block is `bad-version`.
-    hub.mine(6, op_true(), vec![]).unwrap();
-    assert_eq!(hub.tip_height(), Some(110));
-    bad_version(111, 3);
 }
 
 fn coinbase(height: u32) -> Transaction {
@@ -6259,24 +6253,7 @@ fn arcs(blocks: &[bitcoin::Block]) -> Vec<std::sync::Arc<bitcoin::Block>> {
     blocks.iter().cloned().map(std::sync::Arc::new).collect()
 }
 
-/// Regtest with BIP94 on and a 4-block difficulty period. Heights 1..=3 are
-/// mined 2000 s apart, so the height-4 period start sits well above the
-/// median and only the timewarp floor decides it.
-fn bip94_pad(label: &str) -> (rbitcoin_query::testutil::TempDir, Arc<ChainHub>) {
-    let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let mut params = ChainParams::regtest();
-    params.enforce_bip94 = true;
-    params.btc.pow_target_timespan = 4 * params.btc.pow_target_spacing;
-    let hub = Arc::new(ChainHub::new(q, params, Milestone::NONE));
-    hub.ensure_genesis().unwrap();
-    for i in 1..=3i64 {
-        hub.clock.set_mock(1_700_000_000 + 2000 * i);
-        hub.mine(1, op_true_script(), vec![]).unwrap();
-    }
-    (dir, hub)
-}
-
-fn bip94_child(parent: &Header, time: u32, salt: u8) -> Header {
+fn child_at(parent: &Header, time: u32, salt: u8) -> Header {
     let mut h = *parent;
     h.prev_blockhash = parent.block_hash();
     h.time = time;
@@ -6285,7 +6262,7 @@ fn bip94_child(parent: &Header, time: u32, salt: u8) -> Header {
     h
 }
 
-fn bip94_header_at(hub: &ChainHub, height: u32) -> Header {
+fn header_at(hub: &ChainHub, height: u32) -> Header {
     let (_fk, rec) = hub.query.header_at_height(Height(height)).unwrap().unwrap();
     hub.header_of(&BlockHash::from_byte_array(rec.hash))
         .unwrap()
@@ -6293,55 +6270,6 @@ fn bip94_header_at(hub: &ChainHub, height: u32) -> Header {
 
 fn is_timewarp(err: &NetError) -> bool {
     err.to_string().contains("time-timewarp-attack")
-}
-
-/// BIP 94 rejects a 601 s timewarp and accepts 600 s across off-tip header
-/// sync, branch header checks, and block proposals on one shared chain.
-#[test]
-fn bip94_timewarp_rejected_across_sync_branch_and_proposal() {
-    let (_dir, hub) = bip94_pad("bip94-timewarp");
-    let h2 = bip94_header_at(&hub, 2);
-    let fork3 = bip94_child(&h2, h2.time + 2000, 0x31);
-    let warped = bip94_child(&fork3, fork3.time - 601, 0x41);
-    let floor = bip94_child(&fork3, fork3.time - 600, 0x42);
-
-    // 1. Off-tip header sync.
-    assert!(is_timewarp(
-        &hub.ensure_headers_batch(&[fork3, warped]).unwrap_err()
-    ));
-    hub.ensure_headers_batch(&[fork3, floor])
-        .expect("600 s before parent");
-
-    // 2. Branch header check (fresh fork3 so branch headers aren't pre-stored).
-    let bfork3 = bip94_child(&h2, h2.time + 2100, 0x32);
-    let bwarped = bip94_child(&bfork3, bfork3.time - 601, 0x43);
-    let bfloor = bip94_child(&bfork3, bfork3.time - 600, 0x44);
-    let block = |header| Block {
-        header,
-        txdata: vec![],
-    };
-    let err = hub
-        .accept_branch_check_headers(&arcs(&[block(bfork3), block(bwarped)]), Some(2))
-        .unwrap_err();
-    assert!(is_timewarp(&err), "{err}");
-    hub.accept_branch_check_headers(&arcs(&[block(bfork3), block(bfloor)]), Some(2))
-        .expect("600 s before parent");
-
-    // 3. Block proposal (Core TestBlockValidity).
-    let tip = hub.header_of(&hub.tip_hash().unwrap()).unwrap();
-    let template = hub
-        .assemble_block_to_script(op_true_script(), vec![])
-        .unwrap();
-    let mut warped_prop = template.clone();
-    warped_prop.header.time = tip.time - 601;
-    assert_eq!(
-        hub.check_block_proposal(&warped_prop).unwrap_err(),
-        "time-timewarp-attack"
-    );
-    let mut floor_prop = template;
-    floor_prop.header.time = tip.time - 600;
-    hub.check_block_proposal(&floor_prop)
-        .expect("600 s before parent");
 }
 
 /// Regtest with BIP 54 on and a 4-block difficulty period, with one block
@@ -6357,7 +6285,7 @@ fn bip54_pad(label: &str, times: &[u32]) -> (rbitcoin_query::testutil::TempDir, 
         hub.clock.set_mock(i64::from(BIP54_T0 + time));
         bip54_mine(&hub, op_true_script(), vec![]);
         assert_eq!(
-            bip94_header_at(&hub, i as u32 + 1).time,
+            header_at(&hub, i as u32 + 1).time,
             BIP54_T0 + time,
             "height {}",
             i + 1
@@ -6418,10 +6346,10 @@ fn bip54_time_faults_rejected_across_sync_branch_proposal_and_tip() {
     // 1. Before-period chain: off-tip timewarp, proposal timewarp, and branch negative interval.
     {
         let (_dir, hub) = bip54_pad("bip54-before", &BIP54_BEFORE_PERIOD);
-        let h2 = bip94_header_at(&hub, 2);
-        let fork3 = bip94_child(&h2, h2.time + 10_000, 0x31);
-        let warped = bip94_child(&fork3, fork3.time - 7201, 0x41);
-        let floor = bip94_child(&fork3, fork3.time - 7200, 0x42);
+        let h2 = header_at(&hub, 2);
+        let fork3 = child_at(&h2, h2.time + 10_000, 0x31);
+        let warped = child_at(&fork3, fork3.time - 7201, 0x41);
+        let floor = child_at(&fork3, fork3.time - 7200, 0x42);
         assert!(is_timewarp(
             &hub.ensure_headers_batch(&[fork3, warped]).unwrap_err()
         ));
@@ -6443,17 +6371,17 @@ fn bip54_time_faults_rejected_across_sync_branch_proposal_and_tip() {
 
         let fork_first = BIP54_T0 + 90_000;
         hub.clock.set_mock(i64::from(fork_first));
-        let h3 = bip94_header_at(&hub, 3);
-        let fork4 = bip94_child(&h3, fork_first, 0x41);
-        let fork5 = bip94_child(&fork4, BIP54_T0 + 40_000, 0x51);
-        let fork6 = bip94_child(&fork5, BIP54_T0 + 50_000, 0x61);
+        let h3 = header_at(&hub, 3);
+        let fork4 = child_at(&h3, fork_first, 0x41);
+        let fork5 = child_at(&fork4, BIP54_T0 + 40_000, 0x51);
+        let fork6 = child_at(&fork5, BIP54_T0 + 50_000, 0x61);
         let branch = |last: Header| arcs(&[block(fork4), block(fork5), block(fork6), block(last)]);
-        let early = bip94_child(&fork6, fork_first - 1, 0x71);
+        let early = child_at(&fork6, fork_first - 1, 0x71);
         assert!(is_negative_interval(
             &hub.accept_branch_check_headers(&branch(early), Some(3))
                 .unwrap_err()
         ));
-        let level = bip94_child(&fork6, fork_first, 0x72);
+        let level = child_at(&fork6, fork_first, 0x72);
         hub.accept_branch_check_headers(&branch(level), Some(3))
             .expect("the first header's own time");
     }
@@ -6462,19 +6390,19 @@ fn bip54_time_faults_rejected_across_sync_branch_proposal_and_tip() {
     {
         let (_dir, hub) = bip54_pad("bip54-inside", &BIP54_INSIDE_PERIOD);
         hub.clock.set_mock(i64::from(BIP54_PERIOD_FIRST));
-        let h5 = bip94_header_at(&hub, 5);
-        let fork6 = bip94_child(&h5, h5.time + 10_000, 0x61);
-        let early = bip94_child(&fork6, BIP54_PERIOD_FIRST - 1, 0x71);
-        let level = bip94_child(&fork6, BIP54_PERIOD_FIRST, 0x72);
+        let h5 = header_at(&hub, 5);
+        let fork6 = child_at(&h5, h5.time + 10_000, 0x61);
+        let early = child_at(&fork6, BIP54_PERIOD_FIRST - 1, 0x71);
+        let level = child_at(&fork6, BIP54_PERIOD_FIRST, 0x72);
         assert!(is_negative_interval(
             &hub.ensure_headers_batch(&[fork6, early]).unwrap_err()
         ));
         hub.ensure_headers_batch(&[fork6, level])
             .expect("first header's own time");
 
-        let tip = bip94_header_at(&hub, 6);
-        let early = bip94_child(&tip, BIP54_PERIOD_FIRST - 1, 0x73);
-        let level = bip94_child(&tip, BIP54_PERIOD_FIRST, 0x74);
+        let tip = header_at(&hub, 6);
+        let early = child_at(&tip, BIP54_PERIOD_FIRST - 1, 0x73);
+        let level = child_at(&tip, BIP54_PERIOD_FIRST, 0x74);
         assert!(is_negative_interval(
             &hub.ensure_headers_batch(&[early]).unwrap_err()
         ));
@@ -6653,7 +6581,7 @@ fn recheck_drops_saved_txs_after_rule_changes() {
 
     let (bad64, good, draft_bad, draft_child, mined_parent, mined_child) = {
         let mut params = ChainParams::regtest();
-        params.hashstone_height_overlay = Some(u32::MAX);
+        params.hashstone = false;
         let q = rbitcoin_query::Query::open_or_create_tiny(&store_path).unwrap();
         let hub = ChainHub::new(q, params, Milestone::NONE);
         let mp = rbitcoin_net::tx_relay::MempoolHub::open(&mp_dir, Arc::clone(&hub.query)).unwrap();
@@ -6796,54 +6724,6 @@ fn recheck_drops_saved_txs_after_rule_changes() {
         .map(|(tx, _)| tx.compute_txid())
         .collect();
     assert_eq!(picked, HashSet::from([good_id, mined_child_id]));
-}
-
-/// BIP94 on header sync: the off-tip retarget scales the period's first
-/// `nBits`, not a min-difficulty parent's. Testnet4 with a 4-block period;
-/// height 4 opens the period at `0x1c3fffc0`, height 7 is a pow-limit block
-/// 600 s later, so the span clamps to a quarter (`0x1c0ffff0`; a quarter of
-/// the parent's pow limit is `0x1c3fffc0`). Headers are unmined: this
-/// reads the expected bits only.
-#[test]
-fn bip94_off_tip_retarget_scales_the_period_first_bits() {
-    let expected = |enforce_bip94: bool| {
-        let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("bip94-retarget");
-        let mut params = ChainParams::testnet4();
-        params.enforce_bip94 = enforce_bip94;
-        params.btc.pow_target_timespan = 4 * params.btc.pow_target_spacing;
-        let limit = params.pow_limit.to_compact_lossy();
-        let hub = ChainHub::new(q, params, Milestone::NONE);
-        let mut parent = genesis_block(&hub.params).header;
-        let mut batch = HashMap::new();
-        for height in 1..=7u32 {
-            let mut h = parent;
-            h.prev_blockhash = parent.block_hash();
-            h.time = 1_714_800_000 + 200 * height;
-            h.bits = if height == 4 {
-                CompactTarget::from_consensus(0x1c3f_ffc0)
-            } else {
-                limit
-            };
-            batch.insert(
-                h.block_hash().to_byte_array(),
-                HeaderSyncNode {
-                    fk: Fk(0),
-                    header: h,
-                    height: Some(height),
-                    min_diff_walk: None,
-                },
-            );
-            parent = h;
-        }
-        let mut next = parent;
-        next.prev_blockhash = parent.block_hash();
-        next.time = parent.time + 1;
-        let first = hub.period_first_off_tip(&parent, 7, &batch);
-        let bits = hub.expected_bits_off_tip(&next, &parent, 7, first, &batch);
-        bits.unwrap().to_consensus()
-    };
-    assert_eq!(expected(true), 0x1c0f_fff0);
-    assert_eq!(expected(false), 0x1c3f_ffc0);
 }
 
 /// A block proposal reads each spent parent once and decodes only the

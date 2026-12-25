@@ -27,43 +27,23 @@ fn take_emitted(q: &Query, wave: &BqResolveWave) {
     assert!(take_wave_items_for_load(q, &wave.items, q.lookup_taken_gen()).unwrap());
 }
 
-fn resolve_wave(
-    q: &Query,
-    params: &ChainParams,
-    milestone: Milestone,
-    heights: &[u32],
-) -> BqResolveWave {
-    resolve_wave_with(
-        q,
-        params,
-        milestone,
-        heights,
-        &mut UndrainedCreates::default(),
-    )
+fn resolve_wave(q: &Query, milestone: Milestone, heights: &[u32]) -> BqResolveWave {
+    resolve_wave_with(q, milestone, heights, &mut UndrainedCreates::default())
 }
 
 /// One wave on the lookup thread's own set, as the thread runs wave after wave.
 fn resolve_wave_with(
     q: &Query,
-    params: &ChainParams,
     milestone: Milestone,
     heights: &[u32],
     undrained: &mut UndrainedCreates,
 ) -> BqResolveWave {
-    resolve_wave_selected_at(
-        q,
-        params,
-        milestone,
-        heights,
-        q.lookup_taken_gen(),
-        undrained,
-    )
+    resolve_wave_selected_at(q, milestone, heights, q.lookup_taken_gen(), undrained)
 }
 
 /// One wave whose heights were selected under re-arm generation `gen`.
 fn resolve_wave_selected_at(
     q: &Query,
-    params: &ChainParams,
     milestone: Milestone,
     heights: &[u32],
     gen: u32,
@@ -71,7 +51,6 @@ fn resolve_wave_selected_at(
 ) -> BqResolveWave {
     confirm_bq_resolve_wave_capped(
         q,
-        params,
         milestone,
         heights,
         gen,
@@ -121,8 +100,8 @@ fn queue_parent_and_child(q: &Query, params: &ChainParams) -> (Block, [u8; 32]) 
     (b1, parent.to_byte_array())
 }
 
-fn resolve_and_take(q: &Query, params: &ChainParams, heights: &[u32]) -> BqResolveWaveStats {
-    let wave = resolve_wave(q, params, Milestone::NONE, heights);
+fn resolve_and_take(q: &Query, heights: &[u32]) -> BqResolveWaveStats {
+    let wave = resolve_wave(q, Milestone::NONE, heights);
     take_emitted(q, &wave);
     wave.stats
 }
@@ -195,7 +174,6 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
     );
     assert!(n1 >= 2, "coinbase + spend");
 
-    let params = ChainParams::regtest();
     let prev = Txid::from_byte_array([0x11u8; 32]);
     let spend = rbitcoin_consensus::testutil::tx_v1(
         vec![
@@ -204,7 +182,7 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
         ],
         vec![rbitcoin_consensus::testutil::op_true_out(1)],
     );
-    let height = params.btc.bip34_height;
+    let height = 1;
     let block = Block {
         header: Header {
             version: Version::from_consensus(4),
@@ -216,10 +194,9 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
         },
         txdata: vec![super::coinbase(height), spend],
     };
-    let pres: Vec<TxPrecompute> = block.txdata.iter().map(TxPrecompute::from_tx).collect();
     let mut keys = WaveKeys::default();
     let skip = UndrainedCreates::default();
-    let spends = push_resolve_keys(&params, height, &block, &pres, &skip, &mut keys, 1);
+    let spends = push_resolve_keys(&block, &skip, &mut keys, 1);
     assert_eq!(keys.need.len(), 1);
     assert!(keys.need.contains(&prev.to_byte_array()));
     assert!(keys.skipped.is_empty());
@@ -232,7 +209,7 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
     let mut skip_same = UndrainedCreates::default();
     skip_same.note_block(height, std::iter::once(prev.to_byte_array()));
     let mut keys2 = WaveKeys::default();
-    let skipped = push_resolve_keys(&params, height, &block, &pres, &skip_same, &mut keys2, 1);
+    let skipped = push_resolve_keys(&block, &skip_same, &mut keys2, 1);
     assert!(
         keys2.need.is_empty(),
         "a prev the set holds is not TipOnly need"
@@ -252,17 +229,6 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
     assert_eq!(keys2.readmit(&UndrainedCreates::default()), 0);
     assert!(keys2.need.contains(&prev.to_byte_array()));
     assert_eq!(skipped, vec![prev.to_byte_array()]);
-
-    // Regtest BIP34 starts at height 1. Height 0 still records the create txid.
-    let cb = pres[0].txid;
-    let mut pre_keys = WaveKeys::default();
-    push_resolve_keys(&params, 0, &block, &pres, &skip, &mut pre_keys, 1);
-    assert!(pre_keys.need.contains(&cb));
-    let mut skip_cb = UndrainedCreates::default();
-    skip_cb.note_block(0, std::iter::once(cb));
-    let mut hidden = WaveKeys::default();
-    push_resolve_keys(&params, 0, &block, &pres, &skip_cb, &mut hidden, 1);
-    assert!(!hidden.need.contains(&cb));
 }
 
 /// Same-wave creates and earlier undrained-wave creates skip TipOnly until
@@ -293,7 +259,7 @@ fn same_and_earlier_wave_creates_skip_tiponly_until_snapshot() {
         .unwrap();
     q.block_queue_enqueue(2, b2.block_hash().to_byte_array(), 2, &serialize(&b2))
         .unwrap();
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &[1, 2]);
+    let wave = resolve_wave(&q, Milestone::NONE, &[1, 2]);
     assert_eq!((wave.items.len(), wave.stats.keys), (2, 1));
     assert!(wave.stats.hits >= 1);
     let h1 = h1_create.to_byte_array();
@@ -304,10 +270,10 @@ fn same_and_earlier_wave_creates_skip_tiponly_until_snapshot() {
     let (_path, q) = tmp_query();
     let (b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1], &mut undrained);
     take_emitted(&q, &first);
 
-    let above = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let above = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(
         (
             above.items.len(),
@@ -321,7 +287,7 @@ fn same_and_earlier_wave_creates_skip_tiponly_until_snapshot() {
 
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
     assert_eq!(q.drain_and_fence_hi(), Some(1));
-    let passed = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let passed = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(
         (
             passed.stats.keys,
@@ -343,10 +309,10 @@ fn rearm_and_unsent_wave_rewalk_contracts() {
     let (_path, q) = tmp_query();
     let (_b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1], &mut undrained);
     take_emitted(&q, &first);
     q.set_lookup_taken_hi(Some(1));
-    let second = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let second = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!((second.stats.keys, second.stats.hits), (1, 0));
     assert!(second.parent_ids.get(&parent).is_none());
 
@@ -354,9 +320,9 @@ fn rearm_and_unsent_wave_rewalk_contracts() {
     let (_path, q) = tmp_query();
     let (_b1, _parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1, 2], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1, 2], &mut undrained);
     assert_eq!(first.items.len(), 2);
-    let again = resolve_wave_with(&q, &params, Milestone::NONE, &[1, 2], &mut undrained);
+    let again = resolve_wave_with(&q, Milestone::NONE, &[1, 2], &mut undrained);
     assert_eq!((again.items.len(), again.stats.keys), (2, 0));
 }
 
@@ -422,12 +388,12 @@ fn retained_band_below_drain_fence_stays_undrained_and_floor_is_monotone() {
     let mut undrained = UndrainedCreates::default();
     undrained.set_retain_extra(64);
 
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1], &mut undrained);
     take_emitted(&q, &first);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
     assert_eq!(q.drain_and_fence_hi(), Some(1));
 
-    let second = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let second = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(second.drain_fence_hi, Some(1));
     assert_eq!(second.prune_floor, Some(0));
     assert_eq!(second.stats.keys, 0, "block 1 is inside the retained band");
@@ -435,7 +401,7 @@ fn retained_band_below_drain_fence_stays_undrained_and_floor_is_monotone() {
     assert!(second.parent_ids.get(&parent).is_none());
 
     undrained.set_retain_extra(0);
-    let third = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let third = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(third.drain_fence_hi, Some(1));
     assert_eq!(third.prune_floor, Some(1));
     assert_eq!(third.stats.keys, 1);
@@ -444,7 +410,7 @@ fn retained_band_below_drain_fence_stays_undrained_and_floor_is_monotone() {
     assert!(third.parent_ids.get(&parent).is_some());
 
     undrained.set_retain_extra(64);
-    let fourth = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let fourth = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(fourth.drain_fence_hi, Some(1));
     assert_eq!(
         fourth.prune_floor,
@@ -476,13 +442,13 @@ fn forget_heights_drops_only_archived_heights_so_retained_spends_probe_head() {
     let mut undrained = UndrainedCreates::default();
     undrained.set_retain_extra(64);
 
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1], &mut undrained);
     undrained.forget_heights(&[1]);
     take_emitted(&q, &first);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
     assert_eq!(q.drain_and_fence_hi(), Some(1));
 
-    let second = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let second = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(second.drain_fence_hi, Some(1));
     assert_eq!(second.prune_floor, Some(0));
     assert_eq!(second.stats.keys, 1);
@@ -509,7 +475,7 @@ fn a_skipped_parent_binds_from_in_flight_or_not_at_all() {
     let (b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
 
-    let first = resolve_wave_with(&q, &params, Milestone::NONE, &[1], &mut undrained);
+    let first = resolve_wave_with(&q, Milestone::NONE, &[1], &mut undrained);
     let mut in_flight = InFlight::new();
     let plan = {
         let pipe = WireLoadPipeline {
@@ -538,7 +504,7 @@ fn a_skipped_parent_binds_from_in_flight_or_not_at_all() {
     );
     take_emitted(&q, &first);
 
-    let second = resolve_wave_with(&q, &params, Milestone::NONE, &[2], &mut undrained);
+    let second = resolve_wave_with(&q, Milestone::NONE, &[2], &mut undrained);
     assert_eq!(second.stats.undrained_skip, 1);
     assert!(second.parent_ids.get(&parent).is_none());
 
@@ -633,7 +599,6 @@ fn a_forced_tag_collision_reads_the_parent_from_tx_head_and_warns() {
     let mut undrained = UndrainedCreates::with_hasher(OneSlot);
     let wave = confirm_bq_resolve_wave_capped(
         &q,
-        &params,
         Milestone::NONE,
         &[2],
         q.lookup_taken_gen(),
@@ -833,7 +798,7 @@ fn bq_resolve_wave_tiponly_hits_and_precompute_omits_midstates() {
     let (_path, q) = tmp_query();
     let (genesis, blocks) = queue_genesis_spends(&q, &params, 2);
     let g_cb = genesis.txdata[0].compute_txid();
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &[1, 2]);
+    let wave = resolve_wave(&q, Milestone::NONE, &[1, 2]);
     let st = wave.stats;
     assert_eq!((st.heights, wave.items.len()), (2, 2));
     assert!(st.keys >= 1 && st.hits >= 1);
@@ -860,7 +825,7 @@ fn bq_resolve_wave_tiponly_hits_and_precompute_omits_midstates() {
     let (_path, q) = tmp_query();
     let (_genesis, blocks) = queue_genesis_spends(&q, &params, 1);
     let expect_txid = TxPrecompute::from_tx(&blocks[0].txdata[1]).txid;
-    let wave = resolve_wave(&q, &params, Milestone::height(100), &[1]);
+    let wave = resolve_wave(&q, Milestone::height(100), &[1]);
     assert_eq!(wave.items.len(), 1);
     let spend_pre = &wave.items[0].2.pres[1];
     assert_eq!(spend_pre.txid, expect_txid);
@@ -883,7 +848,7 @@ fn resolve_wave_nine_heights_promoted_and_claimed_skips() {
     // 1. Nine tiny heights outgrow the old 8-height cap and dequeue on take.
     let (_path, q) = tmp_query();
     let heights = queue_empty_chain(&q, &params, 9);
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &heights);
+    let wave = resolve_wave(&q, Milestone::NONE, &heights);
     assert_eq!(wave.stats.heights, 9);
     take_emitted(&q, &wave);
     assert!(!q.block_queue_has_height(1));
@@ -904,17 +869,12 @@ fn resolve_wave_nine_heights_promoted_and_claimed_skips() {
         .into();
     q.block_queue_promote_wave(vec![(1, ResolvedWire::new(Arc::new(b1), pres), 64)])
         .unwrap();
-    assert_eq!(
-        resolve_wave(&q, &params, Milestone::NONE, &[1])
-            .stats
-            .heights,
-        1
-    );
+    assert_eq!(resolve_wave(&q, Milestone::NONE, &[1]).stats.heights, 1);
 
     // 3. Unrequested (claimed/inflight) height stays queued when caller only passes &[1].
     let (_path, q) = tmp_query();
     let (_genesis, _blocks) = queue_genesis_spends(&q, &params, 2);
-    let st = resolve_and_take(&q, &params, &[1]);
+    let st = resolve_and_take(&q, &[1]);
     assert_eq!(st.heights, 1);
     assert!(!q.block_queue_has_height(1));
     assert!(q.block_queue_has_height(2));
@@ -1030,14 +990,14 @@ fn bq_hold_and_emit_frontier_behaviors() {
         q.block_queue_mark_resolve_complete(h).unwrap();
     }
     let _ = q.block_queue_update_soft_pressure(Some(0.2));
-    let st = resolve_wave(&q, &params, Milestone::NONE, &[8]).stats;
+    let st = resolve_wave(&q, Milestone::NONE, &[8]).stats;
     assert_eq!((st.heights, st.decode_ns, st.precompute_ns), (0, 0, 0));
     assert!(!q.block_queue_is_resolve_complete(8));
     assert!(q.block_queue_has_height(8));
     assert!(q.block_queue_raw_payload(8).unwrap().is_some());
     assert!(q.block_queue_resolved(8).is_none());
     let _ = q.block_queue_update_soft_pressure(None);
-    assert_eq!(resolve_and_take(&q, &params, &[8]).heights, 1);
+    assert_eq!(resolve_and_take(&q, &[8]).heights, 1);
     assert!(!q.block_queue_has_height(8));
 
     // 2. Fat BQ still emits a short wave when the gap is at the load frontier (path_lo).
@@ -1047,14 +1007,14 @@ fn bq_hold_and_emit_frontier_behaviors() {
         q.block_queue_mark_resolve_complete(h).unwrap();
     }
     let _ = q.block_queue_update_soft_pressure(Some(0.2));
-    assert_eq!(resolve_and_take(&q, &params, &[1]).heights, 1);
+    assert_eq!(resolve_and_take(&q, &[1]).heights, 1);
     assert!(!q.block_queue_has_height(1));
 
     // 3. Tip+1 emits even under min_inputs while the BQ is still filling.
     let (_path, q) = tmp_query();
     let all = queue_empty_chain(&q, &params, 10);
     let _ = q.block_queue_update_soft_pressure(Some(3.0));
-    assert_eq!(resolve_and_take(&q, &params, &all).heights, 10);
+    assert_eq!(resolve_and_take(&q, &all).heights, 10);
     assert!(!q.block_queue_has_height(1) && !q.block_queue_has_height(10));
 
     // 4. Far thin 1-block wave holds under min_inputs without bumping started_hi.
@@ -1064,7 +1024,7 @@ fn bq_hold_and_emit_frontier_behaviors() {
         q.block_queue_mark_resolve_complete(h).unwrap();
     }
     let _ = q.block_queue_update_soft_pressure(Some(3.0));
-    let st = resolve_wave(&q, &params, Milestone::NONE, &[15]).stats;
+    let st = resolve_wave(&q, Milestone::NONE, &[15]).stats;
     assert_eq!((st.heights, st.decode_ns, st.precompute_ns), (0, 0, 0));
     assert!(q.block_queue_has_height(15));
     assert!(q.lookup_started_hi().is_none());
@@ -1191,7 +1151,6 @@ fn wave_disconnect_taken_hi_and_rearm_generation_guards() {
     assert_eq!(q.lookup_started_hi(), Some(1));
     let stale = resolve_wave_selected_at(
         &q,
-        &params,
         Milestone::NONE,
         &heights,
         gen,
@@ -1199,14 +1158,14 @@ fn wave_disconnect_taken_hi_and_rearm_generation_guards() {
     );
     assert!(!take_wave_items_for_load(&q, &stale.items, gen).unwrap());
     assert_eq!(q.lookup_started_hi(), Some(1));
-    let fresh = resolve_wave(&q, &params, Milestone::NONE, &heights);
+    let fresh = resolve_wave(&q, Milestone::NONE, &heights);
     assert_eq!((fresh.items.len(), q.lookup_started_hi()), (4, Some(4)));
 
     // 2. Resolve bumps started_hi and parks decoded rows without moving taken_hi.
     let (_path, q) = tmp_query();
     let heights = queue_empty_chain(&q, &params, 4);
     let df_before = q.drain_and_fence_hi();
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &heights);
+    let wave = resolve_wave(&q, Milestone::NONE, &heights);
     assert_eq!((wave.items.len(), wave.drain_fence_hi), (4, df_before));
     assert_eq!(
         (q.lookup_taken_hi(), q.lookup_started_hi()),
@@ -1224,7 +1183,7 @@ fn wave_disconnect_taken_hi_and_rearm_generation_guards() {
     // 3. Re-arm between selection and take leaves rows queued until retaken at live gen.
     let (_path, q) = tmp_query();
     let _ = queue_empty_chain(&q, &params, 2);
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &[1, 2]);
+    let wave = resolve_wave(&q, Milestone::NONE, &[1, 2]);
     assert_eq!(wave.items.len(), 2);
     let gen = q.lookup_taken_gen();
     q.set_lookup_taken_hi(Some(0));
@@ -1248,7 +1207,6 @@ fn wave_and_txid_batch_cancellation_contracts() {
     q.request_confirm_cancel();
     let err = match confirm_bq_resolve_wave_capped(
         &q,
-        &params,
         Milestone::NONE,
         &[1],
         q.lookup_taken_gen(),
@@ -1264,7 +1222,7 @@ fn wave_and_txid_batch_cancellation_contracts() {
     assert!(q.block_queue_raw_payload(1).unwrap().is_none());
     assert!(q.block_queue_resolved(1).is_some());
     q.clear_confirm_cancel();
-    let wave = resolve_wave(&q, &params, Milestone::NONE, &[1]);
+    let wave = resolve_wave(&q, Milestone::NONE, &[1]);
     assert_eq!((wave.items.len(), wave.stats.decode_ns), (1, 0));
 
     // 2. Cancellable txid batch matches one-shot when uncancelled and checks cancel once before shot.

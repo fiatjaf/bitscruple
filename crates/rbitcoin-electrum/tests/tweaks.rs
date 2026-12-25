@@ -1,4 +1,4 @@
-use rbitcoin_consensus::{ChainParams, TxTweak};
+use rbitcoin_consensus::TxTweak;
 use rbitcoin_electrum::tweaks::*;
 use rbitcoin_query::{Query, ThinTweakRangeLimits, ThinTweakRow};
 use serde_json::{json, Value};
@@ -45,19 +45,7 @@ fn last_height_stops_at_tip() {
 }
 
 #[test]
-fn pre_taproot_wave_covers_1024_then_stops_at_activation() {
-    assert_eq!(pre_taproot_wave_last(0, 10, 709_632), Some(10));
-    assert_eq!(pre_taproot_wave_last(0, 2_000, 709_632), Some(1023));
-    assert_eq!(
-        pre_taproot_wave_last(709_000, 800_000, 709_632),
-        Some(709_631)
-    );
-    assert_eq!(pre_taproot_wave_last(709_632, 800_000, 709_632), None);
-    assert_eq!(pre_taproot_wave_last(0, 100, 0), None);
-}
-
-#[test]
-fn first_subscribe_wave_indexed_shares_batch_and_pre_taproot_is_empty() {
+fn first_subscribe_wave_shares_the_indexed_batch() {
     use rbitcoin_primitives::{Fk, Height};
     use rbitcoin_query::{Query, TxApply};
     use rbitcoin_store::{HeaderRecord, InputRecord, OutputRecord, TxRecord};
@@ -113,10 +101,8 @@ fn first_subscribe_wave_indexed_shares_batch_and_pre_taproot_is_empty() {
         q.put_sp_tweaks_block(Height(h), prev, &[None]).unwrap();
     }
 
-    let chain = ChainParams::regtest();
     let wave = first_subscribe_wave(
         &q,
-        &chain,
         1,
         3,
         ThinTweakRangeLimits::default(),
@@ -144,103 +130,6 @@ fn first_subscribe_wave_indexed_shares_batch_and_pre_taproot_is_empty() {
         wave.result_json
     );
 
-    let main = ChainParams::mainnet();
-    let pre = first_subscribe_wave(
-        &q,
-        &main,
-        0,
-        10,
-        ThinTweakRangeLimits::default(),
-        DEFAULT_TWEAKS_MIN_DUST,
-    )
-    .unwrap();
-    assert_eq!(pre.consumed, 1);
-    assert!(pre.rest_notifies.is_empty());
-    let pre_v: Value = serde_json::from_str(&pre.result_json).unwrap();
-    assert!(pre_v["0"].as_object().unwrap().is_empty());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn remaining_lines_pre_taproot_are_one_empty_wave() {
-    use rbitcoin_primitives::{Fk, Height};
-    use rbitcoin_query::{Query, TxApply};
-    use rbitcoin_store::{HeaderRecord, InputRecord, OutputRecord, TxRecord};
-
-    let dir = std::env::temp_dir().join(format!(
-        "rbitcoin-electrum-empty-wave-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let q = Query::open_or_create_tiny(&dir).unwrap();
-    q.set_sptweaks_enabled(true, Height(10_000)).unwrap();
-    let mut prev = Fk::NULL;
-    let mut parent_hash: Option<[u8; 32]> = None;
-    for h in 0..8u32 {
-        let mut merkle = [0u8; 32];
-        merkle[0..4].copy_from_slice(&h.to_le_bytes());
-        merkle[5] = 0xec;
-        let hash = match parent_hash {
-            None => merkle,
-            Some(ph) => rbitcoin_store::block_header_hash(1, &ph, &merkle, h + 1, 0x207fffff, h),
-        };
-        let header = HeaderRecord {
-            prev_fk: prev,
-            version: 1,
-            timestamp: h + 1,
-            bits: 0x207fffff,
-            nonce: h,
-            merkle_root: merkle,
-            hash,
-            size: 0,
-            weight: 0,
-        };
-        let mut txid = [0u8; 32];
-        txid[0..4].copy_from_slice(&h.to_le_bytes());
-        txid[31] = 0xcb;
-        let ta = TxApply {
-            tx: TxRecord {
-                txid,
-                version: 1,
-                locktime: 0,
-                input_count: 1,
-                output_count: 1,
-            },
-            inputs: vec![InputRecord::coinbase(u32::MAX, vec![h as u8], vec![])],
-            outputs: vec![OutputRecord::unspent(50_0000_0000, vec![0x51])],
-        };
-        prev = q.connect_block(Height(h), &header, &[ta]).unwrap();
-        parent_hash = Some(hash);
-    }
-    let chain = ChainParams::mainnet();
-    let wave = remaining_notify_lines(
-        &q,
-        &chain,
-        1,
-        7,
-        ThinTweakRangeLimits::default(),
-        DEFAULT_TWEAKS_MIN_DUST,
-    )
-    .unwrap();
-    assert_eq!(wave.consumed, 7);
-    assert_eq!(wave.lines.len(), 1);
-    let v: Value = serde_json::from_str(&wave.lines[0]).unwrap();
-    assert_eq!(v["method"], "blockchain.tweaks.subscribe");
-    let map = v["params"][0].as_object().expect("collapsed empty map");
-    assert_eq!(map.len(), 7, "{v}");
-    for h in 1u32..=7 {
-        assert!(
-            map.get(&h.to_string())
-                .and_then(|x| x.as_object())
-                .is_some_and(|o| o.is_empty()),
-            "{v}"
-        );
-    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -351,12 +240,10 @@ fn height_map_cut_through_omits_spent_p2tr() {
     let mut tw = [0x02; 33];
     tw[0] = 0x02;
     q.put_sp_tweaks_block(Height(1), fk1, &[Some(tw)]).unwrap();
-    let chain = ChainParams::regtest();
-    let live = height_map_json(&q, &chain, 1, true, DEFAULT_TWEAKS_MIN_DUST).unwrap();
+    let live = height_map_json(&q, 1, true, DEFAULT_TWEAKS_MIN_DUST).unwrap();
     let live_v: Value = serde_json::from_str(&live).unwrap();
     assert_eq!(live_v["1"].as_object().unwrap().len(), 1);
-    let stale =
-        height_map_json_with_tip(&q, &chain, 1, Some(0), false, DEFAULT_TWEAKS_MIN_DUST).unwrap();
+    let stale = height_map_json_with_tip(&q, 1, Some(0), false, DEFAULT_TWEAKS_MIN_DUST).unwrap();
     assert_eq!(stale, empty_height_json(1));
 
     let elig_fk = q.block_tx_fks(Height(1)).unwrap()[0];
@@ -400,13 +287,13 @@ fn height_map_cut_through_omits_spent_p2tr() {
     )
     .unwrap();
 
-    let cut = height_map_json(&q, &chain, 1, true, DEFAULT_TWEAKS_MIN_DUST).unwrap();
+    let cut = height_map_json(&q, 1, true, DEFAULT_TWEAKS_MIN_DUST).unwrap();
     let cut_v: Value = serde_json::from_str(&cut).unwrap();
     assert!(
         cut_v["1"].as_object().unwrap().is_empty(),
         "cut-through must omit spent p2tr, got {cut}"
     );
-    let hist = height_map_json(&q, &chain, 1, false, 0).unwrap();
+    let hist = height_map_json(&q, 1, false, 0).unwrap();
     let hist_v: Value = serde_json::from_str(&hist).unwrap();
     assert_eq!(hist_v["1"].as_object().unwrap().len(), 1, "{hist}");
 
@@ -531,23 +418,22 @@ fn pruned_height_map_does_not_walk_a_hole() {
         .unwrap();
     assert_eq!(q.tweak_index_next(), Some(6));
     q.set_prune_seqsigwit(true).unwrap();
-    let chain = ChainParams::regtest();
-    let unsealed = height_map_json(&q, &chain, 6, false, 0).unwrap();
+    let unsealed = height_map_json(&q, 6, false, 0).unwrap();
     assert_eq!(unsealed, empty_height_json(6), "a coinbase has no tweak");
     std::fs::remove_file(q.store().path().join("seqsigwit.keep/6.ssw")).unwrap();
     q.clear_seqsigwit_ram_window();
-    let missed = height_map_json(&q, &chain, 6, false, 0).unwrap_err();
+    let missed = height_map_json(&q, 6, false, 0).unwrap_err();
     assert!(
         missed.contains("window miss"),
         "an unsealed tip has to read the keep file, got {missed}"
     );
-    let hole = height_map_json(&q, &chain, 4, false, 0).unwrap_err();
+    let hole = height_map_json(&q, 4, false, 0).unwrap_err();
     assert!(hole.contains("does not cover this height"), "{hole}");
-    let sealed = height_map_json(&q, &chain, 5, false, 0).unwrap();
+    let sealed = height_map_json(&q, 5, false, 0).unwrap();
     let sealed_v: Value = serde_json::from_str(&sealed).unwrap();
     assert_eq!(sealed_v["5"].as_object().unwrap().len(), 1, "{sealed}");
     q.set_sptweaks_enabled(false, Height(5)).unwrap();
-    let off = height_map_json(&q, &chain, 4, false, 0).unwrap_err();
+    let off = height_map_json(&q, 4, false, 0).unwrap_err();
     assert!(off.contains("unavailable with --prune-seqsigwit"), "{off}");
     drop(q);
 }
@@ -652,22 +538,21 @@ fn unsealed_pruned_spend_is_not_an_empty_height() {
         .unwrap();
     assert_eq!(q.tweak_index_next(), Some(1), "height 1 is not sealed");
     q.set_prune_seqsigwit(true).unwrap();
-    let chain = ChainParams::regtest();
-    let map = height_map_json(&q, &chain, 1, false, 0).unwrap();
+    let map = height_map_json(&q, 1, false, 0).unwrap();
     let v: Value = serde_json::from_str(&map).unwrap();
     assert_eq!(
         v["1"].as_object().unwrap().len(),
         1,
         "an unsealed payment must not be an empty height: {map}"
     );
-    let cut = height_map_json(&q, &chain, 1, true, 0).unwrap();
+    let cut = height_map_json(&q, 1, true, 0).unwrap();
     let cut_v: Value = serde_json::from_str(&cut).unwrap();
     assert_eq!(
         cut_v["1"].as_object().unwrap().len(),
         1,
         "the output is unspent, so cut-through keeps it: {cut}"
     );
-    let wave = first_subscribe_wave(&q, &chain, 1, 1, subscribe_serve_limits(false), 0).unwrap();
+    let wave = first_subscribe_wave(&q, 1, 1, subscribe_serve_limits(false), 0).unwrap();
     assert!(
         wave.result_json.contains("tweak"),
         "subscribe must not scan past the payment: {}",
@@ -720,13 +605,13 @@ fn unsealed_pruned_spend_is_not_an_empty_height() {
         }],
     )
     .unwrap();
-    let spent = height_map_json(&q, &chain, 1, true, 0).unwrap();
+    let spent = height_map_json(&q, 1, true, 0).unwrap();
     let spent_v: Value = serde_json::from_str(&spent).unwrap();
     assert!(
         spent_v["1"].as_object().unwrap().is_empty(),
         "cut-through drops a spent taproot output: {spent}"
     );
-    let kept = height_map_json(&q, &chain, 1, false, 0).unwrap();
+    let kept = height_map_json(&q, 1, false, 0).unwrap();
     let kept_v: Value = serde_json::from_str(&kept).unwrap();
     assert_eq!(kept_v["1"].as_object().unwrap().len(), 1, "{kept}");
     drop(q);

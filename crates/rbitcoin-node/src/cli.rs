@@ -1,10 +1,6 @@
 use crate::config::{ConfApply, NodeConfig, NodeEnv};
 use crate::inhibit::SuspendInhibit;
 use crate::run::{run_node, run_p2p};
-use rbitcoin_consensus::{
-    default_milestone_height, default_min_chain_work_be, MAINNET_MILESTONE_HASH,
-    TESTNET_MILESTONE_HASH,
-};
 use rbitcoin_log::{self, error, info, warn, Level};
 use rbitcoin_net::netaddr::ExternalEndpoint;
 use rbitcoin_primitives::Network;
@@ -219,12 +215,6 @@ pub fn finish_operator_config(
         return Err(ExitCode::from(1));
     }
 
-    if !config.milestone_explicit {
-        config.milestone_height = default_milestone_height(config.network);
-    }
-    if config.minimum_chain_work.is_none() {
-        config.minimum_chain_work = default_min_chain_work_be(config.network);
-    }
     config.smoke = smoke;
     config.absorb_inbound_env(env);
     if let Some(stop) = env.bq_assign_stop_bytes {
@@ -289,6 +279,15 @@ where
                 rbitcoin_log::init(Level::Info);
             }
         }
+    }
+
+    // Bitcoin's own networks are not what this program is for. Regtest is
+    // for the tests that came with it.
+    if config.slot.is_none() && !config.smoke && config.network != Network::Regtest {
+        eprintln!(
+            "error: --slot is required: the drivechain slot on scruple of the sidechain to run"
+        );
+        return ExitCode::from(2);
     }
 
     // Before anything else opens a file: `ensure_datadir` makes the datadir
@@ -376,7 +375,7 @@ pub fn operator_usage() -> String {
     format!(
         "rbitcoin-node {} — usage:\n\
   rbitcoin-node [--conf FILE] [--datadir PATH] [--datadir-cold PATH] [--network NET] \\\n\
-    [--signet-challenge HEX] [--signet-block-time SECS] \\\n\
+    [--slot N] [--scruple-rpc HOST:PORT] [--scruple-dir PATH] \\\n\
     [--listen ADDR] [--no-listen] [--connect ADDR]... [--trust-peer ADDR] [--seed-node HOST]... [--proxy HOST:PORT] [--onion HOST:PORT] [--proxy-randomize[=0|1]] [--only-net NET]... \\\n\
     [--tor-control [HOST:PORT]] [--tor-control-cookie PATH] [--tor-control-password PASS] \\\n\
     [--i2p-sam [HOST:PORT]] [--i2p-accept-incoming] \\\n\
@@ -387,7 +386,7 @@ pub fn operator_usage() -> String {
     [--milestone HEIGHT] \\\n\
     [--max-outbound N] [--max-inbound N] \\\n\
     [--mempool-size-mb N] [--mempool-expiry HOURS] \\\n\
-    [--test-activation-height name@HEIGHT] [--version-bits-params deployment:start:end[:min_activation_height]] [--test bip94] [--regtest-pow-bits BITS] [--regtest-block-time SECS] [--regtest-retarget-interval N] [--persist-mempool[=0|1]] [--trusted] [--always-relay] [--relay] \\\n\
+    [--regtest-pow-bits BITS] [--regtest-block-time SECS] [--regtest-retarget-interval N] [--persist-mempool[=0|1]] [--trusted] [--always-relay] [--relay] \\\n\
     [--net-permission SPEC] [--net-permission-bind SPEC] [--net-permission-relay[=0|1]] [--net-permission-force-relay[=0|1]] \\\n\
     [--blocks-only] [--prefill-compact[=0|1]] [--peer-mempool-sync[=0|1]] [--peer-mempool-max-mb N] [--min-relay-tx-fee BTC] \\\n\
     [--limit-cluster-count N] [--limit-cluster-size KVB] [--peer-timeout SECS] \\\n\
@@ -396,17 +395,15 @@ pub fn operator_usage() -> String {
     [--block-version N] [--block-min-tx-fee BTC] [--bytes-per-sigop N] [--block-reserved-sigops N] [--alert-notify CMD] [--startup-notify CMD] \\\n\
     [--max-run-secs N] [--log-level LEVEL] [--api-log PATH] [--asmap PATH] \\\n\
     [--no-seeds] [--no-listen] [--no-discover] [--discover-from-peers] [--listen-onion] [--cjdns-reachable] [--smoke] [--inhibit-suspend]\n\n\
-Networks: mainnet|testnet|testnet4|testnet5|signet|regtest.\n\
-Custom Signet: --signet-challenge HEX [--signet-block-time SECS].\n\
+Networks: mainnet|regtest.\n\
+Sidechain: --slot N follows the sidechain in drivechain slot N of scruple. mainnet is pegged to scruple's\n\
+  mainnet, regtest to its devnet. It needs a scruple node, by default the one on\n\
+  this computer. There are no seeds: use --connect. Without --slot this is a Bitcoin regtest node.\n\
 Log level: error|warn|info|debug|trace|off (CLI > conf log_level > RBITCOIN_LOG / RUST_LOG).\n\
 API log: --api-log PATH writes one JSON line per Electrum/Esplora/RPC call (also TRACE `api:`).\n\
 Asmap: --asmap PATH loads a Core ip_asn.dat (relative to datadir). Unset tries {{datadir}}/ip_asn.dat.\n\
 Milestone: skip script/sig checks at/below HEIGHT.\n\
-  Defaults: mainnet {main_height} anchored to block {MAINNET_MILESTONE_HASH},\n\
-  testnet {testnet_height} anchored to block {TESTNET_MILESTONE_HASH}\n\
-  (skip only on that header path; chain work is not the script gate),\n\
-  signet 0, testnet4 0 (testnet4 still ships Core's min chain work), testnet5 0, regtest 0.\n\
-  Explicit HEIGHT is height-only. Use 0 for full scripts.\n\
+  Default 0: run every script.\n\
 Check-blocks: --check-blocks N revalidates the last N confirmed heights on open (default 6; 0 = all).\n\
 Mempool: --mempool-size-mb (default 300 → 300e6 WU; N × 1_000_000 weight, not MiB).\n\
 Peer mempool sync: --peer-mempool-sync (default off) sends BIP35 `mempool` once to each --connect or\n\
@@ -469,7 +466,7 @@ Block filters: --block-filter-index (default off) builds BIP158 basic filters. I
   --esplora-onion (default off) ADD_ONION for --esplora-listen. Needs --tor-control and a TCP listen on 127.0.0.1 or 0.0.0.0.\n\
   --electrum-i2p / --esplora-i2p (default off) I2P destination and STREAM FORWARD for that listener. Need --i2p-sam and the same TCP listen.\n\
 Silent payments: --sp-tweaks (default off) writes/serves the thin BIP-352 tweak index.\n\
-  With --prune-seqsigwit, turn it on before taproot, or later once every\n\
+  With --prune-seqsigwit, turn it on from the start, or later once every\n\
   height from that origin through the dropped range is sealed or still inside\n\
   the keep window (--prune-seqsigwit-keep-heights, default 288).\n\
   Turning prune on after the index is built is allowed\n\
@@ -505,8 +502,6 @@ Advanced debug/IO knobs remain RBITCOIN_* env (not required for normal sync; pre
 IBD densify: up to {ibd_window} concurrent getdata, max {per_peer} in transit per peer.\n\
   Relay / RPC initialblockdownload after catch-up: --min-chain-work + --max-tip-age (24h).",
         env!("CARGO_PKG_VERSION"),
-        main_height = default_milestone_height(Network::Mainnet),
-        testnet_height = default_milestone_height(Network::Testnet),
         ibd_window = rbitcoin_ibd::DEFAULT_IBD_WINDOW,
         per_peer = rbitcoin_ibd::DEFAULT_BLOCKS_IN_TRANSIT_PER_PEER,
     )

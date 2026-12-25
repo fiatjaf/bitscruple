@@ -68,7 +68,7 @@ A routable IPv6 address with a linked IPv4 address reports `ipv4` even if its em
 |------|---------|---------|
 | `--rpc` / conf `rpc=` | **off** | Unix JSON-RPC `{datadir}/rpc.sock` (mode 0600; filesystem auth) |
 | `--rpc-socket PATH` / conf `rpc_socket=` | **off** | Bind the unix socket at PATH (mode **0660**, group may connect) instead of `{datadir}/rpc.sock`. Implies `--rpc`. For a client running as another user, such as mempool's Node. |
-| `--rpc-listen [ADDR]` / conf `rpc_listen=` | **off** | TCP JSON-RPC; omit ADDR → `127.0.0.1` and Core-matching port (8332 / 18332 / 48332 / 38332 / 18443; testnet5 18352). Implies `--rpc`. |
+| `--rpc-listen [ADDR]` / conf `rpc_listen=` | **off** | TCP JSON-RPC; omit ADDR → `127.0.0.1` and Core-matching port (8332 / 18443). Implies `--rpc`. |
 | `--rpc-token-file PATH` | `{datadir}/rpc.token` | CSPRNG hex token; TCP `Authorization: Bearer`. Created mode 0600. An existing file must be owner-only on Unix (group or world bits refuse startup). The node does not chmod it. Delete a wider file and start again: a new token is minted only when the file is gone or zero-length. chmod 0600 keeps a secret that may already have been readable. Windows has no mode bits |
 | `--rpc-cookie-file PATH` / conf `rpc_cookie_file=` | **off** | Existing Core-format `username:password` file (no trailing newline) accepted as TCP HTTP Basic in addition to Bearer; it is never created or logged |
 | `--rpc-cookie-perms owner\|group\|all` / conf `rpc_cookie_perms=` | **owner** | Widest Unix mode the cookie file may have. `owner` is 0600. `group` is at most 0640 (group read; group write refuses startup). `all` is at most 0644. The node never chmods the file. Windows has no mode bits, so the flag is ignored there. NixOS `services.rbitcoin.rpc.cookiePerms` (default unset, so the unit argv omits the flag) |
@@ -420,13 +420,13 @@ See [`mempool-fee-estimation.md`](./mempool-fee-estimation.md).
 
 ### `getnetworkhashps`
 
-Core `GetNetworkHashPS`: `chainwork(end) − chainwork(start)` over `(maxTime − minTime)` in the lookup window. Default `nblocks` 120. `nblocks` `-1` uses `height % difficulty_adjustment_interval + 1`, or every block when that interval is 0 (a custom signet with a block time over two weeks). A window longer than the chain is capped to `height`. `height` `-1` (the default) is the tip. Genesis / zero dt → `0.0`.
+Core `GetNetworkHashPS`: `chainwork(end) − chainwork(start)` over `(maxTime − minTime)` in the lookup window. Default `nblocks` 120. `nblocks` `-1` uses `height % difficulty_adjustment_interval + 1`. A window longer than the chain is capped to `height`. `height` `-1` (the default) is the tip. Genesis / zero dt → `0.0`.
 
 As in Core, `nblocks` 0 or below `-1` is `-8` `Invalid nblocks. Must be a positive number or -1.`, and a `height` below `-1` or past the tip is `-8` `Block does not exist at specified height`. A number that is not an `int` is `-1` `JSON integer out of range`, and another JSON type is `-3` `Wrong type passed`; null or omitted is the default.
 
 ### `generatetoaddress` / `generatetodescriptor` / `generateblock` / `generate`
 
-**Regtest, and signet whose challenge is exactly `OP_TRUE`.** Mine through `ChainHub::accept_block` (same confirm as P2P). The `OP_TRUE` signet path uses signet bits and an empty BIP325 solution. First generated block includes `select_block_template`, then `remove_for_block`. The header version is Core `BlockAssembler`'s: `--block-version` when set on regtest, else `ComputeBlockVersion` at the parent, so generated blocks signal every `STARTED` or `LOCKED_IN` deployment. Unlike the template, an override does not add a `LOCKED_IN` bit. Default regtest `testdummy` therefore locks in after 288 generated blocks and is active from height 432, as in Core.
+**Regtest without `--slot`.** Mine through `ChainHub::accept_block` (same confirm as P2P). First generated block includes `select_block_template`, then `remove_for_block`. The header version is Core `BlockAssembler`'s: `--block-version` when set, else `VERSIONBITS_TOP_BITS`.
 
 `generatetodescriptor` accepts `raw(HEX)`, `addr(ADDRESS)`, or a bare address.
 
@@ -436,13 +436,13 @@ All networks. A maintained pool is served, including while peer relay is off. An
 
 A nonempty pool before maintenance returns `-10`. `-blocksonly` returns a permanent error so a miner does not retry. Template from `select_block_template`.
 
-`-blockmintxfee` skips whole chunks under the floor (Core chunk feerate). `rules` must include `segwit`, `signet` on signet, and `consensuscleanup` on testnet5 (`-8` `Support for 'consensuscleanup' rule requires explicit client support`: BIP 54 changes the coinbase a miner must build). A rule that is not a string is `-3`.
+`-blockmintxfee` skips whole chunks under the floor (Core chunk feerate). `rules` must include `segwit`. A rule that is not a string is `-3`.
 
 A `template_request` that is not an object is `-3` `Wrong type passed`, whatever the pool state; null counts as omitted. A proposal needs no rules. One without string `data` is `-3`. A mode other than `template` or `proposal` is `-8` `Invalid mode`.
 
-The template has Core's `rules` (`csv`, `!segwit` and `taproot` once segwit is active, `!signet`, `!consensuscleanup` on testnet5, `testdummy` once active), `vbavailable`, `vbrequired` `0`, `coinbaseaux` `{}`, and `signet_challenge` on signet. Before segwit it has the legacy sigop and size limits and no `weightlimit`. `default_witness_commitment` is always present, as in Core 32.
+The template has Core's `rules` (`csv`, `!segwit`, and `taproot`), an empty `vbavailable`, `vbrequired` `0`, and `coinbaseaux` `{}`. `default_witness_commitment` is always present, as in Core 32.
 
-`warnings` is the same string array as `getblockchaininfo` ([`COMPAT.md`](../COMPAT.md)). Proposal validates without connecting and returns Core reject needles (`bad-cb-missing`, `bad-cb-amount`, `bad-txns-premature-spend-of-coinbase`, `bad-txns-nonfinal` for BIP113 and BIP68, `bad-version`, `bad-diffbits`, `time-too-old`, …). `version` is `--block-version` when set (regtest only), else Core `ComputeBlockVersion`: `VERSIONBITS_TOP_BITS` plus the bit of every deployment that is `STARTED` or `LOCKED_IN`, with Core's start time, timeout and `min_activation_height` (state cached per period-end hash). By default regtest has `testdummy` (bit 28, start 0, no timeout, 144-block periods, 108 signals to lock in) and other networks have it never active. `--version-bits-params` changes that on any network but mainnet.
+`warnings` is the same string array as `getblockchaininfo` ([`COMPAT.md`](../COMPAT.md)). Proposal validates without connecting and returns Core reject needles (`bad-cb-missing`, `bad-cb-amount`, `bad-txns-premature-spend-of-coinbase`, `bad-txns-nonfinal` for BIP113 and BIP68, `bad-version`, `bad-diffbits`, `time-too-old`, …). `version` is `--block-version` when set (regtest only), else `VERSIONBITS_TOP_BITS`: no deployment is signalled.
 
 A locked-in `testdummy` sets bit 28 on an overridden version too. `longpollid` is Core's 64-hex tip followed by the mempool update counter, and waits until either changes. One whose first 64 characters are not a hash is `-8`.
 
@@ -594,9 +594,9 @@ A tip at or above an invalidated block or a kept connect failure is `invalid`, a
 
 ### `getdeploymentinfo`
 
-All networks. Buried deployments from `ChainParams` including `--test-activation-height`. `active` follows Core `DeploymentActiveAfter` (true for the *next* block). `hashstone` (the P2MR and leaf version 0xc2 drafts) has a row only where it has a height: regtest (1) or a `hashstone@H` overlay. Core leaves out a deployment that is not enabled.
+All networks. Every soft fork is a `buried` row with height 1 and `active` `true`. `hashstone` (the P2MR and leaf version 0xc2 drafts) has a row only on regtest without `--slot`.
 
-A BIP9 deployment that can activate gets Core's `bip9` row: `status` and `status_next`, `since`, and, while it is started or locked in, `statistics` and the `signalling` string. A never-active deployment has no row, as in Core, so with default parameters only regtest lists `testdummy`. `blockhash` may name a stored block off the active chain, and its row is that block's own chain's state. A block more than 10,000 blocks above its fork point is `side header walk exceeded`, where Core answers. A `blockhash` that is not a string is `-3` `Wrong type passed`; null or omitted is the tip.
+`blockhash` may name a stored block off the active chain. A block more than 10,000 blocks above its fork point is `side header walk exceeded`, where Core answers. A `blockhash` that is not a string is `-3` `Wrong type passed`; null or omitted is the tip.
 
 ### `submitheader`
 

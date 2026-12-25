@@ -6,8 +6,8 @@ use bitcoin::hashes::Hash;
 /// contiguous tip confirm. Only pure-Rust script/signature verification is gated.
 ///
 /// A height-only milestone (`anchor: None`) is the explicit `--milestone HEIGHT`
-/// speed switch. The mainnet and testnet3 defaults also carry
-/// [`MilestoneAnchor`]: skip only when this block and the anchor hash are the
+/// speed switch. A default that ships with a release would carry a
+/// [`MilestoneAnchor`] (none does yet): skip only when this block and the anchor hash are the
 /// header-path occupants at their heights. The anchor hash is the commitment
 /// to those ancestors; chain work does not have to meet `min_work_be` first.
 /// Lookups are the caller's; this type does not walk ancestors.

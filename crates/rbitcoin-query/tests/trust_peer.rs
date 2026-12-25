@@ -613,15 +613,12 @@ fn trust_peer_same_block_coinbase_inflation_is_not_applied() {
     capture_logs(false);
 }
 
-/// Two blocks with the same coinbase txid. BIP34 is not active yet, so the
-/// reject is the unspent overwrite. The waive cell connects it.
+/// Two blocks with the same coinbase txid. The second has the wrong height in
+/// it, and overwrites the unspent first. The waive cell connects it.
 #[test]
 fn trust_peer_bip30_overwrite_is_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-bip30");
-    let mut params = ChainParams::regtest();
-    params
-        .apply_test_activation_height("bip34", 100)
-        .expect("regtest activation");
+    let params = ChainParams::regtest();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -632,8 +629,8 @@ fn trust_peer_bip30_overwrite_is_applied() {
     let off =
         accept_and_connect_block(&q, &params, Height(2), &block, Milestone::NONE).unwrap_err();
     assert!(
-        off.to_string().contains("BIP30"),
-        "flag off stops on the overwrite: {off}"
+        off.to_string().contains("bip34"),
+        "flag off stops on the height: {off}"
     );
     assert_eq!(q.tip_height(), Some(Height(1)));
 

@@ -22,29 +22,18 @@ fn height_display_and_next() {
 #[test]
 fn network_parse_display_and_error() {
     assert_eq!(Network::parse("mainnet").unwrap(), Network::Mainnet);
-    assert_eq!(Network::parse("TESTNET3").unwrap(), Network::Testnet);
-    assert_eq!(Network::parse("signet").unwrap().as_str(), "signet");
+    assert_eq!(Network::parse("REGTEST").unwrap(), Network::Regtest);
+    for removed in ["testnet", "testnet4", "signet"] {
+        assert!(Network::parse(removed).is_err(), "{removed}");
+    }
     assert_eq!(format!("{}", Network::Regtest), "regtest");
     let err = Network::parse("bogus").unwrap_err();
     assert_eq!(format!("{err}"), "unknown network `bogus`");
     let _ = &err as &dyn std::error::Error;
     assert_eq!(Network::Mainnet.default_p2p_port(), 8333);
     assert_eq!(Network::Mainnet.default_rpc_port(), 8332);
-    assert_eq!(Network::Testnet.default_p2p_port(), 18333);
-    assert_eq!(Network::Testnet.default_rpc_port(), 18332);
-    assert_eq!(Network::Signet.default_p2p_port(), 38333);
-    assert_eq!(Network::Signet.default_rpc_port(), 38332);
     assert_eq!(Network::Regtest.default_p2p_port(), 18444);
     assert_eq!(Network::Regtest.default_rpc_port(), 18443);
-    let t4 = Network::parse("testnet4").unwrap();
-    assert_eq!(t4.as_str(), "testnet4");
-    assert_eq!(t4.default_p2p_port(), 48333);
-    assert_eq!(t4.default_rpc_port(), 48332);
-    let t5 = Network::parse("testnet5").unwrap();
-    assert_eq!(t5, Network::Testnet5);
-    assert_eq!(t5.as_str(), "testnet5");
-    assert_eq!(t5.default_p2p_port(), 18353);
-    assert_eq!(t5.default_rpc_port(), 18352);
     assert_eq!(DEFAULT_ELECTRUM_PORT, 50001);
     assert_eq!(DEFAULT_ESPLORA_PORT, 3000);
 }

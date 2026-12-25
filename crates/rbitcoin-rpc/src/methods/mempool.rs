@@ -855,12 +855,15 @@ pub fn opt_maxburn_sat(params: &RpcParams, index: usize) -> Result<u64, Value> {
 
 /// Core `sendrawtransaction` / `submitpackage`: any one output that is
 /// unspendable or does not parse, worth more than the cap, is
-/// `MAX_BURN_EXCEEDED` (`-25`).
+/// `MAX_BURN_EXCEEDED` (`-25`). A peg-out burns coins on purpose.
 fn reject_burn_over_max(tx: &Transaction, max_burn_sat: u64) -> Result<(), Value> {
+    use rbitcoin_consensus::sidechain;
     let over = tx.output.iter().any(|o| {
         let spk = o.script_pubkey.as_script();
+        let pegout = sidechain::get().is_some() && sidechain::withdrawal(spk.as_bytes()).is_some();
         (rbitcoin_consensus::policy::is_unspendable(spk.as_bytes())
             || !rbitcoin_consensus::wire::has_valid_ops(spk))
+            && !pegout
             && o.value.to_sat() > max_burn_sat
     });
     if over {

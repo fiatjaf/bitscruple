@@ -1707,81 +1707,6 @@ async fn sixty_four_byte_kept_peer_and_dropped_session(
     assert_eq!(hub.tip_hash(), Some(tip));
 }
 
-/// A signet block whose coinbase has no witness commitment can never satisfy
-/// the challenge: that output is in the block hash. Core's
-/// `CheckSignetBlockSolution` is `BLOCK_CONSENSUS`. Tip follow marks the hash
-/// invalid and does not ask a kept peer again. Witness bytes with no
-/// commitment are still a mutated copy (`unexpected-witness`): the hash does
-/// not commit to them, so the same header can be served without that witness.
-#[tokio::test]
-async fn signet_block_without_a_witness_commitment_is_invalid() {
-    use bitcoin::Witness;
-
-    let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled("signet-no-commit");
-    let mut params = ChainParams::regtest();
-    params.signet_challenge = Some(bitcoin::ScriptBuf::from_bytes(vec![0x51]));
-    let hub = ChainHub::new(q, params, Milestone::NONE);
-    hub.ensure_genesis().unwrap();
-    let peers = rbitcoin_net::peers::PeerHub::new();
-    let tip = hub.tip_hash().unwrap();
-    let time = hub.tip_header().unwrap().time.saturating_add(600);
-
-    let mut witnessed = rbitcoin_consensus::mine_empty_regtest(tip, time, 1);
-    let witnessed_hash = witnessed.block_hash();
-    witnessed.txdata[0].input[0].witness = Witness::from_slice(&[[1u8; 3]]);
-    assert_eq!(witnessed.block_hash(), witnessed_hash);
-    let (out_tx, mut rx) = peer_out_channel();
-    let manual = live_peer_as(&peers, 18496, 90, rbitcoin_net::peers::PeerConnType::Manual);
-    let mut follow = PeerFollowState::new();
-    admit_pending_header(&mut follow.pending_headers, witnessed_hash, witnessed.header);
-    follow.requested_blocks.ask(&hub, witnessed_hash);
-    on_block(
-        &hub,
-        &out_tx,
-        &mut follow,
-        Some(manual.as_ref()),
-        &witnessed,
-    )
-    .await
-    .unwrap();
-    assert!(!manual.stop.load(Ordering::SeqCst), "witness copy: kept");
-    assert!(
-        !hub.is_block_invalid(&witnessed_hash),
-        "witness bytes the hash does not commit to stay downloadable"
-    );
-    assert_eq!(
-        asked_blocks(&mut rx),
-        vec![witnessed_hash],
-        "the kept peer is asked for the real body"
-    );
-    let mut requested = follow.requested_blocks;
-    requested.remove(&witnessed_hash);
-
-    let bare = rbitcoin_consensus::mine_empty_regtest(tip, time.saturating_add(1), 1);
-    let hash = bare.block_hash();
-    assert_ne!(hash, witnessed_hash);
-    assert!(bare.txdata[0].input[0].witness.is_empty());
-    let (out_tx, mut rx) = peer_out_channel();
-    let manual = live_peer_as(&peers, 18497, 91, rbitcoin_net::peers::PeerConnType::Manual);
-    let mut follow = PeerFollowState::new();
-    admit_pending_header(&mut follow.pending_headers, hash, bare.header);
-    follow.requested_blocks.ask(&hub, hash);
-    on_block(&hub, &out_tx, &mut follow, Some(manual.as_ref()), &bare)
-        .await
-        .unwrap();
-    assert!(!manual.stop.load(Ordering::SeqCst), "kept");
-    assert!(
-        hub.is_block_invalid(&hash),
-        "a signet block with no witness commitment is invalid"
-    );
-    assert!(
-        asked_blocks(&mut rx).is_empty(),
-        "the invalid hash is not asked for again"
-    );
-    assert_eq!(hub.tip_hash(), Some(tip));
-    let _ = dir;
-}
-
 /// CVE-2012-2459: two identical transactions keep `check_merkle_root` and are
 /// still not a block. Tip follow disconnects and does not cache the hash.
 async fn duplicate_pair_disconnects(
@@ -1855,17 +1780,10 @@ async fn duplicate_pair_disconnects(
 async fn rejected_header_logs_core_reason(hub: &rbitcoin_net::chain::ChainHub) {
     use bitcoin::block::Version;
     use bitcoin::Target;
-    let tip = hub.tip_height().unwrap();
-    assert!(
-        tip < 111,
-        "the CLTV beat starts below activation, tip={tip}"
-    );
-    if tip < 110 {
-        hub.confirm_empty_regtest(110 - tip).unwrap();
-    }
+    let height = hub.tip_height().unwrap() + 1;
     let prev = hub.tip_hash().unwrap();
     let time = hub.tip_header().unwrap().time + 1;
-    let mut v3 = rbitcoin_consensus::mine_regtest_paying(prev, time, 111, op_true(), vec![]);
+    let mut v3 = rbitcoin_consensus::mine_regtest_paying(prev, time, height, op_true(), vec![]);
     v3.header.version = Version::from_consensus(3);
     let target = Target::from_compact(v3.header.bits);
     while v3.header.validate_pow(target).is_err() {
@@ -1894,7 +1812,7 @@ async fn rejected_header_logs_core_reason(hub: &rbitcoin_net::chain::ChainHub) {
             .as_secs(),
     )
     .unwrap();
-    let future = rbitcoin_consensus::mine_regtest_paying(prev, now + 3 * 3600, 111, op_true(), vec![]);
+    let future = rbitcoin_consensus::mine_regtest_paying(prev, now + 3 * 3600, height, op_true(), vec![]);
     let mut follow = PeerFollowState::new();
     follow.requested_blocks.ask(hub, future.block_hash());
     rbitcoin_log::reset_repeated_info();
@@ -2892,14 +2810,11 @@ fn assert_getaddr_omits_own() {
 }
 
 /// One peer. Verack order, unknown parents, header floods, and minchainwork
-/// share this hub. CLTV activates at 111 so a rejected header can log Core's
-/// reason on the same chain.
+/// share this hub.
 #[tokio::test]
 async fn peer_header_dos_and_self_announce() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("hdr-dos");
-    let mut params = ChainParams::regtest();
-    params.apply_test_activation_height("cltv", 111).unwrap();
-    let hub = Arc::new(ChainHub::new(q, params, Milestone::NONE));
+    let hub = Arc::new(ChainHub::new(q, ChainParams::regtest(), Milestone::NONE));
     hub.ensure_genesis().unwrap();
     let peers = rbitcoin_net::peers::PeerHub::new();
 
@@ -5854,4 +5769,3 @@ fn dummy_hdr(prev: bitcoin::BlockHash, n: u32) -> bitcoin::block::Header {
         nonce: n,
     }
 }
-

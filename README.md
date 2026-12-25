@@ -1,3 +1,12 @@
+# bitscruple
+
+A **Bitcoin sidechain of scruple**, next to `../sidechains` and `../dark-scruple`. The node is a fork of
+[rbitcoin](https://github.com/rbitcoin-org/rbitcoin), so existing Bitcoin wallets can use the chain
+through its Electrum, Esplora and Bitcoin Core interfaces. How to run it, deposit, withdraw and mine, and which
+rules differ from Bitcoin's: **[`docs/sidechain.md`](./docs/sidechain.md)**.
+
+The rest of this file is rbitcoin's own, about the node that this one is based on.
+
 # rbitcoin
 
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/rbitcoin-org/rbitcoin/badges/coverage.json)](TESTING.md)
@@ -13,19 +22,11 @@ consensus/script** path.
 > **0.10.99** is the in-tree version (pre-**0.11.0**). The published
 > GitHub Release is **0.10.4**. The patch line is **`v0.10.x`**.
 >
-> Mainnet is the network to run. A consensus split is vanishingly
-> unlikely. **1.0** is where further hardening, a support window, and
+> **1.0** is where further hardening, a support window, and
 > signed release binaries are planned. This release is not signed.
 >
-> The default mainnet milestone is block **966143**
-> (`00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3`),
-> Bitcoin Core 32.1’s `defaultAssumeValid` block. Script and signature
-> checks skip only when that hash and the block being connected are the
-> header-path occupants at their heights. Stored minimum chain work is not
-> that gate.
->
-> `--milestone 0` checks every script. An explicit height skips by height
-> alone. Signet, testnet4, and testnet5 check every script by default.
+> The node checks every script. `--milestone HEIGHT` skips script and
+> signature checks up to a height, on a plain regtest node only.
 >
 > Occupied **0.6.x** stores refuse: wipe the datadir and sync again. A 0.7,
 > 0.8, or 0.9 directory opens in place. The upgrade is one way: an older
@@ -81,8 +82,8 @@ surface: [`COMPAT.md`](./COMPAT.md).
 
 **Authorship:** first-party code is **AI-written** (Grok / xAI) under
 **Brandon Black** ([@reardencode](https://github.com/reardencode)) prompting.
-Details are in [`SECURITY.md`](./SECURITY.md). Default milestone and script
-skip: [`docs/operator/mainnet.md`](./docs/operator/mainnet.md). Signet and a
+Details are in [`SECURITY.md`](./SECURITY.md). Script
+skip: [`docs/operator/mainnet.md`](./docs/operator/mainnet.md). A
 constrained host: [`docs/operator/field-notes.md`](./docs/operator/field-notes.md).
 
 ## Build

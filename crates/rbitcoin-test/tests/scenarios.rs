@@ -4,11 +4,10 @@
 //! Mature regtest chains are built once per test that needs them (not thrice).
 
 use crate::Admit;
-use bitcoin::consensus::encode::deserialize;
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, Block, BlockHash};
 use rbitcoin_cli::cli_main as cli_cli_main;
-use rbitcoin_consensus::{genesis_block, ChainParams, Milestone};
+use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_node::{cli_main as node_cli_main, run_node, NodeConfig, NodeEnv};
 use rbitcoin_primitives::{Fk, Height, Network, VERSION};
 use rbitcoin_query::accept_and_connect_block;
@@ -20,7 +19,6 @@ use rbitcoin_test::{
     assert_reconstruct_eq, open_empty_regtest_snap, open_mature_regtest_with_spend, pad_empty_from,
     EmptySnap, TestDatadir,
 };
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 /// This toolchain's `ExitCode` lacks `PartialEq`; compare via Debug.
@@ -178,7 +176,6 @@ fn pin_argv_usage_errors() {
         "--blockreservedsigops=400",
         "--alertnotify=echo",
         "--startupnotify=echo",
-        "--testactivationheight=csv@102",
         "--rpcworkqueue=1",
         "--datadircold=/tmp/x",
         "--electrumlisten=127.0.0.1:1",
@@ -249,7 +246,6 @@ fn pin_conf_file_refusals(td: &TestDatadir) {
 fn pin_validate_refusals(td: &TestDatadir) {
     for (name, args) in [
         ("chainwork-not-hex", &["--min-chain-work=test"][..]),
-        ("challenge-off-signet", &["--signet-challenge", "51"]),
         ("metrics-without-health", &["--metrics"]),
     ] {
         assert!(exit_is(smoke(td, name, args), 1), "{name} must refuse");
@@ -265,23 +261,10 @@ fn pin_validate_refusals(td: &TestDatadir) {
         ),
         "fresh datadir smokes with both flags"
     );
-    let d = td.path().join("signet-time-no-challenge");
-    assert!(exit_is(
-        node(&[
-            "--datadir",
-            d.to_str().unwrap(),
-            "--network",
-            "signet",
-            "--signet-block-time",
-            "30",
-            "--smoke",
-        ]),
-        1
-    ));
 }
 
 /// Operator starts that open a store: native flags, a conf file under CLI
-/// overrides, a pruned `--datadir-cold` split, and a custom signet.
+/// overrides, and a pruned `--datadir-cold` split.
 fn pin_operator_smokes(td: &TestDatadir) {
     assert!(exit_success(smoke(
         td,
@@ -304,9 +287,6 @@ fn pin_operator_smokes(td: &TestDatadir) {
             "--sh-index=1",
             "--sp-tweaks",
             "--sp-tweaks-dust=546",
-            "--test-activation-height=csv@102",
-            "--test-activation-height=dersig@50",
-            "--version-bits-params=testdummy:0:9223372036854775807:288",
             "--trusted",
             "--limit-cluster-count=10",
             "--min-chain-work=0x65",
@@ -320,7 +300,7 @@ fn pin_operator_smokes(td: &TestDatadir) {
     std::fs::write(
         &conf,
         format!(
-            "signet\n# comment\n; also\n\nmax_inbound=0\nmin_relay_tx_fee=0\ndatadir={}\n",
+            "regtest\n# comment\n; also\n\nmax_inbound=0\nmin_relay_tx_fee=0\ndatadir={}\n",
             conf_data.display()
         ),
     )
@@ -358,33 +338,12 @@ fn pin_operator_smokes(td: &TestDatadir) {
     assert!(cold.join("store/input.body").is_file());
     assert!(!hot.join("store/txstat.body").exists());
     assert!(!hot.join("store/input.body").exists());
-
-    let signet = td.path().join("custom-signet");
-    assert!(exit_success(node(&[
-        "--datadir",
-        signet.to_str().unwrap(),
-        "--network",
-        "signet",
-        "--signet-challenge",
-        "51",
-        "--signet-block-time",
-        "60",
-        "--no-seeds",
-        "--log-level",
-        "error",
-        "--smoke",
-    ])));
 }
 
 #[allow(clippy::cognitive_complexity)] // one fixture, many CLI/surface arms
 #[test]
 fn node_cli_and_surface_smoke() {
-    for net in [
-        Network::Mainnet,
-        Network::Testnet,
-        Network::Signet,
-        Network::Regtest,
-    ] {
+    for net in [Network::Mainnet, Network::Regtest] {
         let td = TestDatadir::new().unwrap();
         let cfg = NodeConfig::default()
             .with_datadir(td.path())
@@ -392,39 +351,6 @@ fn node_cli_and_surface_smoke() {
             .with_tiny_heads();
         let handle = run_node(cfg).unwrap();
         assert_eq!(handle.network_name(), net.as_str());
-        if net == Network::Signet {
-            let params = ChainParams::signet();
-            let genesis = genesis_block(&params);
-            handle.query.enter_direct_index_mode().unwrap();
-            accept_and_connect_block(
-                &handle.query,
-                &params,
-                Height::GENESIS,
-                &genesis,
-                Milestone::NONE,
-            )
-            .unwrap();
-            let (_fk, rec) = handle
-                .query
-                .header_at_height(Height::GENESIS)
-                .unwrap()
-                .expect("signet genesis header");
-            assert_eq!(rec.hash, genesis.block_hash().to_byte_array());
-            assert_eq!(rec.hash, params.genesis_hash.to_byte_array());
-            let raw = std::fs::read(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../rbitcoin-consensus/tests/fixtures/signet_block_1.bin"),
-            )
-            .expect("signet_block_1.bin");
-            let block1: Block = deserialize(&raw).expect("signet height 1");
-            assert_eq!(
-                block1.block_hash().to_string(),
-                "00000086d6b2636cb2a392d45edc4ec544a10024d30141c9adf4bfd9de533b53"
-            );
-            accept_and_connect_block(&handle.query, &params, Height(1), &block1, Milestone::NONE)
-                .unwrap();
-            assert_eq!(handle.query.tip_height(), Some(Height(1)));
-        }
         handle.shutdown().unwrap();
     }
     assert!(Network::parse("nope").is_err());
@@ -438,7 +364,7 @@ fn node_cli_and_surface_smoke() {
     std::fs::write(&file, b"nope").unwrap();
     assert!(run_node(NodeConfig::default().with_datadir(file)).is_err());
 
-    for net in ["mainnet", "testnet", "signet", "regtest"] {
+    for net in ["mainnet", "regtest"] {
         let d = td.path().join(net);
         assert!(exit_success(node_cli_main(
             [
@@ -1548,7 +1474,6 @@ fn pin_head_parent_via_waves_and_leftover_stamp(
     let wave = |h: u32| {
         confirm_bq_resolve_wave_capped(
             q,
-            params,
             ms,
             &[h],
             q.lookup_taken_gen(),
@@ -1951,7 +1876,7 @@ fn consensus_mature_chain_spend_reconstruct_and_scripthash() {
         slot_utxos, utxos2,
         "a tip change must not serve the join slot pinned before it"
     );
-    pin_abandoned_fork_is_not_a_parent(&q, &params, &chain);
+    pin_abandoned_fork_is_not_a_parent(&q, &chain);
 
     // Snapshot SH creates before reopen (kill mid-Class-C shape).
     use rbitcoin_store::ScriptHashRecord;
@@ -2065,11 +1990,7 @@ fn consensus_mature_chain_spend_reconstruct_and_scripthash() {
 /// After the spend block is disconnected, a queued child of that abandoned
 /// fork must not find its parent through the TipOnly wave or the leftover
 /// plan: the disconnected row is not on the best chain.
-fn pin_abandoned_fork_is_not_a_parent(
-    q: &Query,
-    params: &ChainParams,
-    chain: &rbitcoin_test::MatureRegtestChain,
-) {
+fn pin_abandoned_fork_is_not_a_parent(q: &Query, chain: &rbitcoin_test::MatureRegtestChain) {
     use bitcoin::consensus::encode::serialize;
     use rbitcoin_query::{
         confirm_bq_resolve_wave_capped, take_wave_items_for_load, BQ_RESOLVE_WAVE_MAX_BLOCKS,
@@ -2099,7 +2020,6 @@ fn pin_abandoned_fork_is_not_a_parent(
     .unwrap();
     let wave = confirm_bq_resolve_wave_capped(
         q,
-        params,
         Milestone::NONE,
         &[tip_h + 1],
         q.lookup_taken_gen(),
@@ -2746,10 +2666,6 @@ fn three_stage_confirm_and_parent_pin_surface() {
     q.enter_direct_index_mode().unwrap();
     let ms = Milestone::NONE;
     let params = ChainParams::regtest();
-    assert!(
-        params.csv_active_at(1),
-        "regtest CSV from height 1 — mid-batch BIP113 MTP uses header plans"
-    );
     let maturity = params.coinbase_maturity();
     let none = ScriptPreverified::new();
 
@@ -3342,7 +3258,6 @@ fn pin_bq_wave_then_stamp_confirms_empty_block(
     .unwrap();
     let wave = confirm_bq_resolve_wave_capped(
         q,
-        params,
         ms,
         &[h],
         q.lookup_taken_gen(),

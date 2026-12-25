@@ -3882,7 +3882,6 @@ async fn tweaks_subscribe_count_done_and_pre_taproot_collapse() {
     // 2. Due chunk seals without another wave (rest) and stops after one wave (follow).
     let (_empty_dir, empty_q) = tmp_store();
     let empty_q = Arc::new(empty_q);
-    let chain = Arc::new(ChainParams::mainnet());
     let started = Instant::now()
         .checked_sub(rbitcoin_electrum::tweaks::SUBSCRIBE_CHUNK)
         .expect("monotonic clock is older than one tweaks chunk");
@@ -3902,7 +3901,6 @@ async fn tweaks_subscribe_count_done_and_pre_taproot_collapse() {
             &mut server_r,
             &mut server_w,
             &empty_q,
-            &chain,
             &peer,
             last,
             limits,
@@ -3942,7 +3940,6 @@ async fn tweaks_subscribe_count_done_and_pre_taproot_collapse() {
             &mut server_r,
             &mut server_w,
             &empty_q,
-            &chain,
             &peer,
             last,
             limits,
@@ -3961,41 +3958,13 @@ async fn tweaks_subscribe_count_done_and_pre_taproot_collapse() {
     client.read_line(&mut line).await.unwrap();
     let wave: Value = serde_json::from_str(&line).expect("wave json");
     let keys = wave["params"][0].as_object().expect("height map").len();
-    assert_eq!(keys, rbitcoin_electrum::tweaks::EMPTY_WAVE_HEIGHTS as usize);
+    assert_eq!(keys, 1, "one height without an index");
     line.clear();
     assert_eq!(
         client.read_line(&mut line).await.unwrap(),
         0,
         "a due chunk does not write the next wave"
     );
-
-    // 3. Pre-Taproot mainnet collapses empty heights 1..=4 into one notify.
-    let params = ChainParams::mainnet();
-    let (tip_tx, _) = broadcast::channel(4);
-    let cfg = local_cfg(&params);
-    let handle = run_electrum(cfg, q, params, tip_tx, None)
-        .await
-        .expect("listen");
-    let mut stream = TcpStream::connect(handle.local_addr).await.unwrap();
-    send_tweaks_subscribe(&mut stream, "scan", 0, 5).await;
-    let mut reader = BufReader::new(&mut stream);
-    let result = read_tweaks_json(&mut reader).await;
-    assert_eq!(result["id"], "scan");
-    let map = result["result"].as_object().expect("result map");
-    assert_eq!(map.len(), 1, "probe/result stays one height, got {map:?}");
-    assert!(map.contains_key("0"), "{map:?}");
-    let n = read_tweaks_json(&mut reader).await;
-    assert_eq!(n["method"], "blockchain.tweaks.subscribe");
-    let p = n["params"][0].as_object().expect("collapsed notify");
-    assert_eq!(p.len(), 4, "heights 1..=4 in one notify, got {p:?}");
-    for h in 1u32..=4 {
-        assert!(p.contains_key(&h.to_string()), "{p:?}");
-        assert!(p[&h.to_string()].as_object().unwrap().is_empty());
-    }
-    let done = read_tweaks_json(&mut reader).await;
-    assert_eq!(done["method"], "blockchain.tweaks.subscribe");
-    assert_eq!(done["params"][0]["message"], "done");
-    handle.shutdown().await;
 }
 
 #[allow(clippy::cognitive_complexity)] // one store, every method's missing/wrong-type params

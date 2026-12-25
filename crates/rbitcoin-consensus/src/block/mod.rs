@@ -17,17 +17,11 @@ pub struct ValidationContext<'a> {
     pub params: &'a ChainParams,
     pub height: Height,
     pub milestone: Milestone,
-    /// When **false** (IBD Class A archive prep): skip height-gated soft-fork
-    /// checks that need a reliable tip height — BIP34 coinbase push and
-    /// “unexpected witness before segwit”.
-    ///
-    /// Archive intentionally used `height = GENESIS` as a BIP34 sentinel (resume
-    /// could not always trust ordered height). That made **signet** reject every
-    /// post-genesis block: Core/Inquisition `SegwitHeight = 1`, so height 0 looks
-    /// pre-segwit while BIP325 blocks always carry witness. Soft-fork timing is
-    /// enforced at **confirm** with the true height. Merkle, witness
-    /// commitment, and weight still run here either way. Commitment is
-    /// checked before weight so witness padding is not the block hash's fault.
+    /// When **false** (IBD Class A archive prep): skip the checks that need the
+    /// block's height, which archive does not know. They run at **confirm** with
+    /// the true height. Merkle, witness commitment, and weight still run here
+    /// either way. Commitment is checked before weight so witness padding is
+    /// not the block hash's fault.
     pub enforce_height_gates: bool,
 }
 
@@ -281,7 +275,7 @@ pub fn validate_block_structure_with_pres(
     }
     // Witness bytes are not in the block hash. Check them before weight so
     // padding cannot be cached as a failed hash.
-    reject_witness_malleation(block, ctx, pres.as_ref())?;
+    reject_witness_malleation(block, pres.as_ref())?;
     if weight_wu > MAX_BLOCK_WEIGHT {
         return Err(ConsensusError::BadBlock("block weight too large"));
     }
@@ -303,8 +297,6 @@ pub fn validate_block_structure_with_pres(
         note(txid_ns, 0, walk_ns);
     }
 
-    // BIP325 signet solution is not checked here — tip confirm only.
-
     Ok(pres)
 }
 
@@ -324,9 +316,8 @@ fn check_height_gated_rules(
             reject_bip54_tx_size(p.base_size)?;
         }
     }
-    // BIP34 only after the network's buried height (mainnet 227931). From
-    // height 1 this rejects mainnet block 1.
-    if ctx.params.bip34_active_at(ctx.height.0) {
+    // Bitcoin's genesis block is older than BIP34.
+    if ctx.height.0 > 0 {
         check_bip34_coinbase(&block.txdata[0], ctx.height.0)?;
     }
     if ctx.params.enforce_bip54 {
@@ -339,12 +330,10 @@ fn check_height_gated_rules(
 #[doc(hidden)]
 pub fn reject_witness_malleation(
     block: &Block,
-    ctx: &ValidationContext<'_>,
     pres: &[TxPrecompute],
 ) -> Result<(), ConsensusError> {
     reject_witness_malleation_wtxids(
         block,
-        ctx,
         block_has_witness_from_pres(pres),
         pres.iter().skip(1).map(|p| p.wtxid),
     )
@@ -356,17 +345,11 @@ pub fn reject_witness_malleation(
 #[doc(hidden)]
 pub fn reject_witness_malleation_wtxids(
     block: &Block,
-    ctx: &ValidationContext<'_>,
     has_witness_data: bool,
     non_cb_wtxids: impl IntoIterator<Item = [u8; 32]>,
 ) -> Result<(), ConsensusError> {
     let has_commitment = coinbase_has_witness_commitment(block);
-    if has_witness_data && ctx.enforce_height_gates && !ctx.params.segwit_active_at(ctx.height.0) {
-        return Err(ConsensusError::BadBlock("unexpected witness before segwit"));
-    }
-    if (has_witness_data || has_commitment)
-        && (ctx.params.segwit_active_at(ctx.height.0) || !ctx.enforce_height_gates)
-    {
+    if has_witness_data || has_commitment {
         let non_cb: Vec<[u8; 32]> = non_cb_wtxids.into_iter().collect();
         check_witness_commitment_with_wtxids(block, &non_cb)?;
     }
@@ -653,8 +636,6 @@ pub fn reject_bip54_sigops(tx: &Transaction, prev_spks: &[&[u8]]) -> Result<(), 
 /// Which sigop counts a block's rules take from the prevouts it spends.
 #[derive(Clone, Copy)]
 pub struct SpendSigopRules {
-    pub bip16: bool,
-    pub witness: bool,
     pub bip54: bool,
 }
 
@@ -670,7 +651,7 @@ pub struct SpendSigops {
 impl SpendSigopRules {
     pub fn count(self, inp: &bitcoin::TxIn, spk: &[u8]) -> SpendSigops {
         SpendSigops {
-            block_cost: prevout_spk_sigops(inp, spk, self.bip16, self.witness),
+            block_cost: prevout_spk_sigops(inp, spk, true, true),
             bip54: if self.bip54 {
                 bip54_sigops_one(inp, spk)
             } else {
@@ -771,61 +752,6 @@ pub fn bip34_height_script(height: u32) -> Vec<u8> {
     out
 }
 
-/// One non-coinbase tx ready for script/sig verification (prevouts already resolved).
-///
-/// Mainnet BIP16 exception block (never enforce P2SH redeem), Core `BIP16Exception`.
-/// Height 170060 — pre-activation spends of HASH160/EQUAL as bare scripts.
-pub const BIP16_EXCEPTION_MAINNET: [u8; 32] = [
-    // little-endian display hash 00000000000002dc756eebf4f49723ed8d30cc28a5f108eb94b1ba88ac4f9c22
-    0x22, 0x9c, 0x4f, 0xac, 0x88, 0xba, 0xb1, 0x94, 0xeb, 0x08, 0xf1, 0xa5, 0x28, 0xcc, 0x30, 0x8d,
-    0xed, 0x23, 0x97, 0xf4, 0xf4, 0xeb, 0x6e, 0x75, 0xdc, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-];
-
-/// Mainnet taproot exception, Core `TAPROOT_EXCEPTION` (height 692261).
-///
-/// `GetBlockScriptFlags` starts from `P2SH|WITNESS` for this hash.
-/// Little-endian display hash
-/// `0000000000000000000f14c35b2d841e986ab5441de8c585d5ffe55ea1e395ad`.
-pub const TAPROOT_EXCEPTION_MAINNET: [u8; 32] = [
-    0xad, 0x95, 0xe3, 0xa1, 0x5e, 0xe5, 0xff, 0xd5, 0x85, 0xc5, 0xe8, 0x1d, 0x44, 0xb5, 0x6a, 0x98,
-    0x1e, 0x84, 0x2d, 0x5b, 0xc3, 0x14, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-];
-
-/// Testnet3 BIP16 exception block, Core `CTestNetParams` `script_flag_exceptions`.
-#[doc(hidden)]
-pub const BIP16_EXCEPTION_TESTNET3: [u8; 32] = [
-    // little-endian display hash 00000000dd30457c001f4095d208cc1296b0eed002427aa599874af7a432b105
-    0x05, 0xb1, 0x32, 0xa4, 0xf7, 0x4a, 0x87, 0x99, 0xa5, 0x7a, 0x42, 0x02, 0xd0, 0xee, 0xb0, 0x96,
-    0x12, 0xcc, 0x08, 0xd2, 0x95, 0x40, 0x1f, 0x00, 0x7c, 0x45, 0x30, 0xdd, 0x00, 0x00, 0x00, 0x00,
-];
-
-/// BIP16 P2SH from **precomputed** prev MTP + block hash (no header re-walk, no rehash).
-///
-/// Callers must pass the same prev-block MTP used for BIP113 / header MTP checks
-/// and the once-computed block hash (plan `meta.hash` / structure).
-pub fn bip16_active_from_prev_mtp(
-    params: &ChainParams,
-    height: u32,
-    block_hash: &[u8; 32],
-    prev_mtp: u32,
-) -> bool {
-    if *block_hash == BIP16_EXCEPTION_MAINNET {
-        return false;
-    }
-    if params.network == bitcoin::Network::Testnet && *block_hash == BIP16_EXCEPTION_TESTNET3 {
-        return false;
-    }
-    if height == 0 {
-        return false;
-    }
-    // Modern Core buries P2SH: validation.cpp sets SCRIPT_VERIFY_P2SH on every
-    // block except the named per-network exceptions (handled above). The
-    // historical "prev MTP >= 2012-04-01" gate is gone — keeping it splits
-    // from Core on regtest and any early-MTP chain (redeemScript never runs).
-    let _ = prev_mtp;
-    true
-}
-
 /// Transaction held by a [`ScriptCheckJob`].
 ///
 /// Confirm path uses [`JobTx::shared`] so jobs borrow the wire [`Arc<Block>`]
@@ -920,7 +846,7 @@ impl AsRef<Transaction> for JobTx {
 /// Consensus + standardness flags for one script-verify job.
 ///
 /// Field reads in the interpreter stay a direct bool test (no extra per-opcode
-/// branch). Production confirm uses [`Self::consensus_at`]; Core JSON fixtures
+/// branch). Production confirm uses [`Self::consensus`]; Core JSON fixtures
 /// use an explicit struct literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptVerifyFlags {
@@ -980,14 +906,13 @@ impl ScriptVerifyFlags {
         }
     }
 
-    /// Unconfirmed-tx checks. Consensus history stays [`Self::consensus_at`].
+    /// Unconfirmed-tx checks. Consensus history stays [`Self::consensus`].
     /// Constant scriptCode is on so a legacy `OP_CODESEPARATOR` cannot force
     /// a new sighash per signature. The interpreter also counts legacy sighash
     /// bytes only while this flag is on.
     ///
-    /// The P2MR and leaf version 0xc2 drafts are on when `hashstone` is true.
-    /// Callers enable them where the network gives hashstone a height
-    /// (regtest, or a `hashstone@H` overlay). Without it, unknown witness
+    /// The P2MR and leaf version 0xc2 drafts are on when `hashstone` is true
+    /// ([`ChainParams::hashstone`]). Without it, unknown witness
     /// versions and unknown leaf versions stay anyone-can-spend.
     pub const fn unconfirmed(hashstone: bool) -> Self {
         let mut flags = Self::buried(true, true, true, true, true);
@@ -997,54 +922,13 @@ impl ScriptVerifyFlags {
         flags
     }
 
-    /// Core `GetBlockScriptFlags` for `block_hash` at `ctx`. `bip16_active` is
-    /// false only for a BIP16 exception block or genesis.
-    pub fn consensus_at(
-        ctx: &ValidationContext<'_>,
-        block_hash: &[u8; 32],
-        bip16_active: bool,
-    ) -> Self {
-        let h = ctx.height.0;
-        // Core sets P2SH|WITNESS|TAPROOT on every block. An exception hash
-        // replaces that set: the BIP16 exception (`!bip16_active`) gets none,
-        // the Taproot exception gets P2SH|WITNESS.
-        let witness_active = bip16_active;
-        let taproot_active = bip16_active && *block_hash != TAPROOT_EXCEPTION_MAINNET;
-        Self {
-            bip65_active: ctx.params.bip65_active_at(h),
-            bip112_active: ctx.params.csv_active_at(h),
-            bip66_active: ctx.params.bip66_active_at(h),
-            bip16_active,
-            taproot_active,
-            // One deployment for both drafts.
-            p2mr_active: ctx.params.hashstone_active_at(h),
-            tapscript_c2_active: ctx.params.hashstone_active_at(h),
-            minimal_if: false,
-            nullfail: false,
-            low_s: false,
-            strictenc: false,
-            null_dummy: ctx.params.segwit_active_at(h),
-            minimal_data: false,
-            witness_pubkeytype: false,
-            witness_active,
-            discourage_upgradable_witness: false,
-            const_scriptcode: false,
-            cleanstack: false,
-        }
-    }
-
-    /// Flags a confirm of this block would use: BIP16 from the exception hash,
-    /// then [`Self::consensus_at`]. Policy flags stay off.
-    #[inline]
-    pub fn for_block(
-        params: &ChainParams,
-        height: u32,
-        block_hash: &[u8; 32],
-        prev_mtp: u32,
-    ) -> Self {
-        let bip16 = bip16_active_from_prev_mtp(params, height, block_hash, prev_mtp);
-        let ctx = ValidationContext::at(params, Height(height), Milestone::NONE);
-        Self::consensus_at(&ctx, block_hash, bip16)
+    /// Core `GetBlockScriptFlags`: what every block after genesis is held to.
+    pub const fn consensus(params: &ChainParams) -> Self {
+        let mut flags = Self::buried(true, true, true, true, true);
+        // One switch for both drafts.
+        flags.p2mr_active = params.hashstone;
+        flags.tapscript_c2_active = params.hashstone;
+        flags
     }
 
     /// Passing scripts under `self` implies passing them under `required`.
@@ -1121,16 +1005,13 @@ impl TxRules {
 
     /// The rules a chain's mempool applies, from its parameters.
     pub fn from_chain(params: &ChainParams) -> Self {
-        Self::unconfirmed(params.hashstone_height() != u32::MAX, params.enforce_bip54)
+        Self::unconfirmed(params.hashstone, params.enforce_bip54)
     }
 
-    /// Rules a block connect at `height`/`block_hash` requires. BIP16 is
-    /// assumed active, which over-approximates the exception block and is safe:
-    /// a stricter script check still covers the block's looser one.
-    pub fn for_block(params: &ChainParams, height: u32, block_hash: &[u8; 32]) -> Self {
-        let ctx = ValidationContext::at(params, Height(height), Milestone::NONE);
+    /// Rules a block connect requires.
+    pub fn for_block(params: &ChainParams) -> Self {
         Self {
-            scripts: ScriptVerifyFlags::consensus_at(&ctx, block_hash, true),
+            scripts: ScriptVerifyFlags::consensus(params),
             bip54: params.enforce_bip54,
         }
     }
@@ -1529,6 +1410,11 @@ pub fn check_coinbase_subsidy(
     ctx: &ValidationContext<'_>,
     fees: i64,
 ) -> Result<(), ConsensusError> {
+    if ctx.params.sidechain.is_some() && ctx.height.0 > 0 {
+        let sidechain = crate::sidechain::get()
+            .ok_or(ConsensusError::Internal("no sidechain rules installed"))?;
+        return sidechain.check_block(block, fees);
+    }
     let subsidy = block_subsidy(ctx.height.0, ctx.params);
     let mut coinbase_out = 0i64;
     for o in &block.txdata[0].output {
@@ -1586,6 +1472,9 @@ pub fn verify_one_script_job(job: &ScriptCheckJob) -> Result<(), ConsensusError>
 
 /// Halving subsidy. Regtest interval is 150; other networks 210_000 (Core).
 pub fn block_subsidy(height: u32, params: &ChainParams) -> i64 {
+    if params.sidechain.is_some() && height > 0 {
+        return 0;
+    }
     let interval = params.subsidy_halving_interval();
     let halvings = height / interval;
     if halvings >= 64 {
@@ -1623,11 +1512,10 @@ pub fn is_final_tx(tx: &Transaction, block_height: u32, lock_time_cutoff: u32) -
 }
 
 /// The time [`is_final_tx`] compares a time lock with: the parent's median
-/// time once BIP113 (CSV) is active, else the block's own timestamp.
+/// time (BIP113), or at genesis the block's own timestamp.
 pub fn lock_time_cutoff(ctx: &ValidationContext<'_>, block: &Block, prev_mtp: u32) -> u32 {
-    // Height 0 has no MTP history, so the cutoff is the block time even
-    // when CSV is active.
-    if ctx.height.0 == 0 || !ctx.params.csv_active_at(ctx.height.0) {
+    // Height 0 has no MTP history.
+    if ctx.height.0 == 0 {
         block.header.time
     } else {
         prev_mtp
@@ -1747,9 +1635,8 @@ pub use facts::{
     reject_genesis_coinbase_spend, reject_non_final, reject_prev_link, reject_prevout_spent,
     reject_same_block_create, reject_sequence_locks, reject_spend_cursor, reject_tx_without_inputs,
     reject_tx_without_outputs, reject_unresolved_spend, reject_unspendable_prevout,
-    reject_vout_past_n_out, reject_witness_before_segwit, require_linked_parent, require_next_work,
-    require_retarget_first, require_same_block_output, unresolved_parent_create,
-    waived_output_residue,
+    reject_vout_past_n_out, require_linked_parent, require_next_work, require_retarget_first,
+    require_same_block_output, unresolved_parent_create, waived_output_residue,
 };
 
 pub use crate::TxPrecompute;

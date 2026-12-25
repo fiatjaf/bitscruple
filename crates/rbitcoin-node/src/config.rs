@@ -1,7 +1,6 @@
 use crate::error::NodeError;
 use bitcoin::hex::FromHex;
-use bitcoin::ScriptBuf;
-use rbitcoin_consensus::{default_milestone_anchor, ChainParams, Milestone};
+use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_esplora::EsploraListen;
 use rbitcoin_net::netaddr::ExternalEndpoint;
 use rbitcoin_primitives::{
@@ -453,7 +452,7 @@ fn env_flag_set((key, val): (&str, Option<OsString>)) -> Result<Option<bool>, No
 /// Node process configuration (CLI + optional conf file).
 ///
 /// Operator-critical knobs live here. Advanced IO/perf tunables may still be
-/// set via `RBITCOIN_*` env vars (documented as advanced); normal signet/mainnet
+/// set via `RBITCOIN_*` env vars (documented as advanced); normal mainnet
 /// sync does not require any env export.
 ///
 /// **Env input:** [`Self::absorb_inbound_env`] applies [`NodeEnv`] when
@@ -467,10 +466,13 @@ pub struct NodeConfig {
     pub rpc: RpcOpts,
     pub tor: TorControlOpts,
     pub network: Network,
-    /// Custom BIP325 challenge. `None` selects the default global Signet.
-    pub signet_challenge: Option<ScriptBuf>,
-    /// Custom Signet PoW target spacing in seconds.
-    pub signet_block_time: Option<u64>,
+    /// Scruple drivechain slot of the sidechain to run (`--slot`). `None` is
+    /// plain Bitcoin, which the binary only runs on regtest.
+    pub slot: Option<u8>,
+    /// `host:port` of the scruple node's RPC server (`--scruple-rpc`).
+    pub scruple_rpc: Option<String>,
+    /// The scruple node's data directory (`--scruple-dir`).
+    pub scruple_dir: Option<PathBuf>,
     /// When true, open store and exit (CI / smoke).
     pub smoke: bool,
     /// Head geometry at store open. Production default is Mainnet. Tests and
@@ -591,13 +593,6 @@ pub struct NodeConfig {
     pub asmap: Option<PathBuf>,
     /// `--ua-comment` fragments (BIP14 parens in subversion).
     pub uacomments: Vec<String>,
-    /// `--test-activation-height=name@height` (every network but mainnet).
-    pub test_activation_heights: Vec<(String, u32)>,
-    /// `--version-bits-params=deployment:start:end[:min_activation_height]`
-    /// (Core `-vbparams`).
-    pub version_bits_params: Vec<rbitcoin_consensus::versionbits::VersionBitsParams>,
-    /// `--test=bip94` (Core `-test=bip94`): BIP94 on regtest.
-    pub test_bip94: bool,
     /// `--regtest-pow-bits` compact bits fixed for every regtest block >= 1, or
     /// only through the first retarget height when regtest retargeting is on.
     pub regtest_pow_bits: Option<u32>,
@@ -698,8 +693,9 @@ impl Default for NodeConfig {
             rpc: RpcOpts::default(),
             tor: TorControlOpts::default(),
             network: Network::Mainnet,
-            signet_challenge: None,
-            signet_block_time: None,
+            slot: None,
+            scruple_rpc: None,
+            scruple_dir: None,
             smoke: false,
             head_scale: HeadScale::Mainnet,
             max_run_secs: None,
@@ -750,9 +746,6 @@ impl Default for NodeConfig {
             api_log: None,
             asmap: None,
             uacomments: Vec::new(),
-            test_activation_heights: Vec::new(),
-            version_bits_params: Vec::new(),
-            test_bip94: false,
             regtest_pow_bits: None,
             regtest_block_time: None,
             regtest_retarget_interval: None,
@@ -846,19 +839,7 @@ impl NodeConfig {
     }
 
     pub fn milestone(&self) -> Milestone {
-        if self.milestone_height == 0 {
-            return Milestone::NONE;
-        }
-        // Explicit `--milestone HEIGHT` stays height-only. The omitted mainnet
-        // and testnet3 defaults also require the block hash at the default
-        // height and min chain work.
-        match default_milestone_anchor(self.network) {
-            Some(anchor) if !self.milestone_explicit => Milestone {
-                height: self.milestone_height,
-                anchor: Some(anchor),
-            },
-            _ => Milestone::height(self.milestone_height),
-        }
+        Milestone::height(self.milestone_height)
     }
 
     /// `--check-blocks` window. `0` = whole chain (store genesis walk).
@@ -924,31 +905,59 @@ impl NodeConfig {
         Ok(())
     }
 
+    /// The scruple node and slot of the sidechain, if this is one.
+    pub fn scruple(&self) -> Result<Option<rbitcoin_scruple::Config>, NodeError> {
+        self.slot
+            .map(|slot| {
+                rbitcoin_scruple::Config::new(
+                    self.network,
+                    slot,
+                    self.scruple_rpc.clone(),
+                    self.scruple_dir.clone(),
+                )
+            })
+            .transpose()
+            .map_err(NodeError::Config)
+    }
+
+    /// Bitcoin options that mean nothing on a sidechain, or would break it.
+    fn validate_sidechain(&self) -> Result<(), NodeError> {
+        if self.scruple()?.is_none() {
+            if self.scruple_rpc.is_some() || self.scruple_dir.is_some() {
+                return Err(NodeError::Config(
+                    "scruple-rpc and scruple-dir require slot".into(),
+                ));
+            }
+            return Ok(());
+        }
+        let unsupported = [
+            ("milestone", self.milestone_height != 0),
+            ("regtest-pow-bits", self.regtest_pow_bits.is_some()),
+            ("regtest-block-time", self.regtest_block_time.is_some()),
+            (
+                "regtest-retarget-interval",
+                self.regtest_retarget_interval.is_some(),
+            ),
+            ("sv2-tp-listen", self.sv2_tp_listen.is_some()),
+            ("esplora-block-template", self.esplora_block_template),
+        ];
+        match unsupported.iter().find(|(_, set)| *set) {
+            Some((name, _)) => Err(NodeError::Config(format!(
+                "{name} cannot be combined with slot"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     /// Compose immutable consensus parameters from operator configuration.
     pub fn chain_params(&self) -> Result<ChainParams, NodeError> {
-        let mut params = match self.signet_challenge.clone() {
-            Some(challenge) => {
-                ChainParams::custom_signet(challenge, self.signet_block_time.unwrap_or(10 * 60))
-                    .map_err(|e| NodeError::Config(e.into()))?
-            }
-            None => ChainParams::for_network(self.network),
-        };
-        for (name, height) in &self.test_activation_heights {
-            params
-                .apply_test_activation_height(name, *height)
-                .map_err(|e| {
-                    NodeError::Config(format!("test_activation_height {name}@{height}: {e}"))
-                })?;
-        }
-        for vb in &self.version_bits_params {
-            params
-                .apply_version_bits_params(vb)
-                .map_err(|e| NodeError::Config(e.into()))?;
-        }
-        if self.test_bip94 {
-            params
-                .apply_test_bip94()
-                .map_err(|e| NodeError::Config(e.into()))?;
+        let mut params = ChainParams::for_network(self.network);
+        if let Some(scruple) = self.scruple()? {
+            return Ok(rbitcoin_scruple::chain_params(
+                params,
+                scruple.network,
+                scruple.slot,
+            ));
         }
         if let Some(bits) = self.regtest_pow_bits {
             params
@@ -966,6 +975,7 @@ impl NodeConfig {
     }
 
     pub fn validate(&self) -> Result<(), NodeError> {
+        self.validate_sidechain()?;
         if self
             .mempool
             .block_reserved_sigops
@@ -990,23 +1000,6 @@ impl NodeConfig {
         }
         if self.listen.max_outbound == 0 {
             return Err(NodeError::Config("max-outbound must be >= 1".into()));
-        }
-        if (self.signet_challenge.is_some() || self.signet_block_time.is_some())
-            && self.network != Network::Signet
-        {
-            return Err(NodeError::Config(
-                "signet-challenge and signet-block-time require network=signet".into(),
-            ));
-        }
-        if self.signet_block_time.is_some() && self.signet_challenge.is_none() {
-            return Err(NodeError::Config(
-                "signet-block-time requires signet-challenge".into(),
-            ));
-        }
-        if self.signet_block_time == Some(0) {
-            return Err(NodeError::Config(
-                "signet-block-time must be greater than zero".into(),
-            ));
         }
         // Core `BlockAssembler` reads `-blockversion` only on regtest
         // (`MineBlocksOnDemand`) and ignores it elsewhere. Refusing keeps a
@@ -1552,22 +1545,6 @@ impl NodeConfig {
                         self.network = Network::Regtest;
                         continue;
                     }
-                    if line.eq_ignore_ascii_case("signet") {
-                        self.network = Network::Signet;
-                        continue;
-                    }
-                    if line.eq_ignore_ascii_case("testnet") {
-                        self.network = Network::Testnet;
-                        continue;
-                    }
-                    if line.eq_ignore_ascii_case("testnet4") {
-                        self.network = Network::Testnet4;
-                        continue;
-                    }
-                    if line.eq_ignore_ascii_case("testnet5") {
-                        self.network = Network::Testnet5;
-                        continue;
-                    }
                     return Err(NodeError::Config(format!(
                         "conf {}:{}: expected key=value",
                         path.display(),
@@ -1620,18 +1597,14 @@ impl NodeConfig {
                 self.network = Network::parse(val)
                     .map_err(|e| NodeError::Config(format!("conf network: {e}")))?;
             }
-            "signet_challenge" => {
-                self.signet_challenge = Some(
-                    parse_signet_challenge(val)
-                        .map_err(|e| NodeError::Init(format!("conf signet_challenge: {e}")))?,
-                );
-            }
-            "signet_block_time" => {
-                self.signet_block_time = Some(
+            "slot" => {
+                self.slot = Some(
                     val.parse()
-                        .map_err(|e| NodeError::Config(format!("conf signet_block_time: {e}")))?,
+                        .map_err(|e| NodeError::Config(format!("conf slot: {e}")))?,
                 );
             }
+            "scruple_rpc" => self.scruple_rpc = Some(val.to_string()),
+            "scruple_dir" => self.scruple_dir = Some(PathBuf::from(val)),
             "listen" => {
                 self.listen.p2p_explicit = true;
                 if is_listen_off(val) {
@@ -2033,25 +2006,6 @@ impl NodeConfig {
                     rbitcoin_rpc::RpcCookiePerms::parse(val).map_err(NodeError::Config)?;
             }
             "ua_comment" => self.uacomments.push(val.to_string()),
-            "test_activation_height" => {
-                let (name, height) = ChainParams::parse_test_activation_height(val)
-                    .map_err(|e| NodeError::Config(format!("conf test_activation_height: {e}")))?;
-                self.test_activation_heights
-                    .push((name.to_string(), height));
-            }
-            "version_bits_params" => {
-                let vb = rbitcoin_consensus::versionbits::VersionBitsParams::parse(val)
-                    .map_err(|e| NodeError::Config(format!("version_bits_params: {e}")))?;
-                self.version_bits_params.push(vb);
-            }
-            "test" => match val {
-                "bip94" => self.test_bip94 = true,
-                other => {
-                    return Err(NodeError::Config(format!(
-                        "conf test: unknown option `{other}` (only bip94)"
-                    )));
-                }
-            },
             "regtest_pow_bits" => {
                 self.regtest_pow_bits = Some(
                     ChainParams::parse_regtest_pow_bits(val)
@@ -2312,26 +2266,6 @@ impl NodeConfig {
                     self.network = Network::Regtest;
                 }
             }
-            "signet" => {
-                if conf_network_bool("signet", val)? {
-                    self.network = Network::Signet;
-                }
-            }
-            "testnet" => {
-                if conf_network_bool("testnet", val)? {
-                    self.network = Network::Testnet;
-                }
-            }
-            "testnet4" => {
-                if conf_network_bool("testnet4", val)? {
-                    self.network = Network::Testnet4;
-                }
-            }
-            "testnet5" => {
-                if conf_network_bool("testnet5", val)? {
-                    self.network = Network::Testnet5;
-                }
-            }
             _ => return Ok(ConfApply::Unknown(key.to_string())),
         }
         Ok(ConfApply::Applied)
@@ -2343,12 +2277,6 @@ impl NodeConfig {
 pub enum ConfApply {
     Applied,
     Unknown(String),
-}
-
-pub fn parse_signet_challenge(value: &str) -> Result<ScriptBuf, String> {
-    Vec::<u8>::from_hex(value)
-        .map(ScriptBuf::from_bytes)
-        .map_err(|e| format!("must be hexadecimal: {e}"))
 }
 
 #[doc(hidden)]
@@ -2384,7 +2312,7 @@ pub fn parse_authority_sec(key: &str, val: &str) -> Result<Sv2AuthoritySecret, N
         })
 }
 
-/// A network key (`testnet4=`): an empty value selects the network, as Core's
+/// The network key (`regtest=`): an empty value selects the network, as Core's
 /// `InterpretBool` reads it and 0.9.x read the four keys it had. Otherwise
 /// [`conf_bool`].
 fn conf_network_bool(key: &str, val: &str) -> Result<bool, NodeError> {

@@ -217,7 +217,6 @@ pub fn period_first(
         .header_at_height(Height(first_height))?
         .map(|(_fk, first_rec)| PeriodFirst {
             time: first_rec.timestamp,
-            bits: CompactTarget::from_consensus(first_rec.bits),
         }))
 }
 

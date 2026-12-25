@@ -11,23 +11,15 @@
 use std::time::Duration;
 
 use bitcoin::absolute::LockTime;
-use bitcoin::block::{Header, Version};
 use bitcoin::consensus::encode::serialize;
-use bitcoin::hashes::{hash160, sha256, Hash};
+use bitcoin::hashes::{sha256, Hash};
 use bitcoin::transaction::Version as TxVersion;
-use bitcoin::{
-    Amount, Block, CompactTarget, OutPoint, Script, ScriptBuf, Sequence, Transaction, TxIn,
-    TxMerkleNode, TxOut, Witness,
-};
+use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
 use bitcoinconsensus::{
     verify_with_flags, Error, Utxo, VERIFY_CHECKLOCKTIMEVERIFY, VERIFY_CHECKSEQUENCEVERIFY,
     VERIFY_DERSIG, VERIFY_NULLDUMMY, VERIFY_P2SH, VERIFY_TAPROOT, VERIFY_WITNESS,
 };
-use rbitcoin_consensus::{
-    signet_challenge_transactions, validate_signet_block_solution, verify_tx_scripts_with_flags,
-    witness_commitment_script, ChainParams, ScriptVerifyFlags, BIP16_EXCEPTION_MAINNET,
-    TAPROOT_EXCEPTION_MAINNET,
-};
+use rbitcoin_consensus::{verify_tx_scripts_with_flags, ScriptVerifyFlags};
 
 use crate::script_kernel::KernelCmp;
 
@@ -54,8 +46,6 @@ const SHAPE_P2PKH: u8 = 3;
 const SHAPE_P2WPKH: u8 = 4;
 const SHAPE_V0: u8 = 5;
 const SHAPE_DERSIG: u8 = 6;
-const SHAPE_BIP16: u8 = 7;
-const SHAPE_SIGNET: u8 = 8;
 
 /// Thread CPU time for our verifier. libFuzzer `-timeout=1` is the hang
 /// backstop; this bound is what fails a quadratic script. Do not start looser.
@@ -128,31 +118,15 @@ fn our_verify_within_budget<T>(prefix: &[u8], mut verify: impl FnMut() -> T) -> 
     value
 }
 
-/// Core `GetBlockScriptFlags` (validation.cpp): P2SH|WITNESS|TAPROOT from
-/// genesis, replaced only by the two exception hashes, then the height-gated
-/// ORs. Not [`bitcoinconsensus::height_to_flags`].
-pub fn core_block_script_flags(params: &ChainParams, height: u32, block_hash: &[u8; 32]) -> u32 {
-    let mut flags = if *block_hash == BIP16_EXCEPTION_MAINNET {
-        0
-    } else if *block_hash == TAPROOT_EXCEPTION_MAINNET {
-        VERIFY_P2SH | VERIFY_WITNESS
-    } else {
-        VERIFY_P2SH | VERIFY_WITNESS | VERIFY_TAPROOT
-    };
-    if params.bip66_active_at(height) {
-        flags |= VERIFY_DERSIG;
-    }
-    if params.bip65_active_at(height) {
-        flags |= VERIFY_CHECKLOCKTIMEVERIFY;
-    }
-    if params.csv_active_at(height) {
-        flags |= VERIFY_CHECKSEQUENCEVERIFY;
-    }
-    if params.segwit_active_at(height) {
-        flags |= VERIFY_NULLDUMMY;
-    }
-    flags
-}
+/// Every flag that Core's `GetBlockScriptFlags` sets once all soft forks are active, which
+/// they are here from block 1.
+pub const CORE_BLOCK_SCRIPT_FLAGS: u32 = VERIFY_P2SH
+    | VERIFY_WITNESS
+    | VERIFY_TAPROOT
+    | VERIFY_DERSIG
+    | VERIFY_CHECKLOCKTIMEVERIFY
+    | VERIFY_CHECKSEQUENCEVERIFY
+    | VERIFY_NULLDUMMY;
 
 /// WITNESS without P2SH, or CLEANSTACK without P2SH and WITNESS, aborts the C library.
 pub fn flags_abort_libconsensus(flags: u32) -> bool {
@@ -421,75 +395,19 @@ fn raw_spend(payload: &[u8]) -> Option<(Vec<TxOut>, Transaction)> {
     ))
 }
 
-/// Node flags and Core flags for one height, on `spend`.
-pub fn compare_at_height(
-    height: u32,
-    block_hash: &[u8; 32],
-    spend_tx: (Vec<TxOut>, Transaction),
-    prefix: &[u8],
-) -> KernelCmp {
-    let params = ChainParams::mainnet();
-    let core_flags = core_block_script_flags(&params, height, block_hash);
-    if flags_abort_libconsensus(core_flags) {
-        return KernelCmp::Skip;
-    }
-    let ours_flags = ScriptVerifyFlags::for_block(&params, height, block_hash, 0);
+/// The flags of blocks, on `spend`.
+pub fn compare_in_block(spend_tx: (Vec<TxOut>, Transaction), prefix: &[u8]) -> KernelCmp {
     let (prevouts, tx) = spend_tx;
     let ours = our_verify_within_budget(prefix, || {
-        verify_tx_scripts_with_flags(prevouts.clone(), tx.clone(), ours_flags).is_ok()
+        verify_tx_scripts_with_flags(
+            prevouts.clone(),
+            tx.clone(),
+            ScriptVerifyFlags::consensus(&crate::diff_regtest_params()),
+        )
+        .is_ok()
     });
-    let core = core_accept(&prevouts, &tx, core_flags);
+    let core = core_accept(&prevouts, &tx, CORE_BLOCK_SCRIPT_FLAGS);
     classify(ours, core)
-}
-
-pub fn compare_signet_empty(challenge: &[u8]) -> KernelCmp {
-    compare_signet_empty_prefixed(challenge, &[])
-}
-
-fn compare_signet_empty_prefixed(challenge: &[u8], prefix: &[u8]) -> KernelCmp {
-    if challenge.is_empty() || challenge.len() > 10_000 {
-        return KernelCmp::Skip;
-    }
-    let block = signet_block_bare_commitment();
-    let script = Script::from_bytes(challenge);
-    let Ok((to_spend, to_sign)) = signet_challenge_transactions(&block, script) else {
-        return KernelCmp::Skip;
-    };
-    let core_flags = VERIFY_P2SH | VERIFY_WITNESS | VERIFY_DERSIG | VERIFY_NULLDUMMY;
-    let ours = our_verify_within_budget(prefix, || {
-        validate_signet_block_solution(&block, script).is_ok()
-    });
-    let core = core_accept(&to_spend.output, &to_sign, core_flags);
-    classify(ours, core)
-}
-
-fn signet_block_bare_commitment() -> Block {
-    let spk = witness_commitment_script(std::iter::empty(), &[0u8; 32]);
-    let cb = Transaction {
-        version: TxVersion::ONE,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: ScriptBuf::from_bytes(vec![0x00, 0x00]),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![TxOut {
-            value: Amount::ZERO,
-            script_pubkey: ScriptBuf::from_bytes(spk),
-        }],
-    };
-    Block {
-        header: Header {
-            version: Version::ONE,
-            prev_blockhash: bitcoin::BlockHash::from_byte_array([1; 32]),
-            merkle_root: TxMerkleNode::from_byte_array([0u8; 32]),
-            time: 1,
-            bits: CompactTarget::from_consensus(0x207f_ffff),
-            nonce: 0,
-        },
-        txdata: vec![cb],
-    }
 }
 
 /// `0xFE || u32-le flags || shape || payload`. Any other prefix skips.
@@ -528,22 +446,8 @@ fn compare_structured(data: &[u8], input: &[u8]) -> Option<KernelCmp> {
             let pair = typed_p2wpkh_spend();
             compare_spend_pair_prefixed(pair, flags, input)
         }
-        SHAPE_V0 => compare_v0_at_payload_height(payload, input),
-        SHAPE_DERSIG => {
-            let height = payload_height(payload);
-            compare_at_height(height, &[0x11; 32], nullfail_spend(), input)
-        }
-        SHAPE_BIP16 => {
-            compare_at_height(170_060, &BIP16_EXCEPTION_MAINNET, bip16_bare_spend(), input)
-        }
-        SHAPE_SIGNET => {
-            let challenge = if payload.is_empty() {
-                vec![0x52]
-            } else {
-                payload.to_vec()
-            };
-            compare_signet_empty_prefixed(&challenge, input)
-        }
+        SHAPE_V0 => compare_in_block(v0_program_spend(), input),
+        SHAPE_DERSIG => compare_in_block(nullfail_spend(), input),
         _ => return None,
     })
 }
@@ -555,40 +459,6 @@ fn compare_spend_pair_prefixed(
 ) -> KernelCmp {
     let (prev, tx) = pair;
     compare_spend_prefixed(prev, tx, flags, prefix)
-}
-
-/// v0 program vs `for_block` only once segwit is active.
-///
-/// Below that height `for_block` leaves WITNESS off, so this program is a
-/// true bare script, while `GetBlockScriptFlags` has had WITNESS on since
-/// genesis. A missing height is not treated as 1000.
-fn compare_v0_at_payload_height(payload: &[u8], prefix: &[u8]) -> KernelCmp {
-    if payload.len() < 4 {
-        return KernelCmp::Skip;
-    }
-    let height = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
-    if !ChainParams::mainnet().segwit_active_at(height) {
-        return KernelCmp::Skip;
-    }
-    compare_at_height(height, &[0x11; 32], v0_program_spend(), prefix)
-}
-
-fn payload_height(payload: &[u8]) -> u32 {
-    if payload.len() >= 4 {
-        u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]])
-    } else {
-        1000
-    }
-}
-
-/// P2SH shape whose redeem is `OP_RETURN`. Bare HASH160/EQUAL accepts.
-fn bip16_bare_spend() -> (Vec<TxOut>, Transaction) {
-    let redeem = [0x6au8];
-    let h = hash160::Hash::hash(&redeem);
-    let mut spk = vec![0xa9, 0x14];
-    spk.extend_from_slice(h.as_byte_array());
-    spk.push(0x87);
-    spend(vec![0x01, 0x6a], spk, Witness::new())
 }
 
 #[cfg(test)]
@@ -673,51 +543,16 @@ mod tests {
     }
 
     #[test]
-    fn v0_program_and_signet_empty_match_core_bool() {
-        let short = vec![STRUCTURED, 0, 0, 0, 0, SHAPE_V0];
-        assert!(
-            matches!(compare_kernel_bytes(&short), Some(KernelCmp::Skip)),
-            "a v0 input with no height is not height 1000"
-        );
-        let mut below = short.clone();
-        below.extend_from_slice(&1000u32.to_le_bytes());
-        assert!(
-            matches!(compare_kernel_bytes(&below), Some(KernelCmp::Skip)),
-            "pre-segwit v0 is not compared"
-        );
-
-        let (prev, tx) = v0_program_spend();
-        let params = ChainParams::mainnet();
-        let hash = [0x11u8; 32];
-        let height = 481_824;
-        let core_flags = core_block_script_flags(&params, height, &hash);
-        let core = core_accept(&prev, &tx, core_flags);
-        let ours_flags = ScriptVerifyFlags::for_block(&params, height, &hash, 0);
-        let ours = verify_tx_scripts_with_flags(prev.clone(), tx.clone(), ours_flags).is_ok();
-        assert_eq!(ours, core, "for_block and GetBlockScriptFlags diverge");
-        assert!(!core, "empty v0 witness rejects once WITNESS is on");
+    fn v0_program_matches_core_bool() {
         assert!(matches!(
-            compare_at_height(height, &hash, (prev, tx), &[]),
+            compare_in_block(v0_program_spend(), &[]),
             KernelCmp::Agree { accept: false }
         ));
-
-        let challenge = [0x52u8];
-        assert_ne!(challenge, [0x51]);
-        let block = signet_block_bare_commitment();
-        let (to_spend, to_sign) =
-            signet_challenge_transactions(&block, Script::from_bytes(&challenge)).unwrap();
-        let signet_flags = VERIFY_P2SH | VERIFY_WITNESS | VERIFY_DERSIG | VERIFY_NULLDUMMY;
-        let core = core_accept(&to_spend.output, &to_sign, signet_flags);
-        assert!(
-            core,
-            "OP_2 on an empty stack is true under Core signet flags"
-        );
-        let ours = validate_signet_block_solution(&block, Script::from_bytes(&challenge)).is_ok();
-        match compare_signet_empty(&challenge) {
-            KernelCmp::Agree { accept } if accept == ours && ours == core => {}
-            KernelCmp::Disagree { ours: o, core: c } if o == ours && c == core && ours != core => {}
-            other => panic!("signet ours={ours} core={core}: {other:?}"),
-        }
+        let input = [STRUCTURED, 0, 0, 0, 0, SHAPE_V0];
+        assert!(matches!(
+            compare_kernel_bytes(&input),
+            Some(KernelCmp::Agree { accept: false })
+        ));
     }
 
     #[test]
@@ -757,24 +592,6 @@ mod tests {
             compare_spend(cms_empty_sig_spend().0, cms_empty_sig_spend().1, CLEANSTACK),
             KernelCmp::Skip
         ));
-    }
-
-    #[test]
-    fn bip16_exception_script_is_compared() {
-        let (prev, tx) = bip16_bare_spend();
-        let params = ChainParams::mainnet();
-        let core_flags = core_block_script_flags(&params, 170_060, &BIP16_EXCEPTION_MAINNET);
-        assert_eq!(core_flags, 0, "exception block is flags none");
-        let core = core_accept(&prev, &tx, core_flags);
-        assert!(core, "bare HASH160/EQUAL accepts when P2SH is off");
-        let ours_flags =
-            ScriptVerifyFlags::for_block(&params, 170_060, &BIP16_EXCEPTION_MAINNET, 0);
-        let ours = verify_tx_scripts_with_flags(prev.clone(), tx.clone(), ours_flags).is_ok();
-        match compare_at_height(170_060, &BIP16_EXCEPTION_MAINNET, (prev, tx), &[]) {
-            KernelCmp::Agree { accept } if accept == ours && ours == core => {}
-            KernelCmp::Disagree { ours: o, core: c } if o == ours && c == core && ours != core => {}
-            other => panic!("bip16 ours={ours} core={core}: {other:?}"),
-        }
     }
 
     #[test]

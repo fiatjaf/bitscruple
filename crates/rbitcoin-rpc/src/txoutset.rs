@@ -7,10 +7,8 @@
 //! ancestor.
 
 use bitcoin::hashes::{sha256, Hash};
-use bitcoin::BlockHash;
 use rbitcoin_consensus::script_pool;
-use rbitcoin_consensus::ChainParams;
-use rbitcoin_primitives::{DisjointBits, Fk, Height};
+use rbitcoin_primitives::{DisjointBits, Height};
 use rbitcoin_store::StoreError;
 use std::sync::mpsc;
 
@@ -32,17 +30,10 @@ fn bogo_size(script_len: usize) -> u64 {
 
 /// Whether one output is in Core's coins view at `asof`.
 ///
-/// `spent_at` is the spender's confirmed height when one exists. `superseded`
-/// is the earlier of a BIP30 overwrite whose later block is at or below `asof`.
-pub fn output_in_txout_set(
-    height: u32,
-    script: &[u8],
-    asof: u32,
-    spent_at: Option<u32>,
-    superseded: bool,
-) -> bool {
+/// `spent_at` is the spender's confirmed height when one exists.
+pub fn output_in_txout_set(height: u32, script: &[u8], asof: u32, spent_at: Option<u32>) -> bool {
     // Height 0 is the genesis coinbase. ConnectBlock never adds it.
-    if height == 0 || height > asof || superseded {
+    if height == 0 || height > asof {
         return false;
     }
     if rbitcoin_consensus::policy::is_unspendable(script) {
@@ -377,36 +368,6 @@ fn scan_target(ctx: &RpcContext, params: &RpcParams) -> Result<(u32, Option<[u8;
     }
 }
 
-/// Earlier mainnet coinbases Core overwrote, when the later block is at or below `asof`.
-fn bip30_superseded(ctx: &RpcContext, asof: u32) -> Result<Vec<Fk>, Value> {
-    const PAIRS: [(u32, u32); 2] = [(91_812, 91_842), (91_722, 91_880)];
-    let params = ChainParams::for_network(ctx.network);
-    let mut skip = Vec::new();
-    for (earlier, later) in PAIRS {
-        if asof < later || earlier > asof {
-            continue;
-        }
-        let Some((_, rec)) = ctx
-            .query
-            .header_at_height(Height(later))
-            .map_err(|e| map_query(e, ERR_MISC, "header read failed"))?
-        else {
-            continue;
-        };
-        if !params.is_bip30_repeat(later, BlockHash::from_byte_array(rec.hash)) {
-            continue;
-        }
-        let fks = ctx
-            .query
-            .block_tx_fks(Height(earlier))
-            .map_err(|e| map_query(e, ERR_MISC, "block read failed"))?;
-        if let Some(fk) = fks.first() {
-            skip.push(*fk);
-        }
-    }
-    Ok(skip)
-}
-
 struct Totals {
     bestblock: String,
     txouts: u64,
@@ -512,7 +473,6 @@ fn scan(
         hash: best.hash,
         header_fk,
     };
-    let skip = bip30_superseded(ctx, asof)?;
     let cancel = crate::methods::scan_cancel();
     wait_scan_annotations(store, asof, cancel.as_deref())?;
     let mut acc = Acc::default();
@@ -538,7 +498,7 @@ fn scan(
             if acc.overflow {
                 return Ok(());
             }
-            accept_row(&row, &runs, &skip, asof, &mut acc, &mut hashes)
+            accept_row(&row, &runs, asof, &mut acc, &mut hashes)
         };
         let read = if let Some(cancel) = cancel.as_deref() {
             store.for_each_live_create_at_cancellable(first, last, Some(asof), cancel, visit)
@@ -794,7 +754,6 @@ fn run_after_hash_batch_hook() {
 fn accept_row(
     row: &rbitcoin_store::tx_table::SpanCreate,
     runs: &[BlockRun],
-    skip: &[Fk],
     asof: u32,
     acc: &mut Acc,
     hashes: &mut Option<HashFold>,
@@ -806,17 +765,10 @@ fn accept_row(
             .filter(|run| run.first <= fk)
             .ok_or(StoreError::Corrupt("txoutset block"))?
     };
-    let superseded = skip.contains(&row.fk);
     let coinbase = row.fk.get() == Some(run.first);
     let mut any = false;
     for out in &row.outputs {
-        if !output_in_txout_set(
-            run.height,
-            &out.script,
-            asof,
-            out.spent.then_some(asof),
-            superseded,
-        ) {
+        if !output_in_txout_set(run.height, &out.script, asof, out.spent.then_some(asof)) {
             continue;
         }
         any = true;

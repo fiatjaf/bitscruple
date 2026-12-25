@@ -711,7 +711,7 @@ pub struct EsploraConfig {
     pub listen: EsploraListen,
     /// Shared with Electrum ([`ServeLimits::for_public_proxy`] defaults).
     pub limits: ServeLimits,
-    /// Address encoding network (mainnet/testnet/signet/regtest).
+    /// Address encoding network (mainnet/regtest).
     pub network: Network,
     /// `None` → `GET /block-template` is 404 (default).
     pub block_template: Option<BlockTemplateFn>,

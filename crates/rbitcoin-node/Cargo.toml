@@ -39,6 +39,7 @@ rbitcoin-rpc = { workspace = true }
 rbitcoin-electrum = { workspace = true }
 rbitcoin-esplora = { workspace = true }
 rbitcoin-sv2 = { workspace = true }
+rbitcoin-scruple = { workspace = true }
 bitcoin = { workspace = true }
 bitcoin_hashes = { workspace = true }
 serde_json = { workspace = true }

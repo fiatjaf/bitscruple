@@ -1,4 +1,3 @@
-use rbitcoin_consensus::default_milestone_height;
 use rbitcoin_node::cli::*;
 use rbitcoin_node::config::{ConfApply, NodeConfig, NodeEnv};
 use rbitcoin_primitives::Network;
@@ -190,8 +189,6 @@ fn operator_conf_and_argv() {
         "--block-reserved-sigops",
         "--alert-notify",
         "--startup-notify",
-        "--test-activation-height",
-        "--version-bits-params",
         "--regtest-pow-bits",
         "--regtest-block-time",
         "--regtest-retarget-interval",
@@ -207,7 +204,6 @@ fn operator_conf_and_argv() {
         "--net-permission-bind",
         "--net-permission-relay",
         "--net-permission-force-relay",
-        "--signet-block-time",
         "--sh-index",
         "--block-filter-index",
         "--prune-seqsigwit",
@@ -290,8 +286,21 @@ fn operator_conf_and_argv() {
     ] {
         assert!(!h.contains(concat), "help must not advertise {concat}");
     }
-    assert!(h.contains("Networks: mainnet|testnet|testnet4|testnet5|signet|regtest."));
-    assert!(h.contains("[--signet-block-time SECS]"));
+    assert!(h.contains("Networks: mainnet|regtest."));
+    for gone in ["signet", "testnet", "activation-height", "version-bits"] {
+        assert!(!h.contains(gone), "help must not mention {gone}");
+    }
+    for argv in [
+        &["--network=testnet"][..],
+        &["--network=testnet4"],
+        &["--network=signet"],
+        &["--network=regtest", "--signet-challenge=51"],
+        &["--network=regtest", "--test-activation-height=csv@102"],
+        &["--network=regtest", "--version-bits-params=testdummy:0:1"],
+        &["--network=regtest", "--test=bip94"],
+    ] {
+        assert_cli_exit2(argv);
+    }
     assert!(matches!(
         operator_config_from_args(["rbitcoin-node", "-V"], &NodeEnv::default()),
         Ok(OperatorArgs::Version)
@@ -306,13 +315,9 @@ fn operator_conf_and_argv() {
 
     let omitted = ready(&[]);
     assert_eq!(omitted.network, Network::Mainnet);
-    assert_eq!(
-        omitted.milestone_height,
-        default_milestone_height(Network::Mainnet)
-    );
-    assert!(omitted.milestone().anchor.is_some());
+    assert_eq!(omitted.milestone(), Milestone::NONE);
     assert!(!omitted.milestone().skips_scripts_at(1));
-    assert!(!omitted.meets_minimum_chain_work([0; 32]));
+    assert_eq!(omitted.minimum_chain_work, None);
     assert!(omitted.prefill_compact);
     assert_eq!(omitted.check_blocks, None);
     assert_eq!(
@@ -330,10 +335,8 @@ fn operator_conf_and_argv() {
     let cfg = ready_conf(
         dir.path(),
         "rbitcoin.conf",
-        "# custom signet\n\
-         network=signet\n\
-         signet_challenge=51\n\
-         signet_block_time=60\n\
+        "# a private chain\n\
+         network=regtest\n\
          max_inbound=40\n\
          max_outbound=8\n\
          mempool_size_mb=50\n\
@@ -341,14 +344,11 @@ fn operator_conf_and_argv() {
          log_level=debug\n\
          api_log=/tmp/rbitcoin-api.jsonl\n\
          asmap=/tmp/ip_asn.dat\n\
-         connect=127.0.0.1:38333\n\
+         connect=127.0.0.1:18555\n\
          datadir-cold=/mnt/hdd/rbtc-cold\n",
         &[],
     );
-    assert_eq!(cfg.network, Network::Signet);
-    let params = cfg.chain_params().unwrap();
-    assert_eq!(params.btc.pow_target_spacing, 60);
-    assert_eq!(params.signet_challenge.unwrap().as_bytes(), &[0x51]);
+    assert_eq!(cfg.network, Network::Regtest);
     assert_eq!(cfg.listen.max_inbound, 40);
     assert!(cfg.listen.max_inbound_explicit);
     assert_eq!(cfg.listen.max_outbound, 8);
@@ -367,14 +367,9 @@ fn operator_conf_and_argv() {
         Some(Path::new("/mnt/hdd/rbtc-cold"))
     );
 
-    // Bare network lines, and explicit milestone 0 from conf and argv.
-    for (bare, net) in [
-        ("regtest", Network::Regtest),
-        ("signet", Network::Signet),
-        ("testnet", Network::Testnet),
-        ("testnet4", Network::Testnet4),
-        ("testnet5", Network::Testnet5),
-    ] {
+    // A bare network line, and explicit milestone 0 from conf and argv.
+    {
+        let (bare, net) = ("regtest", Network::Regtest);
         let conf = dir.path().join(format!("{bare}.conf"));
         std::fs::write(&conf, format!("{bare}\n; also a comment\n\nno_seeds=1\n")).unwrap();
         let eq = format!("--conf={}", conf.to_str().unwrap());
@@ -414,36 +409,11 @@ fn operator_conf_and_argv() {
     assert!(err.contains("sp_tweaks_dust"), "{err}");
     assert_cli_exit2(&["--conf", bad_dust.to_str().unwrap()]);
 
-    // Per-network milestone and minimum-chain-work defaults.
+    // An explicit milestone.
     let explicit = ready(&["--milestone", "840000"]);
     assert!(explicit.milestone().anchor.is_none());
     assert!(explicit.milestone().skips_scripts_at(1));
-    for (flag, net, height, anchored, has_min_work) in [
-        ("--network=signet", Network::Signet, 0, false, false),
-        ("--network=testnet", Network::Testnet, 5_128_859, true, true),
-        ("--network=testnet4", Network::Testnet4, 0, false, true),
-        ("--network=testnet5", Network::Testnet5, 0, false, false),
-    ] {
-        let c = ready(&[flag]);
-        assert_eq!(c.network, net, "{flag}");
-        assert_eq!(c.milestone_height, height, "{flag}");
-        assert_eq!(c.milestone().anchor.is_some(), anchored, "{flag}");
-        assert!(!c.milestone().skips_scripts_at(1), "{flag}");
-        assert_eq!(c.minimum_chain_work.is_some(), has_min_work, "{flag}");
-        if net == Network::Testnet4 {
-            assert_eq!(
-                c.minimum_chain_work,
-                rbitcoin_consensus::default_min_chain_work_be(Network::Testnet4)
-            );
-        }
-        if net == Network::Testnet5 {
-            assert_eq!(
-                c.chain_params().unwrap().genesis_hash,
-                rbitcoin_consensus::ChainParams::testnet5().genesis_hash
-            );
-        }
-    }
-    assert!(ready(&["--network=signet", "--milestone", "2000000"])
+    assert!(ready(&["--network=regtest", "--milestone", "2000000"])
         .milestone()
         .skips_scripts_at(1));
     assert_eq!(
@@ -1110,51 +1080,6 @@ fn wallet_overlay_switches_refuse_what_they_cannot_publish() {
 }
 
 include!("overlay_config_journey.rs");
-
-/// Testnet3 default milestone: Core v32.1 `defaultAssumeValid` at 5_128_859
-/// and Core `CTestNetParams` `nMinimumChainWork`, like mainnet's 966_143.
-#[test]
-fn testnet3_default_milestone_is_anchored() {
-    use bitcoin::hashes::Hash;
-    let cfg = ready(&["--network", "testnet"]);
-    assert_eq!(cfg.network, Network::Testnet);
-    let m = cfg.milestone();
-    assert_eq!(m.height, 5_128_859);
-    let anchor = m.anchor.expect("testnet3 default milestone is anchored");
-    assert_eq!(
-        anchor.hash.to_string(),
-        "00000000b318a3703d14a844c55ef507f4c2fc8f8766e24271fd43c180c51637"
-    );
-    let mut min_work = [0u8; 32];
-    min_work[22..].copy_from_slice(&[0x17, 0xf4, 0x9f, 0x70, 0x21, 0x47, 0xf1, 0x0c, 0x0e, 0xb6]);
-    assert_eq!(anchor.min_work_be, min_work);
-    assert!(cfg.meets_minimum_chain_work(min_work));
-    let mut below = min_work;
-    below[31] -= 1;
-    assert!(!cfg.meets_minimum_chain_work(below));
-
-    // A chain without the anchor at 5_128_859 runs scripts at any height.
-    let block = [0x22u8; 32];
-    let other_chain = |h: u32| (h == 100).then_some(block).or(Some([0x33; 32]));
-    assert!(!m.skips_scripts_at(100));
-    assert!(!m.skips_scripts(100, &block, other_chain));
-    let anchored = |h: u32| match h {
-        100 => Some(block),
-        5_128_859 => Some(anchor.hash.to_byte_array()),
-        _ => None,
-    };
-    assert!(
-        m.skips_scripts(100, &block, anchored),
-        "the anchor hash is enough; chain work below the floor still skips"
-    );
-
-    // Explicit `--milestone HEIGHT` stays height-only.
-    let explicit = ready(&["--network", "testnet", "--milestone", "10"]);
-    assert_eq!(
-        explicit.milestone(),
-        rbitcoin_consensus::Milestone::height(10)
-    );
-}
 
 /// The tip flush can land before the tweak rows. Those spills are still on
 /// disk while the prune height lags; startup seals the gap before advancing
@@ -1878,7 +1803,7 @@ fn check_regtest_pow_bip94_and_version(dir: &Path) {
     assert_eq!(cfg.regtest_pow_bits, Some(0x1f7f_ffff));
     assert!(cfg.chain_params().is_ok());
     assert!(
-        ready(&["--network=signet", "--regtest-pow-bits=0x200fffff"])
+        ready(&["--network=mainnet", "--regtest-pow-bits=0x200fffff"])
             .chain_params()
             .unwrap_err()
             .to_string()
@@ -1891,31 +1816,6 @@ fn check_regtest_pow_bip94_and_version(dir: &Path) {
     );
     assert_cli_exit2(&["--regtest-pow-bits=nothex"]);
 
-    // bip94 and block-version.
-    let bip94 = |cfg: &NodeConfig| cfg.chain_params().map(|p| p.enforce_bip94);
-    assert!(!bip94(&ready(&["--network=regtest"])).unwrap());
-    assert!(bip94(&ready(&["--network=testnet4"])).unwrap());
-    for argv in [
-        &["--network=regtest", "--test=bip94"][..],
-        &["--network=regtest", "--test", "bip94"],
-    ] {
-        assert!(bip94(&ready(argv)).unwrap(), "{argv:?}");
-    }
-    assert!(bip94(&ready_conf(dir, "bip94.conf", "regtest\ntest=bip94\n", &[])).unwrap());
-    for network in [
-        "--network=signet",
-        "--network=mainnet",
-        "--network=testnet4",
-    ] {
-        let err = ready(&[network, "--test=bip94"])
-            .chain_params()
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("regtest only"), "{network}: {err}");
-    }
-    assert_cli_exit2(&["--network=regtest", "--test=addrman"]);
-    assert_kv_err(&mut NodeConfig::default(), &[("test", "addrman", "bip94")]);
-    assert!(operator_usage().contains("--test bip94"));
     let regtest = ready(&["--network=regtest", "--block-version=1337"]);
     regtest.validate().unwrap();
     assert_eq!(regtest.block_version, Some(1337));
@@ -1924,13 +1824,8 @@ fn check_regtest_pow_bip94_and_version(dir: &Path) {
     let regtest = ready(&["--network=regtest", "--mock-time=1700000000"]);
     regtest.validate().unwrap();
     assert_eq!(regtest.mock_time, Some(1_700_000_000));
-    for network in [
-        "--network=mainnet",
-        "--network=testnet",
-        "--network=testnet4",
-        "--network=testnet5",
-        "--network=signet",
-    ] {
+    {
+        let network = "--network=mainnet";
         for (flag, err) in [
             ("--block-version=1337", "block-version is regtest only"),
             ("--mock-time=1700000000", "mock-time is regtest only"),
@@ -1982,7 +1877,7 @@ fn check_regtest_retarget_bounds(dir: &Path) {
     );
     for (args, want) in [
         (
-            &["--network=signet", "--regtest-block-time=10"][..],
+            &["--network=mainnet", "--regtest-block-time=10"][..],
             "regtest only",
         ),
         (

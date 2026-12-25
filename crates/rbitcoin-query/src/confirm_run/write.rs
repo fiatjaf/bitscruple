@@ -426,7 +426,6 @@ fn write_phase_inner(
             &write_create_pins,
             &header_ranges,
         )?;
-        super::phases::remember_connected_bip34(query, params, &batch.prepared);
         let class_c_wall_ns = t_cc.elapsed().as_nanos() as u64;
         let class_c_ns = query
             .confirm_stats()

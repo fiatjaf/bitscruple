@@ -202,7 +202,6 @@ fn lookup_stamp_work(
             let pairs = archived_create_pairs(&metas)?;
             let pin = stamp_parent_pin_archived(
                 query,
-                params,
                 &metas,
                 &wire_blocks,
                 ifo,
@@ -389,7 +388,6 @@ pub fn stamp_batch_idents(stamp: &mut ParentPinStamp, copies: &BatchCopies) {
 /// [`ConsensusError::MissingPrevout`], as on the plan path.
 pub fn stamp_parent_pin_archived(
     query: &Query,
-    params: &ChainParams,
     metas: &[BodyMeta],
     wire_blocks: &[Arc<Block>],
     in_flight: Option<&crate::InFlight>,
@@ -409,14 +407,6 @@ pub fn stamp_parent_pin_archived(
         || carried_keys_outside_batch(&copies.latest, carried_need, &mut need_external);
     if walk_inputs {
         note_spends_without_earlier_copy(metas, wire_blocks, &copies, outside, &mut need_external);
-    }
-    for m in metas {
-        if params.bip34_active_at(m.height.0) {
-            continue;
-        }
-        for p in m.pres.iter() {
-            need_external.entry(p.txid).or_insert(false);
-        }
     }
     let empty = crate::InFlight::new();
     let ifo = in_flight.unwrap_or(&empty);

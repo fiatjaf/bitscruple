@@ -720,9 +720,7 @@ pub fn plan_header_batch(
     // Failed proof disconnects in `plan_header_reply`. This mark is the
     // low-work miss, so a proof failure must not take it. Headers that do
     // not connect still have a target, and those are stored.
-    let bad_pow = headers
-        .iter()
-        .any(|hdr| hdr.validate_pow(hdr.target()).is_err());
+    let bad_pow = !rbitcoin_consensus::sidechain::headers_pow_ok(&headers);
     let plan = plan_header_reply(st, hub, peer, headers);
     if matches!(plan, HeaderPlan::Done) && !clock_refused && !bad_pow {
         finish_mark(st, hub, peer, &mark);
@@ -808,10 +806,7 @@ pub fn plan_header_reply(
 ) -> HeaderPlan {
     // Failed proof is not a low-work miss. Drop the sender and the ask so
     // the next live peer can walk. Leaving the ask in flight blocks that peer.
-    if headers
-        .iter()
-        .any(|hdr| hdr.validate_pow(hdr.target()).is_err())
-    {
+    if !rbitcoin_consensus::sidechain::headers_pow_ok(&headers) {
         let _ = super::header_walk::take_lane_ask(st, peer);
         super::header_walk::forget_walk_peer(st, peer);
         super::header_walk::punish_header_peer(st, peer);
@@ -1192,10 +1187,7 @@ fn answer_probe(
     // A failed target is not this peer's chain. Consuming it would leave
     // them connected and queue them as the next challenge. The reply path
     // drops that peer.
-    if headers
-        .iter()
-        .any(|hdr| hdr.validate_pow(hdr.target()).is_err())
-    {
+    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
         return false;
     }
     let tip = hub.tip_height().unwrap_or(0);

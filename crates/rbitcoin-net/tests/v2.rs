@@ -10,8 +10,8 @@ use tokio::io::duplex;
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncReadExt, BufReader};
 
-fn signet_magic() -> Magic {
-    Magic::from(Network::Signet)
+fn mainnet_magic() -> Magic {
+    Magic::from(Network::Bitcoin)
 }
 
 /// Short-id table, encode/parse roundtrips, long-form digit acceptance,
@@ -84,7 +84,7 @@ fn v2_short_ids_encode_parse_and_error_contracts() {
 
 fn check_v2_roundtrips_and_errors() {
     use bitcoin::blockdata::constants::genesis_block;
-    let magic = signet_magic();
+    let magic = mainnet_magic();
     // Live short-id messages roundtrip with non-zero short-id prefix.
     for payload in [
         NetworkMessage::Ping(1),
@@ -176,7 +176,7 @@ async fn handshake_role(
 /// Duplex ping/pong, IBD ciphertext buffer reuse, and v1-peer magic rejection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
-    let magic = signet_magic();
+    let magic = mainnet_magic();
     let dur = std::time::Duration::from_secs(5);
 
     // 1. Duplex ping/pong roundtrip.
@@ -459,7 +459,7 @@ async fn v2_oversized_prefix_and_decoy_rate_hook() {
     use rbitcoin_net::peer::BAN_SCORE_THRESHOLD;
     use rbitcoin_net::peer_dos::{decoy_stays, PeerRateLimiter, RATE_LIMIT_BAN_SCORE};
 
-    let magic = signet_magic();
+    let magic = mainnet_magic();
     let dur = std::time::Duration::from_secs(5);
     let encrypt_packet = |cipher: &mut OutboundCipher, plain: &[u8], kind: PacketType| {
         let mut packet = vec![0u8; OutboundCipher::encryption_buffer_len(plain.len())];
@@ -838,10 +838,10 @@ fn v2_encode_parse_caps_and_unknown_command() {
 
     let mut huge = vec![0u8; 1 + MAX_PROTOCOL_MESSAGE_LENGTH];
     huge[0] = 18;
-    parse_v2_contents(signet_magic(), &huge).unwrap();
+    parse_v2_contents(mainnet_magic(), &huge).unwrap();
     huge.push(0);
     assert!(matches!(
-        parse_v2_contents(signet_magic(), &huge),
+        parse_v2_contents(mainnet_magic(), &huge),
         Err(NetError::MessageTooLarge(n)) if n == MAX_PROTOCOL_MESSAGE_LENGTH + 1
     ));
 
@@ -868,7 +868,7 @@ fn v2_encode_parse_caps_and_unknown_command() {
 async fn max_size_v2_packet_is_not_too_large() {
     use bip324::OutboundCipher;
 
-    let magic = signet_magic();
+    let magic = mainnet_magic();
     let magic_b = magic.to_bytes();
     let (client, server) = duplex(64 * 1024);
 

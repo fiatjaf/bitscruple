@@ -11,7 +11,7 @@ Install cryptography so ChaCha20-Poly1305 is not the bottleneck:
 
   python3 -m pip install --user cryptography
   python3 scripts/ibd-serve-bench.py 127.0.0.1:8333
-  python3 scripts/ibd-serve-bench.py --network signet 127.0.0.1:38333
+  python3 scripts/ibd-serve-bench.py --network regtest 127.0.0.1:18444
   python3 scripts/ibd-serve-bench.py --bytes 2G --window 16 127.0.0.1:8333
 
 Ctrl-C prints the totals so far.
@@ -50,16 +50,6 @@ NETWORKS = {
         "magic": bytes.fromhex("f9beb4d9"),
         "port": 8333,
         "genesis": _internal("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"),
-    },
-    "testnet": {
-        "magic": bytes.fromhex("0b110907"),
-        "port": 18333,
-        "genesis": _internal("000000000933ea01ad0ee984209779baaec3ced90fa3f408719526f8d77f4943"),
-    },
-    "signet": {
-        "magic": bytes.fromhex("0a03cf40"),
-        "port": 38333,
-        "genesis": _internal("00000008819873e925422c1ff0f99f7cc9bbb232af63a077a480a3633bee1ef6"),
     },
     "regtest": {
         "magic": bytes.fromhex("fabfb5da"),

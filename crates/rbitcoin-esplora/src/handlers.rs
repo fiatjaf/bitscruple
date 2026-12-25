@@ -16,11 +16,11 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query as AxumQuery, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use bitcoin::address::Address;
 use bitcoin::consensus::{deserialize, encode::serialize, Encodable};
 use bitcoin::hashes::Hash;
 use bitcoin::pow::{CompactTarget, Target};
 use bitcoin::{MerkleBlock, Network, OutPoint, Txid};
+use rbitcoin_consensus::address::{self, AddressError};
 use rbitcoin_net::{MempoolHub, RemovalReason};
 use rbitcoin_primitives::{Fk, Height};
 
@@ -32,7 +32,6 @@ use rbitcoin_store::{script_hash, StoreError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1591,17 +1590,14 @@ pub fn resolve_address_sh(addr_s: &str, network: Network) -> Result<[u8; 32], ()
 /// invalid network` when it is not for this node's network
 /// (mempool/electrs `e55bd2a` `address_to_scripthash`,
 /// `src/rest.rs:2088-2124`, and `From<bitcoin::address::ParseError>`,
-/// `:2175-2180`). The network check is Bitcoin Core's: a `tb1` address is
-/// refused on regtest, where mempool/electrs accepts any test network.
+/// `:2175-2180`). The network check is Bitcoin Core's.
 #[allow(clippy::result_large_err)] // axum Response, same as the other handlers
 fn address_sh_or_400(addr_s: &str, network: Network) -> Result<[u8; 32], Response> {
-    let Ok(addr) = Address::from_str(addr_s) else {
-        return Err(bad_request("Invalid Bitcoin address"));
-    };
-    let Ok(addr) = addr.require_network(network) else {
-        return Err(bad_request("Address on invalid network"));
-    };
-    Ok(script_hash(addr.script_pubkey().as_bytes()))
+    let script = address::decode(addr_s, network).map_err(|e| match e {
+        AddressError::Invalid => bad_request("Invalid Bitcoin address"),
+        AddressError::WrongNetwork => bad_request("Address on invalid network"),
+    })?;
+    Ok(script_hash(script.as_bytes()))
 }
 
 #[doc(hidden)]

@@ -356,19 +356,12 @@ let
       hiddenService = false;
     };
   };
-  testnet5Opts = {
-    network = "testnet5";
+  regtestOpts = {
+    network = "regtest";
     rpc.enable = true;
   };
-  testnet5Cfg = (moduleOnly testnet5Opts).config.services.rbitcoin;
-  testnet5Exec = execOf testnet5Opts;
-  signetExec = execOf {
-    network = "signet";
-    signet = {
-      challenge = "51";
-      blockTime = 120;
-    };
-  };
+  regtestCfg = (moduleOnly regtestOpts).config.services.rbitcoin;
+  regtestExec = execOf regtestOpts;
   v1PortMsg = "services.rbitcoin.netPermissionBind v1 needs its own port, not the P2P, onion, Electrum, Esplora, RPC, health, or SV2 port";
   onionListenNeedsOnionMsg = "services.rbitcoin.p2p.onionListen requires p2p.listenOnion or an onion p2p.externalIp";
   onionListenAddrMsg = "services.rbitcoin.p2p.onionListen needs a specific IP and a nonzero port, as ADDR:PORT or [ADDR]:PORT";
@@ -421,8 +414,6 @@ let
   };
   sv2Exec = execOf sv2Opts;
   sv2Service = (moduleOnly sv2Opts).config.systemd.services.rbitcoin;
-  signetChallengeMsg = "services.rbitcoin.signet.challenge requires network = \"signet\"";
-  signetTimeMsg = "services.rbitcoin.signet.blockTime requires signet.challenge";
   trustSeedMsg = "services.rbitcoin.trustPeer cannot be combined with p2p.seedNodes";
   bindNeedsListenMsg = "services.rbitcoin.netPermissionBind requires p2p.listen";
   bindTrustMsg = "services.rbitcoin.netPermissionBind cannot be combined with trustPeer";
@@ -968,14 +959,11 @@ assert unixSystem.config.networking.firewall.allowedTCPPorts == [ ];
 assert unixSystem.config.systemd.tmpfiles.settings."10-rbitcoin"."/run/rbitcoin".d.mode == "0750";
 assert builtins.elem "/run/rbitcoin" unixSystem.config.systemd.services.rbitcoin.serviceConfig.ReadWritePaths;
 assert builtins.match ".*--esplora-onion.*" onionOffExec == null;
-assert testnet5Cfg.p2p.port == 18353;
-assert testnet5Cfg.rpc.port == 18352;
-assert builtins.match ".*--network testnet5( .*|$)" testnet5Exec != null;
-assert builtins.match ".*--listen 0\\.0\\.0\\.0:18353( .*|$)" testnet5Exec != null;
-assert builtins.match ".*--rpc-listen 127\\.0\\.0\\.1:18352( .*|$)" testnet5Exec != null;
-assert builtins.match ".*--network signet.*" signetExec != null;
-assert builtins.match ".*--signet-challenge 51.*" signetExec != null;
-assert builtins.match ".*--signet-block-time 120.*" signetExec != null;
+assert regtestCfg.p2p.port == 18444;
+assert regtestCfg.rpc.port == 18443;
+assert builtins.match ".*--network regtest( .*|$)" regtestExec != null;
+assert builtins.match ".*--listen 0\\.0\\.0\\.0:18444( .*|$)" regtestExec != null;
+assert builtins.match ".*--rpc-listen 127\\.0\\.0\\.1:18443( .*|$)" regtestExec != null;
 assert rbitcoinFailures (moduleOnly {
   silentPaymentIndex = true;
   pruneSeqSigWit = true;
@@ -1190,13 +1178,6 @@ assert builtins.elem i2pInboundMsg (failedAssertions (badSystem (nativeI2pOpts /
 assert builtins.elem i2pInboundMsg (failedAssertions (badSystem (nativeI2pOpts // {
   p2p = { listen = true; maxInbound = 0; };
 })));
-assert builtins.elem signetChallengeMsg (failedAssertions (badSystem {
-  signet.challenge = "51";
-}));
-assert builtins.elem signetTimeMsg (failedAssertions (badSystem {
-  network = "signet";
-  signet.blockTime = 120;
-}));
 assert builtins.elem trustSeedMsg (failedAssertions (badSystem {
   trustPeer = "192.0.2.1:8333";
   p2p.seedNodes = [ "seed.example" ];

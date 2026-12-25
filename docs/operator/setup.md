@@ -9,13 +9,8 @@ run. A consensus split is vanishingly unlikely. The runbook is
 [`mainnet.md`](mainnet.md). **1.0** is the release planned for further
 hardening, a support window, and signed binaries.
 
-The default mainnet milestone is block **966143**
-(`00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3`,
-Bitcoin Core 32.1 `defaultAssumeValid`). Script and signature checks skip
-only when that hash and the block being connected are the header-path
-occupants at their heights. Explicit `--milestone HEIGHT` is height-only.
-`--milestone 0` checks every script. Signet, testnet4, and testnet5 default to
-**0**.
+Every script and signature is checked by default. `--milestone HEIGHT` skips
+those checks up to a height.
 
 Architecture and confirm pipeline: [`docs/architecture.md`](../../docs/architecture.md),
 [`docs/concurrency.md`](../../docs/concurrency.md). Download defaults to **1024**
@@ -175,7 +170,7 @@ to the operator's daemon.
 
 `rpc.unixSocket` passes `--rpc` for `{dataDir}/rpc.sock` without TCP. `extraArgs`
 remains for `--conf`, test knobs (`--smoke`, `--mock-time` on regtest, `--max-run-secs`,
-`--test-activation-height`, `--version-bits-params`, `--test`, `--regtest-pow-bits`,
+`--regtest-pow-bits`,
 `--regtest-block-time`, `--regtest-retarget-interval`), and the two secrets that
 stay off the unit (`--tor-control-password`, `--sv2-tp-authority-sec`; use
 `tor.controlCookie` and `sv2.tp.authoritySecretFile`). `extraArgs` is appended

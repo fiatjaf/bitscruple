@@ -816,7 +816,9 @@ impl ConfirmRejectClass {
         if s.contains("missing retarget first header") {
             return Self::SoftWire(SoftWireKind::Context);
         }
-        if s.contains("timestamp too far in future") {
+        if s.contains("timestamp too far in future")
+            || s.contains(rbitcoin_consensus::sidechain::MAIN_REF_UNKNOWN)
+        {
             return Self::Cascade;
         }
         if rbitcoin_store::StoreError::is_uring_session_fault_msg(&s) {
@@ -863,7 +865,10 @@ impl ConfirmRejectClass {
             ConsensusError::BadHeader("missing retarget first header") => {
                 Self::SoftWire(SoftWireKind::Context)
             }
-            ConsensusError::BadHeader("timestamp too far in future") => Self::Cascade,
+            ConsensusError::BadHeader("timestamp too far in future")
+            | ConsensusError::BadBlock(rbitcoin_consensus::sidechain::MAIN_REF_UNKNOWN) => {
+                Self::Cascade
+            }
             ConsensusError::Internal(_) => Self::EngineFault,
             ConsensusError::BadBlock(_)
             | ConsensusError::BadTx(_)
@@ -2293,13 +2298,12 @@ pub fn drain_script_ok_write_queue(
                 continue;
             }
             Ok(rbitcoin_query::ConfirmWriteMsg::Restore {
-                params,
                 height,
                 epoch,
                 block,
                 reply,
             }) => {
-                let _ = reply.send(query.restore_seqsigwit_height(&params, height, epoch, &block));
+                let _ = reply.send(query.restore_seqsigwit_height(height, epoch, &block));
                 continue;
             }
             Ok(rbitcoin_query::ConfirmWriteMsg::ClearArchived { hash, reply }) => {
@@ -2618,14 +2622,13 @@ pub fn spawn_confirm_engine(
                             continue;
                         }
                         Ok(rbitcoin_query::ConfirmWriteMsg::Restore {
-                            params,
                             height,
                             epoch,
                             block,
                             reply,
                         }) => {
                             let _ = reply.send(
-                                hub_wb.query.restore_seqsigwit_height(&params, height, epoch, &block),
+                                hub_wb.query.restore_seqsigwit_height(height, epoch, &block),
                             );
                             seal_owed();
                             continue;
@@ -3644,7 +3647,6 @@ pub fn spawn_confirm_engine(
                     undrained.set_retain_extra(retain_extra.load(Ordering::Acquire));
                     let wave = lookup_bulk_wave(
                         &hub.query,
-                        &hub.params,
                         hub.milestone,
                         &wave_h,
                         taken_gen,
@@ -4084,7 +4086,6 @@ impl<T: Send + 'static> Drop for DropThread<T> {
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 fn lookup_bulk_wave(
     query: &rbitcoin_query::Query,
-    params: &rbitcoin_consensus::ChainParams,
     milestone: rbitcoin_consensus::Milestone,
     heights: &[u32],
     gen: u32,
@@ -4094,7 +4095,7 @@ fn lookup_bulk_wave(
 ) -> Result<rbitcoin_query::BqResolveWave, rbitcoin_query::ConfirmError> {
     query.store().spindle_wait();
     rbitcoin_query::confirm_bq_resolve_wave_capped(
-        query, params, milestone, heights, gen, max_blocks, max_inputs, undrained,
+        query, milestone, heights, gen, max_blocks, max_inputs, undrained,
     )
 }
 

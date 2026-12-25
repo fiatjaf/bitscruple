@@ -3881,11 +3881,10 @@ async fn restore_seqsigwit_from_peer(
     let hash = block.block_hash();
     let peer = session.id;
     let block = Arc::new(block.clone());
-    let params = Arc::new(hub.params.clone());
     let query = Arc::clone(&hub.query);
     let res = if query.confirm_write_attached() {
-        let (q, b, p) = (Arc::clone(&query), Arc::clone(&block), Arc::clone(&params));
-        match tokio::task::spawn_blocking(move || q.request_seqsigwit_restore(p, height, epoch, b))
+        let (q, b) = (Arc::clone(&query), Arc::clone(&block));
+        match tokio::task::spawn_blocking(move || q.request_seqsigwit_restore(height, epoch, b))
             .await
         {
             Ok(Err(rbitcoin_store::StoreError::Cancelled(_)))
@@ -3905,7 +3904,7 @@ async fn restore_seqsigwit_from_peer(
         Some(r) => r,
         None => {
             crate::tip_accept::run_on_tip_accept_async(move || {
-                query.restore_seqsigwit_height(&params, height, epoch, &block)
+                query.restore_seqsigwit_height(height, epoch, &block)
             })
             .await
         }
@@ -9649,15 +9648,13 @@ async fn cmpct_tip_announce(
 async fn cmpct_announce_off_session(
     hub: &ChainHub,
     block: Block,
-    height: u32,
 ) -> Result<Option<(NetworkMessage, StagedServable)>, NetError> {
     let Some(owned) = hub.shared_arc() else {
-        let Some(msg) = hb_relay_message(hub, &block, height) else {
+        let Some(msg) = hb_relay_message(hub, &block) else {
             return Ok(None);
         };
         return Ok(stage_for_relay(hub, block).map(|staged| (msg, staged)));
     };
-    let cpu_hub = Arc::clone(&owned);
     let stage_hub = Arc::clone(&owned);
     let permit = block_reconstruct_permit().await?;
     let joined = tokio::task::spawn_blocking(move || {
@@ -9670,7 +9667,7 @@ async fn cmpct_announce_off_session(
         return Ok(None);
     };
     let built = rbitcoin_consensus::script_pool::run_cpu(move || {
-        hb_relay_cmpct(cpu_hub.as_ref(), &block, height, nonce, &pref).map(|msg| (msg, block))
+        hb_relay_cmpct(&block, nonce, &pref).map(|msg| (msg, block))
     })
     .await
     .ok_or(NetError::Protocol("cmpct relay join failed"))?;
@@ -9722,9 +9719,9 @@ fn hb_relay_prepare(hub: &ChainHub, block: Block) -> Option<(Block, Vec<usize>, 
     Some((block, pref, rand_nonce()))
 }
 
-fn hb_relay_message(hub: &ChainHub, block: &Block, height: u32) -> Option<NetworkMessage> {
+fn hb_relay_message(hub: &ChainHub, block: &Block) -> Option<NetworkMessage> {
     let (block, pref, nonce) = hb_relay_prepare(hub, block.clone())?;
-    hb_relay_cmpct(hub, &block, height, nonce, &pref)
+    hb_relay_cmpct(&block, nonce, &pref)
 }
 
 /// Core sends this from `NewPoWValidBlock`, after `CheckBlock` and
@@ -9735,21 +9732,13 @@ fn hb_relay_message(hub: &ChainHub, block: &Block, height: u32) -> Option<Networ
 /// root, which reads the coinbase) runs here on the wtxids the short ids
 /// use, so the check does not hash the transactions again. With compact
 /// prefill on, `hb_relay_prepare` still hashes them for the prefill plan.
-fn hb_relay_cmpct(
-    hub: &ChainHub,
-    block: &Block,
-    height: u32,
-    nonce: u64,
-    pref: &[usize],
-) -> Option<NetworkMessage> {
+fn hb_relay_cmpct(block: &Block, nonce: u64, pref: &[usize]) -> Option<NetworkMessage> {
     if !block.txdata.first().is_some_and(Transaction::is_coinbase) {
         return None;
     }
     let wtxids = crate::compact::short_id_hashes(block, 2);
-    let ctx = rbitcoin_consensus::ValidationContext::at(&hub.params, Height(height), hub.milestone);
     if let Err(e) = rbitcoin_consensus::block::reject_witness_malleation_wtxids(
         block,
-        &ctx,
         rbitcoin_consensus::block::block_has_witness(block),
         wtxids.iter().skip(1).copied(),
     ) {
@@ -9814,16 +9803,16 @@ pub async fn relay_new_pow_valid_block(
     let Some(ph) = from.and_then(|s| s.peer_hub()) else {
         return;
     };
-    let Some((targets, height)) = hb_relay_targets(hub, &ph, block, from.map(|s| s.id)) else {
+    let Some(targets) = hb_relay_targets(hub, &ph, block, from.map(|s| s.id)) else {
         return;
     };
-    if let Some(staged) = hb_relay_send(hub, block, height, targets).await {
+    if let Some(staged) = hb_relay_send(hub, block, targets).await {
         // The P2P accept path retires the staging by hash.
         staged.keep();
     }
 }
 
-/// Peers [`relay_new_pow_valid_block`] offers `block` to, and its height.
+/// Peers [`relay_new_pow_valid_block`] offers `block` to.
 /// `None` when no peer would be offered it. `from_id` is the sender, skipped.
 /// The ancestor walk can read headers from the store, so an RPC caller runs
 /// this under its read budget.
@@ -9833,7 +9822,7 @@ pub fn hb_relay_targets(
     ph: &crate::peers::PeerHub,
     block: &Block,
     from_id: Option<u64>,
-) -> Option<(Vec<Arc<crate::peers::LivePeer>>, u32)> {
+) -> Option<Vec<Arc<crate::peers::LivePeer>>> {
     if !hub.meets_minimum_chain_work() || !compact_blocks_ok(hub) {
         return None;
     }
@@ -9847,14 +9836,7 @@ pub fn hb_relay_targets(
         .into_iter()
         .filter(|s| hb_peer_offered_block(hub, s, from_id, hash, prev))
         .collect();
-    if targets.is_empty() {
-        return None;
-    }
-    let height = hub.header_height(&prev)?.saturating_add(1);
-    if !hub.params.segwit_active_at(height) {
-        return None;
-    }
-    Some((targets, height))
+    (!targets.is_empty()).then_some(targets)
 }
 
 /// Build the `cmpctblock`, stage the body for `getblocktxn`, and send it to
@@ -9863,10 +9845,9 @@ pub fn hb_relay_targets(
 pub async fn hb_relay_send(
     hub: &ChainHub,
     block: &Block,
-    height: u32,
     targets: Vec<Arc<crate::peers::LivePeer>>,
 ) -> Option<StagedServable> {
-    let (msg, staged) = match cmpct_announce_off_session(hub, block.clone(), height).await {
+    let (msg, staged) = match cmpct_announce_off_session(hub, block.clone()).await {
         Ok(Some(built)) => built,
         Ok(None) => return None,
         Err(e) => {

@@ -69,21 +69,7 @@ pub fn dns_seeds(network: Network) -> &'static [&'static str] {
             "seed.bitcoin.wiz.biz.",
             "seed.mainnet.achownodes.org.",
         ],
-        Network::Testnet => &[
-            "testnet-seed.bitcoin.jonasschnelli.ch.",
-            "seed.tbtc.petertodd.net.",
-            "testnet-seed.bluematt.me.",
-            "seed.testnet.achownodes.org.",
-        ],
-        Network::Signet => &[
-            "seed.signet.bitcoin.sprovoost.nl.",
-            "seed.signet.achownodes.org.",
-        ],
-        Network::Testnet4 => &[
-            "seed.testnet4.bitcoin.sprovoost.nl.",
-            "seed.testnet4.wiz.biz.",
-        ],
-        Network::Testnet5 | Network::Regtest => &[],
+        Network::Regtest => &[],
     }
 }
 
@@ -92,10 +78,7 @@ pub fn dns_seeds(network: Network) -> &'static [&'static str] {
 fn fixed_seed_text(network: Network) -> &'static str {
     match network {
         Network::Mainnet => include_str!("../seeds/nodes_main.txt"),
-        Network::Testnet => include_str!("../seeds/nodes_test.txt"),
-        Network::Signet => include_str!("../seeds/nodes_signet.txt"),
-        Network::Testnet4 => include_str!("../seeds/nodes_testnet4.txt"),
-        Network::Testnet5 | Network::Regtest => "",
+        Network::Regtest => "",
     }
 }
 

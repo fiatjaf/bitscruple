@@ -26,7 +26,6 @@ fn header(h: u32, prev_fk: Fk, prev_hash: Option<[u8; 32]>) -> HeaderRecord {
 #[test]
 fn thin_compose_matches_engine_outs_without_parents() {
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
     // Reuse the P2WPKH→P2TR spend from the walk test via a tiny local chain.
     use bitcoin::hashes::hash160;
     use bitcoin::secp256k1::SecretKey;
@@ -88,7 +87,7 @@ fn thin_compose_matches_engine_outs_without_parents() {
     )
     .unwrap();
 
-    let naive = rbitcoin_query::tweaks_for_height(&q, &params, Height(1)).unwrap();
+    let naive = rbitcoin_query::tweaks_for_height(&q, Height(1)).unwrap();
     let t = naive.get(&spend_txid).unwrap();
     let spend_fk = q.block_tx_fks(Height(1)).unwrap()[0];
     let (_rec, _ins, outs) = q.store().get_tx_full(spend_fk).unwrap();
@@ -112,12 +111,10 @@ fn thin_compose_matches_engine_outs_without_parents() {
 #[test]
 fn tweaks_for_height_unknown_is_empty() {
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
-    assert!(rbitcoin_query::tweaks_for_height(&q, &params, Height(0))
+    assert!(rbitcoin_query::tweaks_for_height(&q, Height(0))
         .unwrap()
         .is_empty());
-    let main = ChainParams::mainnet();
-    assert!(rbitcoin_query::tweaks_for_height(&q, &main, Height(100))
+    assert!(rbitcoin_query::tweaks_for_height(&q, Height(100))
         .unwrap()
         .is_empty());
 }
@@ -244,12 +241,11 @@ fn seal_tweaks(q: &Query, through: u32) {
 /// middle txout but not its seqsigwit.
 fn pin_tweaks_agree_and_thin_serve_skips_fat_witness(
     q: &Query,
-    params: &ChainParams,
     keys: &SpKeys,
     a: [u8; 32],
     b: [u8; 32],
 ) {
-    let naive = rbitcoin_query::tweaks_for_height(q, params, Height(1)).unwrap();
+    let naive = rbitcoin_query::tweaks_for_height(q, Height(1)).unwrap();
     assert_eq!(naive.len(), 2, "the OP_TRUE spend is not eligible");
     let fks = q.block_tx_fks(Height(1)).unwrap();
     let wire_a = q.reconstruct_tx(fks[0]).unwrap();
@@ -292,7 +288,7 @@ fn pin_tweaks_agree_and_thin_serve_skips_fat_witness(
         read < mid_seqsigwit,
         "the fat seqsigwit stays out (read={read} seqsigwit={mid_seqsigwit})"
     );
-    let indexed = rbitcoin_query::tweaks_at_height(q, params, Height(1)).unwrap();
+    let indexed = rbitcoin_query::tweaks_at_height(q, Height(1)).unwrap();
     for txid in [a, b] {
         assert_eq!(indexed[&txid].tweak, naive[&txid].tweak);
         assert_eq!(indexed[&txid].output_pubkeys, naive[&txid].output_pubkeys);
@@ -377,7 +373,6 @@ fn pin_thin_range_limits_and_hole(q: &Query, a: [u8; 32], c: [u8; 32]) {
 #[test]
 fn sp_tweaks_confirm_life() {
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
     let keys = sp_keys();
     q.set_sptweaks_enabled(true, Height(0)).unwrap();
     let sig_wit = || vec![vec![0u8; 64], keys.pubkey.clone()];
@@ -454,7 +449,7 @@ fn sp_tweaks_confirm_life() {
     );
     seal_tweaks(&q, 2);
 
-    pin_tweaks_agree_and_thin_serve_skips_fat_witness(&q, &params, &keys, a, b);
+    pin_tweaks_agree_and_thin_serve_skips_fat_witness(&q, &keys, a, b);
     pin_thin_range_limits_and_hole(&q, a, c);
 
     let spend_a1 = sp_spend(

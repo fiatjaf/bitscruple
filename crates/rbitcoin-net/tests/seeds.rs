@@ -994,28 +994,19 @@ fn dns_seeds_ports_x_filter_and_socks_dests() {
         "x809.seed.mainnet.achownodes.org."
     );
     assert_eq!(
-        dns_seed_query_host("seed.signet.bitcoin.sprovoost.nl", bits),
-        "x809.seed.signet.bitcoin.sprovoost.nl"
+        dns_seed_query_host("seed.bitcoin.sprovoost.nl", bits),
+        "x809.seed.bitcoin.sprovoost.nl"
     );
 
     // X-filter before unfiltered + pick_seed_results.
     let names = seed_lookup_names(Network::Mainnet);
     assert_eq!(names[0][0], "x809.dnsseed.bluematt.me.");
     assert_eq!(names[0][1], "dnsseed.bluematt.me.");
-    for n in [
-        Network::Mainnet,
-        Network::Testnet,
-        Network::Signet,
-        Network::Testnet4,
-    ] {
-        let pairs = seed_lookup_names(n);
-        assert_eq!(pairs.len(), dns_seeds(n).len());
-        for (pair, seed) in pairs.iter().zip(dns_seeds(n)) {
-            assert_eq!(pair, &[format!("x809.{seed}"), seed.to_string()]);
-        }
+    assert_eq!(names.len(), dns_seeds(Network::Mainnet).len());
+    for (pair, seed) in names.iter().zip(dns_seeds(Network::Mainnet)) {
+        assert_eq!(pair, &[format!("x809.{seed}"), seed.to_string()]);
     }
     assert!(seed_lookup_names(Network::Regtest).is_empty());
-    assert!(seed_lookup_names(Network::Testnet5).is_empty());
 
     let (x, plain) = (addr(1), addr(2));
     assert_eq!(pick_seed_results(&[x], &[plain]), vec![x]);
@@ -1026,8 +1017,6 @@ fn dns_seeds_ports_x_filter_and_socks_dests() {
     // Default P2P/RPC ports, regtest emptiness, and SOCKS hostname preservation.
     for (n, p2p, rpc) in [
         (Network::Mainnet, 8333, 8332),
-        (Network::Testnet, 18333, 18332),
-        (Network::Signet, 38333, 38332),
         (Network::Regtest, 18444, 18443),
     ] {
         assert_eq!(default_port(n), p2p);
@@ -1040,13 +1029,7 @@ fn dns_seeds_ports_x_filter_and_socks_dests() {
 
 #[test]
 fn dns_seeds_socks_dests_and_core_lists() {
-    for n in [
-        Network::Mainnet,
-        Network::Testnet,
-        Network::Signet,
-        Network::Testnet4,
-        Network::Regtest,
-    ] {
+    for n in [Network::Mainnet, Network::Regtest] {
         let dests = socks_dns_seed_dests(n);
         assert_eq!(dests.len(), dns_seeds(n).len());
         for ((host, port), want) in dests.iter().zip(dns_seeds(n)) {
@@ -1069,73 +1052,23 @@ fn dns_seeds_socks_dests_and_core_lists() {
             "seed.mainnet.achownodes.org.",
         ]
     );
-    assert_eq!(
-        dns_seeds(Network::Testnet),
-        [
-            "testnet-seed.bitcoin.jonasschnelli.ch.",
-            "seed.tbtc.petertodd.net.",
-            "testnet-seed.bluematt.me.",
-            "seed.testnet.achownodes.org.",
-        ]
-    );
-    assert_eq!(
-        dns_seeds(Network::Signet),
-        [
-            "seed.signet.bitcoin.sprovoost.nl.",
-            "seed.signet.achownodes.org.",
-        ]
-    );
-    assert_eq!(
-        dns_seeds(Network::Testnet4),
-        [
-            "seed.testnet4.bitcoin.sprovoost.nl.",
-            "seed.testnet4.wiz.biz.",
-        ]
-    );
     let removed = [
         "seed.bitcoin.sipa.be",
-        "seed.testnet.bitcoin.sprovoost.nl",
         "seed.bitcoinstats.com",
         "dnsseed.bitcoin.dashjr-list-of-p2p-nodes.us",
-        "testnet-seed.bitcoin.schildbach.de",
     ];
-    for n in [Network::Mainnet, Network::Testnet, Network::Signet] {
-        for host in dns_seeds(n) {
-            assert!(
-                !removed.contains(&host.trim_end_matches('.')),
-                "{n}: {host}"
-            );
-        }
+    for host in dns_seeds(Network::Mainnet) {
+        assert!(!removed.contains(&host.trim_end_matches('.')), "{host}");
     }
 }
 
 #[test]
-fn fixed_seeds_are_core_v32_tables() {
+fn fixed_seeds_are_core_v32_table() {
     use bitcoin::hashes::{sha256, Hash};
-    for (file, bytes, want) in [
-        (
-            "nodes_main.txt",
-            include_bytes!("../seeds/nodes_main.txt").as_slice(),
-            "9607d27cd55aaff7422213f57f2797acedc65a34b0c018c7f57f274c2ca88dcb",
-        ),
-        (
-            "nodes_test.txt",
-            include_bytes!("../seeds/nodes_test.txt").as_slice(),
-            "b2b359f05c3965811ee34a2594d49984e74b164007ffb2221c8a572db033f110",
-        ),
-        (
-            "nodes_signet.txt",
-            include_bytes!("../seeds/nodes_signet.txt").as_slice(),
-            "1544288fcd05ebf48d7c1a8df2e39e3d20958ebac6b9a5b825b74fcd733ed075",
-        ),
-        (
-            "nodes_testnet4.txt",
-            include_bytes!("../seeds/nodes_testnet4.txt").as_slice(),
-            "6def93c209a371b7e34ebdd66cf6bd38f8e3ec4938a9e0627dce8b362b91b462",
-        ),
-    ] {
-        assert_eq!(sha256::Hash::hash(bytes).to_string(), want, "{file}");
-    }
+    assert_eq!(
+        sha256::Hash::hash(include_bytes!("../seeds/nodes_main.txt")).to_string(),
+        "9607d27cd55aaff7422213f57f2797acedc65a34b0c018c7f57f274c2ca88dcb"
+    );
     let main: Vec<NetAddr> = fixed_seeds(Network::Mainnet).collect();
     assert_eq!(per_net(main.iter().copied()), [512, 512, 512, 512, 9]);
     for want in [
@@ -1151,36 +1084,7 @@ fn fixed_seeds_are_core_v32_tables() {
         .iter()
         .all(|a| a.port() == 8333 || matches!(a, NetAddr::I2p { port: 0, .. })));
 
-    for (network, counts, samples) in [
-        (
-            Network::Testnet,
-            [67, 37, 76, 6, 4],
-            &["3.253.163.14:18333"][..],
-        ),
-        (
-            Network::Signet,
-            [75, 57, 72, 7, 3],
-            &["2uqd5pbaxn26o7fl7nqtm2khetqocislppxtxrpqg55wtbcqdrf2y5qd.onion:38333"][..],
-        ),
-        (
-            Network::Testnet4,
-            [56, 55, 78, 14, 4],
-            &[
-                "3.234.184.245:48333",
-                "2sltzrq7ts5t4il5nimp75og2jksbwdjmgbdykz5ljeoqrxemzlakeyd.onion:48333",
-                "[fc10:efa7:ca6:1548:f8c:6bb9:1cc4:63ae]:48333",
-            ][..],
-        ),
-    ] {
-        let rows: Vec<NetAddr> = fixed_seeds(network).collect();
-        assert_eq!(per_net(rows.iter().copied()), counts, "{network}");
-        for want in samples {
-            assert!(rows.contains(&net_addr(want)), "{network} lacks {want}");
-        }
-    }
     assert_eq!(fixed_seeds(Network::Regtest).count(), 0);
-    assert!(dns_seeds(Network::Testnet5).is_empty());
-    assert_eq!(fixed_seeds(Network::Testnet5).count(), 0);
 }
 
 #[test]

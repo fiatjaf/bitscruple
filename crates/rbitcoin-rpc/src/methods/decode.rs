@@ -1,11 +1,11 @@
 use super::descriptor::{bare_multisig, p2pk_key, wsh_multi_descriptor};
 use super::*;
-use bitcoin::address::{AddressType, NetworkUnchecked};
 use bitcoin::hashes::Hash;
 use bitcoin::opcodes::all::OP_NOP10;
 use bitcoin::script::Instruction;
 use bitcoin::secp256k1::constants::PUBLIC_KEY_SIZE;
 use bitcoin::{Address, Network as BtcNetwork, Script, ScriptBuf, WPubkeyHash};
+use rbitcoin_consensus::address::{self, AddressError};
 use rbitcoin_consensus::policy::is_unspendable;
 use rbitcoin_consensus::script::interpreter::{is_op_success, MAX_SCRIPT_ELEMENT_SIZE};
 use rbitcoin_primitives::{P2PKH_PREFIX, P2PKH_SUFFIX};
@@ -117,49 +117,41 @@ fn is_compressed(key: &[u8]) -> bool {
 
 /// Core `DecodeDestination`. Core `DecodeBase58` skips leading and trailing
 /// whitespace (`IsSpace`), so a base58 address may carry it. Bech32 may not.
-pub fn parse_address(s: &str) -> Option<Address<NetworkUnchecked>> {
+pub fn parse_address(s: &str, network: BtcNetwork) -> Result<ScriptBuf, AddressError> {
     let base58 = s.trim_matches([' ', '\x0c', '\n', '\r', '\t', '\x0b']);
     if base58.len() != s.len() && bitcoin::base58::decode_check(base58).is_ok() {
-        return base58.parse().ok();
+        return address::decode(base58, network);
     }
-    s.parse().ok()
+    address::decode(s, network)
 }
 
 pub fn validateaddress(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
     params.reject_unknown(&["address"])?;
     let s = params.req_str(0, "address")?;
-    let Some(parsed) = parse_address(s) else {
+    let network = rpc_btc_network(ctx.network);
+    let decoded = parse_address(s, network)
+        .ok()
+        .and_then(|spk| Some((address::encode(&spk, network)?, spk)));
+    let Some((address, spk)) = decoded else {
         return Ok(json!({ "isvalid": false }));
     };
-    let addr = match parsed.require_network(rpc_btc_network(ctx.network)) {
-        Ok(a) => a,
-        Err(_) => return Ok(json!({ "isvalid": false })),
-    };
-    let spk = addr.script_pubkey();
     let mut obj = json!({
         "isvalid": true,
-        "address": addr.to_string(),
-        "scriptPubKey": rbitcoin_primitives::hex_encode(spk.as_bytes() ),
-        "iswitness": addr.witness_program().is_some(),
+        "address": address,
+        "scriptPubKey": rbitcoin_primitives::hex_encode(spk.as_bytes()),
+        "iswitness": spk.is_witness_program(),
     });
+    let ty = TxoutType::of(&spk);
     // Core `DescribeAddressVisitor` omits isscript for an unknown witness version.
-    match addr.address_type() {
-        Some(AddressType::P2pkh | AddressType::P2wpkh) => obj["isscript"] = json!(false),
-        Some(AddressType::P2sh | AddressType::P2wsh | AddressType::P2tr | AddressType::P2a) => {
-            obj["isscript"] = json!(true)
-        }
-        Some(_) | None => {}
+    if ty != TxoutType::WitnessUnknown {
+        let key_hash = matches!(ty, TxoutType::PubKeyHash | TxoutType::WitnessV0KeyHash);
+        obj["isscript"] = json!(!key_hash);
     }
     // Core omits witness_version / witness_program for pay-to-anchor.
-    if addr.address_type() != Some(AddressType::P2a) {
-        if let Some(wp) = addr.witness_program() {
-            if let Some(m) = obj.as_object_mut() {
-                m.insert("witness_version".into(), json!(wp.version().to_num()));
-                m.insert(
-                    "witness_program".into(),
-                    json!(rbitcoin_primitives::hex_encode(wp.program().as_bytes())),
-                );
-            }
+    if ty != TxoutType::Anchor {
+        if let Some(version) = spk.witness_version() {
+            obj["witness_version"] = json!(version.to_num());
+            obj["witness_program"] = json!(rbitcoin_primitives::hex_encode(&spk.as_bytes()[2..]));
         }
     }
     Ok(obj)

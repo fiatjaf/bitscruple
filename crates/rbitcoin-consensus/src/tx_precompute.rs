@@ -705,16 +705,6 @@ pub fn block_wire_len_from_pres(n_tx: usize, pres: &[TxPrecompute]) -> usize {
     80 + VarInt(n_tx as u64).size() + pres.iter().map(|p| p.total_size).sum::<usize>()
 }
 
-/// SHA256d of `tx` encoded without witness data.
-pub(crate) fn txid(tx: &Transaction) -> [u8; 32] {
-    let mut eng = Sha256Engine::new();
-    enc(&mut eng, &tx.version);
-    enc(&mut eng, &tx.input);
-    enc(&mut eng, &tx.output);
-    enc(&mut eng, &tx.lock_time);
-    eng.finish_double()
-}
-
 #[doc(hidden)]
 pub fn enc(eng: &mut Sha256Engine, v: &(impl Encodable + ?Sized)) -> usize {
     v.consensus_encode(&mut bitcoin::io::FromStd::new(eng))

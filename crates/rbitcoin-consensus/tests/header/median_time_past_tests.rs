@@ -99,7 +99,6 @@ fn mainnet_retarget_32256_matches_core_compact() {
         1_262_152_739,
         Some(PeriodFirst {
             time: 1_261_130_161,
-            bits: CompactTarget::from_consensus(0x1d00_ffff),
         }),
         |_| None,
     );
@@ -131,10 +130,7 @@ fn retarget_clamps_timespan_and_caps_at_pow_limit() {
             CompactTarget::from_consensus(prev),
             prev_time,
             prev_time,
-            Some(PeriodFirst {
-                time: first,
-                bits: CompactTarget::from_consensus(prev),
-            }),
+            Some(PeriodFirst { time: first }),
             |_| None,
         )
     };
@@ -171,7 +167,8 @@ fn mtp_times_picks_middle_of_sorted() {
 
 #[test]
 fn next_work_bits_walks_back_past_min_difficulty() {
-    let params = ChainParams::testnet();
+    let mut params = ChainParams::mainnet();
+    params.btc.allow_min_difficulty_blocks = true;
     let limit = params.pow_limit.to_compact_lossy();
     let full = CompactTarget::from_consensus(0x1d00_eeee);
     assert_ne!(full, limit);
@@ -269,6 +266,7 @@ fn check_header_rejects_without_a_store() {
         bits: genesis.header.bits,
     };
     let mut child = genesis.header;
+    child.version = Version::from_consensus(4);
     child.time = parent.time + 1;
     let missing = check_header(
         &params,
@@ -470,17 +468,17 @@ fn check_header_version_and_future_time_regtest() {
     h.version = Version::from_consensus(1);
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
         h.time = 1_700_000_000;
-        let err = check_header_version_and_future_time(&params, Height(1), &h).unwrap_err();
+        let err = check_header_version_and_future_time(&h).unwrap_err();
         assert!(matches!(err, ConsensusError::BadVersion(1)), "{err:?}");
         h.version = Version::from_consensus(4);
         h.time = 1_700_000_000 + 3 * 60 * 60;
-        let err = check_header_version_and_future_time(&params, Height(1), &h).unwrap_err();
+        let err = check_header_version_and_future_time(&h).unwrap_err();
         assert!(
             matches!(err, ConsensusError::BadHeader(s) if s.contains("future")),
             "{err:?}"
         );
         h.time = 1_700_000_000 + 60 * 60;
-        check_header_version_and_future_time(&params, Height(1), &h).unwrap();
+        check_header_version_and_future_time(&h).unwrap();
     });
 }
 
@@ -491,9 +489,9 @@ fn h8_timestamp_exactly_two_hours_accepts_plus_one_rejects() {
     h.version = Version::from_consensus(4);
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
         h.time = 1_700_000_000 + 2 * 60 * 60;
-        check_header_version_and_future_time(&params, Height(1), &h).unwrap();
+        check_header_version_and_future_time(&h).unwrap();
         h.time = 1_700_000_000 + 2 * 60 * 60 + 1;
-        let err = check_header_version_and_future_time(&params, Height(1), &h).unwrap_err();
+        let err = check_header_version_and_future_time(&h).unwrap_err();
         assert!(
             matches!(err, ConsensusError::BadHeader(s) if s.contains("future")),
             "{err:?}"
@@ -502,43 +500,15 @@ fn h8_timestamp_exactly_two_hours_accepts_plus_one_rejects() {
 }
 
 #[test]
-fn h9_version_floors_at_bip34_66_65() {
-    let rt = ChainParams::regtest();
-    let mut h = rbitcoin_consensus::params::genesis_block(&rt).header;
+fn h9_version_is_at_least_4_from_the_start() {
+    let mut h = rbitcoin_consensus::params::genesis_block(&ChainParams::mainnet()).header;
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
         h.time = 1_700_000_000;
         h.version = Version::from_consensus(3);
-        let err = check_header_version_and_future_time(&rt, Height(1), &h).unwrap_err();
+        let err = check_header_version_and_future_time(&h).unwrap_err();
         assert!(matches!(err, ConsensusError::BadVersion(3)), "{err:?}");
         h.version = Version::from_consensus(4);
-        check_header_version_and_future_time(&rt, Height(1), &h).unwrap();
-    });
-
-    let main = ChainParams::mainnet();
-    let mut mh = rbitcoin_consensus::params::genesis_block(&main).header;
-    rbitcoin_consensus::clock::with_now(1_700_000_000, || {
-        mh.time = 1_700_000_000;
-        let bip34 = main.btc.bip34_height;
-        mh.version = Version::from_consensus(1);
-        check_header_version_and_future_time(&main, Height(bip34 - 1), &mh).unwrap();
-        let err = check_header_version_and_future_time(&main, Height(bip34), &mh).unwrap_err();
-        assert!(matches!(err, ConsensusError::BadVersion(1)), "{err:?}");
-        mh.version = Version::from_consensus(2);
-        check_header_version_and_future_time(&main, Height(bip34), &mh).unwrap();
-
-        let bip66 = main.btc.bip66_height;
-        mh.version = Version::from_consensus(2);
-        let err = check_header_version_and_future_time(&main, Height(bip66), &mh).unwrap_err();
-        assert!(matches!(err, ConsensusError::BadVersion(2)), "{err:?}");
-        mh.version = Version::from_consensus(3);
-        check_header_version_and_future_time(&main, Height(bip66), &mh).unwrap();
-
-        let bip65 = main.btc.bip65_height;
-        mh.version = Version::from_consensus(3);
-        let err = check_header_version_and_future_time(&main, Height(bip65), &mh).unwrap_err();
-        assert!(matches!(err, ConsensusError::BadVersion(3)), "{err:?}");
-        mh.version = Version::from_consensus(4);
-        check_header_version_and_future_time(&main, Height(bip65), &mh).unwrap();
+        check_header_version_and_future_time(&h).unwrap();
     });
 }
 
@@ -569,10 +539,7 @@ fn regtest_pow_overlay_follows_next_work() {
 
     // 144 boundary: regtest does not retarget, so the parent bits stand.
     // A pow-limit parent stays the pow limit, gap or not.
-    let first = Some(PeriodFirst {
-        time: t - 5,
-        bits: limit,
-    });
+    let first = Some(PeriodFirst { time: t - 5 });
     assert_eq!(at(&params, 144, overlay, 1, first), overlay);
     assert_eq!(at(&params, 144, limit, 1, first), limit);
     assert_eq!(at(&params, 144, limit, 10 * spacing, first), limit);
@@ -633,10 +600,7 @@ fn regtest_retarget_refuses_a_period_the_clamp_cannot_carry() {
         hard.apply_regtest_retarget(1, 4).unwrap();
         let mut prev = CompactTarget::from_consensus(start);
         for height in [8, 12, 16] {
-            let first = Some(PeriodFirst {
-                time: t,
-                bits: prev,
-            });
+            let first = Some(PeriodFirst { time: t });
             prev = next_work_bits(&hard, height, prev, t, t + 1, first, |_| None).unwrap();
             assert_eq!(prev.to_consensus(), 0x0104_0000, "{start:#x} at {height}");
         }
@@ -649,10 +613,7 @@ fn regtest_retarget_refuses_a_period_the_clamp_cannot_carry() {
     // Height 8 is the second boundary, so it retargets; the whole period
     // landed in one second, and one with a parent older than its first block.
     for first_time in [t, t + 1] {
-        let first = Some(PeriodFirst {
-            time: first_time,
-            bits: prev,
-        });
+        let first = Some(PeriodFirst { time: first_time });
         let bits = next_work_bits(&params, 8, prev, t, t + 1, first, |_| None).unwrap();
         assert_ne!(bits.to_consensus(), 0, "first at {first_time}");
         let step = difficulty_float(bits.to_consensus()) / difficulty_float(prev.to_consensus());
@@ -668,39 +629,15 @@ fn regtest_retarget_clamps_an_easy_base_and_a_tiny_result() {
     let easy = params.pow_limit.to_compact_lossy();
     assert!(Target::from_compact(easy) > ret.ceiling);
     let t = 1_000_000u32;
-    let clamped = retarget_bits(
-        &params,
-        easy,
-        t + 4,
-        PeriodFirst {
-            time: t,
-            bits: easy,
-        },
-    );
+    let clamped = retarget_bits(&params, easy, t + 4, PeriodFirst { time: t });
     assert!(Target::from_compact(clamped) <= ret.ceiling);
     // Four times the target timespan is the retarget cap, so this easy base
     // comes back as the ceiling compact.
-    let stretched = retarget_bits(
-        &params,
-        easy,
-        t + 1_000,
-        PeriodFirst {
-            time: t,
-            bits: easy,
-        },
-    );
+    let stretched = retarget_bits(&params, easy, t + 1_000, PeriodFirst { time: t });
     assert_eq!(stretched, ret.ceiling.to_compact_lossy());
 
     let floor_bits = ret.floor.to_compact_lossy();
-    let sunk = retarget_bits(
-        &params,
-        floor_bits,
-        t,
-        PeriodFirst {
-            time: t + 100,
-            bits: floor_bits,
-        },
-    );
+    let sunk = retarget_bits(&params, floor_bits, t, PeriodFirst { time: t + 100 });
     assert!(Target::from_compact(sunk) >= ret.floor);
     assert_ne!(sunk.to_consensus(), 0);
 }
