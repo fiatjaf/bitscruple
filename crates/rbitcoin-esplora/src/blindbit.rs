@@ -324,7 +324,7 @@ pub fn still_confirmed(query: &Query, block: &ServedBlock) -> Result<(), QueryEr
     }
 }
 
-/// Thin rows at a served height. The index starts at Taproot activation,
+/// Thin rows at a served height. The index starts at block 1,
 /// so an earlier height is not indexed.
 #[allow(clippy::result_large_err)] // axum Response, as in handlers
 pub fn thin_rows(
@@ -503,7 +503,7 @@ pub struct BlockSpElements {
 /// parent txout is read, so a spend's script is unknown and every spent
 /// outpoint is hashed, not only P2TR ones as BlindBit does. spdk tests its
 /// own outpoints for membership, which a superset still answers. Below the
-/// tweak index origin (Taproot activation on mainnet) no output can be a
+/// tweak index origin (block 1) no output can be a
 /// silent payment, so both sets are empty and nothing is read.
 pub fn block_sp_elements(
     query: &Query,

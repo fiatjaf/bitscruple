@@ -35,7 +35,11 @@ pub const HEADERS_RESPONSE_TIME_SECS: u64 = 120;
 #[deny(clippy::wildcard_enum_match_arm)]
 pub fn outbound_msg_bytes(msg: &NetworkMessage) -> usize {
     match msg {
-        NetworkMessage::Headers(h) => h.len().saturating_mul(81),
+        NetworkMessage::Headers(h) => {
+            // A merge-mining proof is about 1 kB.
+            let proof = rbitcoin_consensus::sidechain::get().map_or(0, |_| 1_000);
+            h.len().saturating_mul(81 + proof)
+        }
         NetworkMessage::Inv(v) | NetworkMessage::NotFound(v) | NetworkMessage::GetData(v) => {
             v.len().saturating_mul(36)
         }

@@ -319,13 +319,9 @@ Default is **off**; there is no plaintext mode.
 
 `--sv2-tp-listen` needs one of the authority flags. At startup the node logs `sv2 TP on ADDR (authority pubkey KEY)`. KEY is in the SRI `key-utils` base58check form (`9b…`); configure it as the TP authority public key in the client. No templates are sent while the node is in IBD.
 
-The template time is `next_block_mintime`: above the tip median, with the BIP94 and BIP54 floors applied on every network.
+The template time is `next_block_mintime`: above the tip median, with Core's BIP94 floor and the BIP54 floor applied on every network.
 
-On testnet5 `NewTemplate` carries the coinbase BIP 54 requires: `coinbase_tx_locktime` is the height before the block's and `coinbase_tx_input_sequence` is `0xfffffffe`. Every other network sends locktime 0 and a final sequence.
-
-On testnet3 and testnet4, `SetNewPrevHash` carries nBits for that previous hash and `NewTemplate` has no bits field. A solution whose time rolls past the previous block by two target spacings needs the minimum-difficulty bits. Those bits are inside the header hash, so the session drops the solution before `accept_block` (`submit_solution_past_the_min_diff_gap_is_dropped`).
-
-Mainnet and signet bits depend only on the previous hash.
+`NewTemplate` sends locktime 0 and a final sequence.
 
 At most 8 sessions run at once, and by default at most 4 from one netgroup (IPv4 `/16`, IPv6 `/32`, also under `--asmap`; `127.0.0.1` and `::1` are two netgroups).
 
@@ -377,7 +373,7 @@ Optional HTTP JSON-RPC subset (default **off**). TCP and the unix socket each ha
 
 `--rpc-socket PATH` binds that socket at PATH instead, mode **0660**, so a client in rbitcoin's group can connect without traversing the `0700` datadir.
 
-`--rpc-listen` adds TCP on `127.0.0.1:<network port>` when ADDR is omitted (mainnet 8332, testnet 18332, testnet4 48332, testnet5 18352, signet 38332, regtest 18443).
+`--rpc-listen` adds TCP on `127.0.0.1:<network port>` when ADDR is omitted (mainnet 8332, regtest 18443).
 
 TCP auth is `Authorization: Bearer` from `{datadir}/rpc.token` (0600). Group or world bits refuse startup. Delete that file and start again so the node mints a new token. chmod 0600 keeps the same secret. Plus optional Core cookie HTTP Basic from `--rpc-cookie-file PATH`.
 

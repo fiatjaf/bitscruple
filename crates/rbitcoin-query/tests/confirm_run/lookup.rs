@@ -83,7 +83,6 @@ fn archived_stamp_matches_shared_helper_on_skeleton() {
     };
     let stamp = stamp_parent_pin_archived(
         &q,
-        &params,
         std::slice::from_ref(&meta),
         &[std::sync::Arc::new(spend_block(parent_txid))],
         None,
@@ -102,7 +101,6 @@ fn archived_stamp_matches_shared_helper_on_skeleton() {
     assert_eq!(stamp.resolved.get(&parent_txid), Some(&88));
     let empty_wire = stamp_parent_pin_archived(
         &q,
-        &params,
         std::slice::from_ref(&meta),
         &[std::sync::Arc::new(spend_block(parent_txid))],
         None,

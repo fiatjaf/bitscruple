@@ -193,10 +193,6 @@ fn plain_regtest(params: &ChainParams) -> bool {
     params.network == base.network
         && params.genesis_hash == base.genesis_hash
         && params.pow_limit == base.pow_limit
-        && params.signet_challenge.is_none()
-        && params.bip34_hash.is_none()
-        && params.csv_height() == base.csv_height()
-        && params.segwit_height() == base.segwit_height()
         && params.subsidy_halving_interval() == base.subsidy_halving_interval()
         && params.no_pow_retargeting() == base.no_pow_retargeting()
         && params.allow_min_difficulty_blocks() == base.allow_min_difficulty_blocks()

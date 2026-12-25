@@ -8,7 +8,7 @@
 //! `historicalMode=false` omits confirmed-spent P2TR outs.
 //! Serve-time `--sptweaks-dust` omits P2TR outs with `value <=` the floor.
 
-use rbitcoin_consensus::{ChainParams, TxTweak};
+use rbitcoin_consensus::TxTweak;
 use rbitcoin_primitives::Height;
 use rbitcoin_query::tweaks_for_height;
 use rbitcoin_query::{Query, ThinTweakRangeLimits, ThinTweakRow};
@@ -77,14 +77,12 @@ pub fn last_height(start: u32, count: u32, tip: Option<u32>) -> Option<u32> {
 /// Cake height map as JSON text (no `serde_json::Value` tree).
 pub fn height_map_json(
     query: &Query,
-    chain: &ChainParams,
     h: u32,
     cut_through: bool,
     min_dust: u64,
 ) -> Result<String, String> {
     height_map_json_with_tip(
         query,
-        chain,
         h,
         query.tip_height().map(|t| t.0),
         cut_through,
@@ -96,13 +94,12 @@ pub fn height_map_json(
 #[doc(hidden)]
 pub fn height_map_json_with_tip(
     query: &Query,
-    chain: &ChainParams,
     h: u32,
     tip: Option<u32>,
     cut_through: bool,
     min_dust: u64,
 ) -> Result<String, String> {
-    if tip.is_none_or(|t| h > t) || !chain.taproot_active_at(h) {
+    if tip.is_none_or(|t| h > t) {
         return Ok(empty_height_json(h));
     }
     let limits = ThinTweakRangeLimits {
@@ -132,8 +129,7 @@ pub fn height_map_json_with_tip(
             }
         },
         Ok(_) => {
-            let mut tweaks =
-                tweaks_for_height(query, chain, Height(h)).map_err(|e| e.to_string())?;
+            let mut tweaks = tweaks_for_height(query, Height(h)).map_err(|e| e.to_string())?;
             if cut_through {
                 retain_unspent_taproot(query, Height(h), &mut tweaks)?;
             }
@@ -156,12 +152,11 @@ fn encode_height_map(h: u32, tweaks: &BTreeMap<[u8; 32], TxTweak>, min_dust: u64
 /// Electrum notify line for one height (json-rpc wrapper + newline not included).
 pub fn height_notify_json(
     query: &Query,
-    chain: &ChainParams,
     h: u32,
     cut_through: bool,
     min_dust: u64,
 ) -> Result<String, String> {
-    let map = height_map_json(query, chain, h, cut_through, min_dust)?;
+    let map = height_map_json(query, h, cut_through, min_dust)?;
     Ok(wrap_height_notify(&map))
 }
 
@@ -200,7 +195,6 @@ pub struct NotifyWave {
 /// height only (`consumed == 1`).
 pub fn first_subscribe_wave(
     query: &Query,
-    chain: &ChainParams,
     start: u32,
     last: u32,
     limits: ThinTweakRangeLimits,
@@ -213,17 +207,10 @@ pub fn first_subscribe_wave(
             consumed: 1,
         });
     }
-    if !chain.taproot_active_at(start) {
-        return Ok(FirstWave {
-            result_json: empty_height_json(start),
-            rest_notifies: Vec::new(),
-            consumed: 1,
-        });
-    }
     let thin = load_thin_batch(query, start, last, limits)?;
     if thin.is_empty() {
         return Ok(FirstWave {
-            result_json: height_map_json(query, chain, start, limits.cut_through, min_dust)?,
+            result_json: height_map_json(query, start, limits.cut_through, min_dust)?,
             rest_notifies: Vec::new(),
             consumed: 1,
         });
@@ -241,29 +228,12 @@ pub fn first_subscribe_wave(
     })
 }
 
-/// Pre-taproot empty notifies per write (no store). Mainnet genesis→origin
-/// is ~700k heights; one flush per height is the 10/s-class path. One notify
-/// carries up to this many empty height keys (Cake `fromJson` last key = progress).
-pub const EMPTY_WAVE_HEIGHTS: u32 = 1024;
-
-/// Inclusive last height of a pre-taproot empty wave, if `start` is below
-/// taproot. `None` when taproot is already active at `start` (incl. regtest).
-pub fn pre_taproot_wave_last(start: u32, last: u32, taproot_h: u32) -> Option<u32> {
-    if start >= taproot_h {
-        return None;
-    }
-    let cap = start.saturating_add(EMPTY_WAVE_HEIGHTS.saturating_sub(1));
-    Some(last.min(taproot_h.saturating_sub(1)).min(cap))
-}
-
 /// One subscribe wave of notify lines starting at `start`.
 ///
-/// Pre-taproot: one notify whose params map has every empty height in the
-/// wave (Cake last-key progress). Indexed: thin batch, one line per height.
+/// Indexed: thin batch, one line per height.
 /// Hole: one naive/thin height.
 pub fn remaining_notify_lines(
     query: &Query,
-    chain: &ChainParams,
     start: u32,
     last: u32,
     limits: ThinTweakRangeLimits,
@@ -275,19 +245,11 @@ pub fn remaining_notify_lines(
             consumed: 0,
         });
     }
-    if let Some(end) = pre_taproot_wave_last(start, last, chain.taproot_height()) {
-        let consumed = end.saturating_sub(start).saturating_add(1);
-        return Ok(NotifyWave {
-            lines: vec![wrap_height_notify(&empty_heights_json(start, end))],
-            consumed,
-        });
-    }
     let thin = load_thin_batch(query, start, last, limits)?;
     if thin.is_empty() {
         return Ok(NotifyWave {
             lines: vec![height_notify_json(
                 query,
-                chain,
                 start,
                 limits.cut_through,
                 min_dust,

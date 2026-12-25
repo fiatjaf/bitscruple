@@ -2542,36 +2542,6 @@ async fn witness_mutated_block_and_cmpct_reject_then_accept_honest() {
     }
 }
 
-/// Core `NewPoWValidBlock` sends no compact block while segwit is not
-/// active at the block's height. The same block is sent once it is.
-#[tokio::test]
-async fn compact_relay_waits_for_segwit_height() {
-    let (_dir, mut hub) = open_genesis_announce("relay-segwit-gate", true);
-    hub.params
-        .apply_test_activation_height("segwit", 2)
-        .unwrap();
-    let block = hb_tip_child(&hub);
-    let hash = block.block_hash();
-    let peers = rbitcoin_net::peers::PeerHub::new();
-    let (_target, mut target_rx) = hb_relay_target(&peers, &hub, 18501);
-    let from = outbound_test_peer(&peers, 18502);
-
-    relay_new_pow_valid_block(&hub, &block, Some(from.as_ref())).await;
-    assert!(
-        !sent_cmpct(&sent(&mut target_rx), hash),
-        "no compact block before segwit is active at its height"
-    );
-
-    hub.params
-        .apply_test_activation_height("segwit", 1)
-        .unwrap();
-    relay_new_pow_valid_block(&hub, &block, Some(from.as_ref())).await;
-    assert!(
-        sent_cmpct(&sent(&mut target_rx), hash),
-        "the same block is sent once segwit is active at its height"
-    );
-}
-
 /// Polls `send` once with every decode permit held. Its only await before
 /// the build is the reconstruct permit, so `Pending` means it waits there.
 async fn build_parked<F: std::future::Future>(mut send: std::pin::Pin<&mut F>) -> bool {
@@ -2604,9 +2574,9 @@ async fn hb_relay_aborts_when_chain_changes_during_build() {
         let hash = block.block_hash();
         let peers = rbitcoin_net::peers::PeerHub::new();
         let (_target, mut target_rx) = hb_relay_target(&peers, &hub, port);
-        let (targets, height) = hb_relay_targets(&hub, &peers, &block, None).expect("offered");
+        let targets = hb_relay_targets(&hub, &peers, &block, None).expect("offered");
         let held = hold_decode_permits().await;
-        let mut send = std::pin::pin!(hb_relay_send(&hub, &block, height, targets));
+        let mut send = std::pin::pin!(hb_relay_send(&hub, &block, targets));
         assert!(
             build_parked(send.as_mut()).await,
             "{tag}: the build waits for a decode permit"
@@ -2659,8 +2629,8 @@ async fn hb_relay_owner_dropped_unstages_the_body() {
     let hash = block.block_hash();
     let peers = rbitcoin_net::peers::PeerHub::new();
     let (_target, mut target_rx) = hb_relay_target(&peers, &hub, 18506);
-    let (targets, height) = hb_relay_targets(&hub, &peers, &block, None).expect("offered");
-    let staged = hb_relay_send(&hub, &block, height, targets).await;
+    let targets = hb_relay_targets(&hub, &peers, &block, None).expect("offered");
+    let staged = hb_relay_send(&hub, &block, targets).await;
     assert!(sent_cmpct(&sent(&mut target_rx), hash));
     assert!(hub.cache.has_servable(&hash), "staged for getblocktxn");
     drop(staged);

@@ -210,9 +210,10 @@ fn validate_header_genesis_and_bad_prev() {
 }
 
 #[test]
-fn testnet_min_difficulty_after_20_minute_gap() {
+fn min_difficulty_after_20_minute_gap() {
     let (dir, q) = temp_q();
-    let params = ChainParams::testnet();
+    let mut params = ChainParams::mainnet();
+    params.btc.allow_min_difficulty_blocks = true;
     assert!(params.allow_min_difficulty_blocks());
     let (h0, ta0) = coinbase(0, Fk::NULL, None);
     let prev_fk = q.connect_block(Height(0), &h0, &[ta0]).unwrap();
@@ -252,7 +253,8 @@ fn next_block_mintime_skips_period_last_floor_when_period_is_one() {
     let (h0, ta0) = coinbase(0, Fk::NULL, None);
     q.connect_block(Height(0), &h0, &[ta0]).unwrap();
     let span = 14 * 24 * 60 * 60;
-    let params = ChainParams::custom_signet(bitcoin::ScriptBuf::new(), span).unwrap();
+    let mut params = ChainParams::mainnet();
+    params.btc.pow_target_spacing = span;
     assert_eq!(params.difficulty_adjustment_interval(), 1);
     let mint = next_block_mintime(&q, &params, Height(0)).unwrap();
     assert!(mint >= h0.timestamp);

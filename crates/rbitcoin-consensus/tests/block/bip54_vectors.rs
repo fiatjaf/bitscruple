@@ -60,12 +60,14 @@ fn verdict(case: &Value) -> (bool, &str) {
     )
 }
 
-/// Check `new` on top of `chain` (genesis first) the way confirm does.
+/// Check `new` on top of `chain` (genesis first) the way confirm does. They
+/// are early mainnet headers, whose version is too low here.
 fn extend(
     params: &ChainParams,
     chain: &mut Vec<Header>,
     new: &[Header],
 ) -> Result<(), ConsensusError> {
+    let _guard = rbitcoin_consensus::TrustCollect::enter();
     for header in new {
         let height = chain.len() as u32;
         let parent = chain.last().map(|p| ParentHeader {
@@ -90,6 +92,13 @@ fn extend(
             first,
             |h| chain.get(h as usize).map(|x| x.bits),
         )?;
+        let faults = rbitcoin_consensus::drain_warnings();
+        if let Some((_, fault)) = faults
+            .into_iter()
+            .find(|(_, fault)| !matches!(fault, ConsensusError::BadVersion(1)))
+        {
+            return Err(fault);
+        }
         chain.push(*header);
     }
     Ok(())
@@ -257,11 +266,7 @@ fn bip54_rules_are_off_without_the_switch() {
     let tx: Transaction = hex(&case["tx"]);
     let spent: Vec<TxOut> = rows(&case["spent_outputs"]).iter().map(hex).collect();
     let total = |bip54: bool| -> u64 {
-        let rules = SpendSigopRules {
-            bip16: true,
-            witness: true,
-            bip54,
-        };
+        let rules = SpendSigopRules { bip54 };
         tx.input
             .iter()
             .zip(&spent)

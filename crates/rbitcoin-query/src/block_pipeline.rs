@@ -116,8 +116,8 @@ pub struct AssembleMeters {
 /// for the coinbase subsidy check. `tx_fees` is one satoshi fee per tx
 /// (coinbase is 0) for the `txstat` stamp. `meters` is flushed by the caller.
 ///
-/// `prev_mtp` / `block_hash` / `bip16_active` must be computed **once** by the
-/// caller (assemble_run header window) — no re-walk of headers and no rehash.
+/// `prev_mtp` must be computed **once** by the caller (assemble_run header
+/// window) — no re-walk of headers.
 ///
 /// `wire`: when `Some`, script jobs share that Arc (no `Transaction` clone).
 /// When `None` (unit-test connect), jobs own a deep clone of each non-cb tx.
@@ -133,8 +133,6 @@ pub fn assemble_block_prevouts(
     spend_edges: &crate::SpendEdges,
     create_txids: &[[u8; 32]],
     prev_mtp: u32,
-    block_hash: &[u8; 32],
-    bip16_active: bool,
     wire: Option<&Arc<Block>>,
     pres: Option<&Arc<[rbitcoin_consensus::TxPrecompute]>>,
     build_script_jobs: bool,
@@ -156,18 +154,7 @@ pub fn assemble_block_prevouts(
     ConfirmError,
 > {
     assemble_prevout_guards(block, archived_tx_fks, create_txids)?;
-    // Caller-supplied BIP16 must match hash+prev_mtp (no silent re-resolve).
-    debug_assert_eq!(
-        bip16_active,
-        rbitcoin_consensus::block::bip16_active_from_prev_mtp(
-            ctx.params,
-            ctx.height.0,
-            block_hash,
-            prev_mtp
-        )
-    );
-    let flags =
-        rbitcoin_consensus::block::ScriptVerifyFlags::consensus_at(ctx, block_hash, bip16_active);
+    let flags = rbitcoin_consensus::block::ScriptVerifyFlags::consensus(ctx.params);
 
     let n_tx = block.txdata.len();
     let mut txid_index: TxidMap<usize> =
@@ -217,7 +204,6 @@ pub fn assemble_block_prevouts(
                 txid,
                 spend_fk,
                 flags,
-                bip16_active,
                 wire,
                 pres,
                 &txid_index,
@@ -288,7 +274,6 @@ pub fn assemble_non_cb_tx(
     txid: [u8; 32],
     spend_fk: Option<rbitcoin_primitives::Fk>,
     flags: ScriptVerifyFlags,
-    bip16_active: bool,
     wire: Option<&Arc<Block>>,
     pres: Option<&Arc<[rbitcoin_consensus::TxPrecompute]>>,
     txid_index: &TxidMap<usize>,
@@ -320,8 +305,6 @@ pub fn assemble_non_cb_tx(
         tx,
         ti,
         spend_fk,
-        flags,
-        bip16_active,
         txid_index,
         pending_spent,
         spent_txids,
@@ -401,8 +384,6 @@ pub fn assemble_non_cb_inputs(
     tx: &Transaction,
     ti: usize,
     spend_fk: Option<rbitcoin_primitives::Fk>,
-    flags: ScriptVerifyFlags,
-    bip16_active: bool,
     txid_index: &TxidMap<usize>,
     pending_spent: &mut rbitcoin_consensus::OutPointSet,
     spent_txids: &mut rbitcoin_consensus::TxidSet,
@@ -433,8 +414,6 @@ pub fn assemble_non_cb_inputs(
         };
     let edges = spend_fk.and_then(|fk| fk.get().and_then(|id| spend_edges.get(&id)));
     let sigop_rules = rbitcoin_consensus::block::SpendSigopRules {
-        bip16: bip16_active,
-        witness: flags.witness_active,
         bip54: params.enforce_bip54,
     };
     let mut tx_in_sigops = 0u64;
@@ -727,14 +706,13 @@ pub fn structural_validate_spends(
     run_create_height: &RunCreateHeight,
     scratch: &mut StructuralScratch,
     abs_jobs: &[StructuralAbsJob],
-    bip34_ancestor: Option<bitcoin::BlockHash>,
     create_txids: &[[u8; 32]],
 ) -> Result<StructuralPhaseNs, ConfirmError> {
     use std::time::Instant;
 
     scratch.begin_block();
     let maturity = ctx.params.coinbase_maturity();
-    // BIP30's txid batch is inside `spent_ns` (signet runs it on every block).
+    // BIP30's txid batch is inside `spent_ns`.
     let t_spent = Instant::now();
     reject_bip30_unspent_overwrite(
         query,
@@ -743,7 +721,6 @@ pub fn structural_validate_spends(
         pending_spent,
         run_create_height,
         scratch,
-        bip34_ancestor,
         create_txids,
     )?;
     let t_abs = Instant::now();
@@ -1208,9 +1185,6 @@ pub fn structural_bip68(
     create_height_by_fk: &FkMap<u32>,
     mtp_cache: &mut U32Map<u32>,
 ) -> Result<(), ConfirmError> {
-    if !ctx.params.csv_active_at(ctx.height.0) {
-        return Ok(());
-    }
     // Median time is only needed when some input enforces a relative lock.
     let mut prev_mtp_slot: Option<u32> = None;
     let mut si = 0usize;
@@ -1276,10 +1250,8 @@ pub fn structural_bip68(
 /// `cache`). Misses go to durable headers only — never `get_header_plan`.
 /// BIP30: a connected instance with any unspent spendable output may not be
 /// overwritten.
-/// Skipped for the two mainnet repeats, and when the header at BIP34 height
-/// is this network's BIP34 hash and the block is below
-/// [`crate::params::BIP34_IMPLIES_BIP30_LIMIT`]. Signet and regtest have no
-/// BIP34 hash, so every block is checked. Just-archived self is unconnected.
+/// BIP34 already makes every coinbase unique, so this only holds what it
+/// implies. Just-archived self is unconnected.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 pub fn reject_bip30_unspent_overwrite(
@@ -1289,17 +1261,8 @@ pub fn reject_bip30_unspent_overwrite(
     pending_spent: &BatchSpent,
     run_create_height: &RunCreateHeight,
     scratch: &mut StructuralScratch,
-    bip34_ancestor: Option<bitcoin::BlockHash>,
     create_txids: &[[u8; 32]],
 ) -> Result<(), ConfirmError> {
-    if ctx.params.bip30_exception_height(ctx.height.0)
-        && ctx.params.is_bip30_repeat(ctx.height.0, block.block_hash())
-    {
-        return Ok(());
-    }
-    if bip34_ancestry_skips_bip30(ctx, bip34_ancestor) {
-        return Ok(());
-    }
     // An earlier block of this batch is not connected yet, so the store
     // lookup below cannot see its creates.
     for txid in create_txids {
@@ -1417,18 +1380,6 @@ pub fn release_repeated_outputs(
     for v in 0..n_out as u32 {
         pending_spent.remove(&(txid, v));
     }
-}
-
-#[doc(hidden)]
-pub fn bip34_ancestry_skips_bip30(
-    ctx: &rbitcoin_consensus::ValidationContext<'_>,
-    ancestor: Option<bitcoin::BlockHash>,
-) -> bool {
-    // `ancestor` is resolved once for this write. Not `get_header_plan`:
-    // that plan can be a sibling fork. `bip30_skipped_for_bip34_ancestry`
-    // already returns false with no BIP34 hash and at or below BIP34 height.
-    ctx.params
-        .bip30_skipped_for_bip34_ancestry(ctx.height.0, ancestor)
 }
 
 #[doc(hidden)]

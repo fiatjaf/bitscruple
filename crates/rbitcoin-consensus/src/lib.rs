@@ -1,5 +1,6 @@
 //! Block and transaction validation / confirmability.
 
+pub mod address;
 pub mod block;
 #[doc(hidden)]
 pub mod clock;
@@ -22,8 +23,7 @@ pub use script::core_script;
 pub mod script_pool;
 #[doc(hidden)]
 pub mod shrincs;
-#[doc(hidden)]
-pub mod signet;
+pub mod sidechain;
 pub mod silent_payments;
 #[doc(hidden)]
 pub mod sync;
@@ -52,9 +52,8 @@ pub fn verify_tx_scripts_detached(
 }
 
 /// Mempool admit. Constant scriptCode and the legacy sighash byte cap.
-/// `hashstone` enables the P2MR and leaf version 0xc2 drafts where the
-/// network gives them a height. Block connect keeps
-/// [`ScriptVerifyFlags::consensus_at`].
+/// `hashstone` enables the P2MR and leaf version 0xc2 drafts. Block connect keeps
+/// [`ScriptVerifyFlags::consensus`].
 pub fn verify_tx_scripts_unconfirmed(
     prevouts: Vec<bitcoin::TxOut>,
     tx: bitcoin::Transaction,
@@ -127,7 +126,7 @@ pub fn verify_tx_scripts_detached_forks(
 
 /// Same worker as [`verify_tx_scripts_detached`], with the caller's flag word.
 ///
-/// Block confirm and mempool admission keep [`ScriptVerifyFlags::consensus_at`]
+/// Block confirm and mempool admission keep [`ScriptVerifyFlags::consensus`]
 /// and [`ScriptVerifyFlags::buried`]. This entry exists so an in-process oracle
 /// can apply policy bits and pre-activation witness without those paths changing.
 pub fn verify_tx_scripts_with_flags(
@@ -145,8 +144,8 @@ pub use block::{
     block_subsidy, check_block_wire, is_final_tx, sequence_locks_satisfied, tx_has_relative_lock,
     tx_sigop_cost, validate_block_structure, witness_commitment_script,
     witness_commitment_vout_index, InputIndex, ScriptVerifyFlags, TxRules, ValidationContext,
-    BIP16_EXCEPTION_MAINNET, MAX_BLOCK_TX_COUNT, MAX_BLOCK_WEIGHT, MIN_TX_WEIGHT,
-    SEQUENCE_LOCKTIME_DISABLE_FLAG, SEQUENCE_LOCKTIME_TYPE_FLAG, TAPROOT_EXCEPTION_MAINNET,
+    MAX_BLOCK_TX_COUNT, MAX_BLOCK_WEIGHT, MIN_TX_WEIGHT, SEQUENCE_LOCKTIME_DISABLE_FLAG,
+    SEQUENCE_LOCKTIME_TYPE_FLAG,
 };
 pub use clock::{with_now, NodeClock};
 pub use error::{block_reject_log_line, block_reject_reason, script_flag_paren, ConsensusError};
@@ -156,21 +155,14 @@ pub use header::{
 };
 pub use id_map::{IdMap, OutPointHasher, OutPointSet, TxidHasher, TxidMap, TxidSet};
 pub use milestone::{Milestone, MilestoneAnchor};
-pub use params::{
-    default_milestone_anchor, default_milestone_height, default_min_chain_work_be, genesis_block,
-    ChainParams, MAINNET_MILESTONE_HASH, TESTNET_MILESTONE_HASH,
-};
+pub use params::{genesis_block, ChainParams};
 pub use policy::PolicyResult;
 pub use regtest_pad::{
-    grind_regtest_pow, mine_empty_regtest, mine_op_true_signet_paying, mine_regtest_paying,
-    mine_regtest_paying_bits, prepare_regtest_candidate, regtest_coinbase,
-    try_mine_regtest_paying_bits, REGTEST_BLOCK_SPACING, REGTEST_POW_BITS,
+    grind_regtest_pow, mine_empty_regtest, mine_regtest_paying, mine_regtest_paying_bits,
+    prepare_regtest_candidate, regtest_coinbase, try_mine_regtest_paying_bits,
+    REGTEST_BLOCK_SPACING, REGTEST_POW_BITS,
 };
 pub use script_pool::unpark_script_publisher;
-pub use signet::{
-    default_signet_challenge, signet_challenge_transactions, signet_magic,
-    validate_signet_block_solution,
-};
 pub use silent_payments::{taproot_matches_scan, tweak_from_tx, TaprootOut, TxTweak};
 pub use trust::{
     collecting, current_block_height, drain_warnings, is_warn_and_apply, note_block_height,

@@ -37,14 +37,8 @@ fn core() -> &'static CoreChild {
             harness_failure("RBITCOIN_CORE_BITCOIND unset");
         }
         let dir = tmp_dir("rbtc-chain-review-core");
-        // Same BIP34-off regtest the hub shapes use, so a duplicate coinbase is
-        // not rejected as a height push before BIP30.
-        spawn_bitcoind_extra(
-            std::path::Path::new(&bin),
-            &dir,
-            &["-testactivationheight=bip34@100000000"],
-        )
-        .unwrap_or_else(|e| harness_failure(&e))
+        spawn_bitcoind_extra(std::path::Path::new(&bin), &dir, &[])
+            .unwrap_or_else(|e| harness_failure(&e))
     })
 }
 

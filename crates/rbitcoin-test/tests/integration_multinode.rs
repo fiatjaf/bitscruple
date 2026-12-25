@@ -2032,9 +2032,7 @@ async fn tip_follow_after_ibd() {
 
         let mut peer = start_node(&peer_dir).await;
         peer.query.set_block_filter_index(true).unwrap();
-        peer.query
-            .set_sptweaks_enabled(true, Height(ChainParams::regtest().taproot_height()))
-            .unwrap();
+        peer.query.set_sptweaks_enabled(true, Height(1)).unwrap();
         rbitcoin_query::prepare_live_indexes(&peer.query).unwrap();
         sync_ibd(&peer, seed.local_addr).await;
         peer.wait_height(5, Duration::from_secs(10))

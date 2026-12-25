@@ -5940,9 +5940,9 @@ fn withheld_candidate_full_queue_refill_and_anchor_ranking() {
     assert!(!f.st.header_walk.walk_quiet.contains(&0));
 }
 
-/// BIP 94 and BIP 54 period-edge timewarp lookahead checks on a 4-block period.
+/// BIP 54 period-edge timewarp lookahead checks on a 4-block period.
 #[test]
-fn bip94_and_bip54_lookahead_reject_period_edge_time_faults() {
+fn bip54_lookahead_reject_period_edge_time_faults() {
     let child = |parent: &Header, time: u32, salt: u8| {
         let mut h = *parent;
         h.version = bitcoin::block::Version::from_consensus(4);
@@ -5953,44 +5953,6 @@ fn bip94_and_bip54_lookahead_reject_period_edge_time_faults() {
         h
     };
     let fresh = DiffSnap::default();
-
-    // BIP 94: height-4 header >600 s before parent fails, 600 s passes.
-    let (_d94, q94) = rbitcoin_query::testutil::tiny_query_labeled("header-walk-bip94");
-    let mut p94 = rbitcoin_consensus::ChainParams::regtest();
-    p94.enforce_bip94 = true;
-    p94.btc.pow_target_timespan = 4 * p94.btc.pow_target_spacing;
-    let hub94 = ChainHub::new(q94, p94, rbitcoin_consensus::Milestone::NONE);
-    hub94.ensure_genesis().unwrap();
-    let gen94 = hub94.tip_hash().unwrap();
-    let mut c94 = vec![hub94.header_of(&gen94).unwrap()];
-    for salt in 1..=3u8 {
-        let parent = *c94.last().unwrap();
-        c94.push(child(&parent, parent.time + 2000, salt));
-    }
-    let (s0, _rx0) = slot(0);
-    let st94 = IbdWorkState::new(vec![s0], Some(gen94), Some(0));
-    assert!(!batch_context_ok(
-        &st94,
-        &hub94,
-        &[
-            c94[1],
-            c94[2],
-            c94[3],
-            child(&c94[3], c94[3].time - 601, 0x41)
-        ],
-        &fresh
-    ));
-    assert!(batch_context_ok(
-        &st94,
-        &hub94,
-        &[
-            c94[1],
-            c94[2],
-            c94[3],
-            child(&c94[3], c94[3].time - 600, 0x42)
-        ],
-        &fresh
-    ));
 
     // BIP 54: height-4 >7200 s before parent fails, height-7 before height-4 fails.
     let (_d54, q54) = rbitcoin_query::testutil::tiny_query_labeled("header-walk-bip54");

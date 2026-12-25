@@ -1286,16 +1286,13 @@ fn genesis_peer_answers_empty(w: &mut GenesisWalk) {
 fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     use rbitcoin_ibd::ibd::exit::ibd_caught_up;
 
-    // Regtest default floor (None): an unanswered peer at genesis is asked
+    // No floor, the default: an unanswered peer at genesis is asked
     // rather than latched, holds exit even if headers_done is forced, and ends
     // IBD once it answers empty.
-    let regtest_floor = rbitcoin_consensus::params::default_min_chain_work_be(
-        rbitcoin_primitives::Network::Regtest,
-    );
     let mut w = genesis_walk(
         "genesis-peer-asked",
         rbitcoin_consensus::ChainParams::regtest(),
-        regtest_floor,
+        None,
         Vec::new(),
     );
     assert!(matches!(
@@ -1313,20 +1310,19 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     let mut w = genesis_walk(
         "genesis-peer-regtest",
         rbitcoin_consensus::ChainParams::regtest(),
-        regtest_floor,
+        None,
         Vec::new(),
     );
     genesis_peer_answers_empty(&mut w);
     assert!(ibd_caught_up(&w.st, 0));
 
-    // Testnet4 has a non-zero work floor, so genesis holds IBD after empty.
-    let floor = rbitcoin_consensus::params::default_min_chain_work_be(
-        rbitcoin_primitives::Network::Testnet4,
-    );
-    assert!(floor.is_some());
+    // A work floor makes genesis hold IBD after empty.
+    let mut floor = [0; 32];
+    floor[30] = 1;
+    let floor = Some(floor);
     let mut w = genesis_walk(
-        "genesis-peer-testnet4",
-        rbitcoin_consensus::ChainParams::testnet4(),
+        "genesis-peer-floor",
+        rbitcoin_consensus::ChainParams::regtest(),
         floor,
         Vec::new(),
     );

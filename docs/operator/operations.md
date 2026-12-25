@@ -66,8 +66,6 @@ Clean smoke:
 | `--datadir PATH` | `datadir=` | cwd `datadir` (`./datadir` Unix, `.\datadir` Windows) |
 | `--datadir-cold PATH` | `datadir_cold=` | unset — append-only IBD files under `{PATH}/store`: `seqsigwit.*`, `txstat.*`, `input.*`, and (once created) `blockfilter.*` and `sp_tweaks.*`. The pin set stays in `--datadir` |
 | `--network NET` | `network=` | `mainnet` |
-| `--signet-challenge HEX` | `signet_challenge=` | default global Signet challenge |
-| `--signet-block-time SECS` | `signet_block_time=` | 600; requires a custom challenge |
 | `--listen ADDR:PORT[=onion]` | `listen=` | repeatable P2P bind. One bind with a specific IP and nonzero port can be marked `=onion` |
 | `--no-listen` / `--listen=0` | `listen=0` / `no_listen=` | bind a loopback default; **off** = no clearnet P2P socket |
 | `--listen-onion` | `listen_onion=` | **off** — publish a Tor P2P service via `ADD_ONION` (`{datadir}/onion/p2p.priv`); needs `--tor-control` and `--max-inbound` > 0 |
@@ -76,7 +74,7 @@ Clean smoke:
 | `--only-net NET` | `only_net=` | all nets; repeatable `ipv4` / `ipv6` / `onion` / `i2p` / `cjdns` |
 | `--cjdns-reachable` | `cjdns_reachable=` | **off** — `fc00::/8` is unroutable until set; `--only-net=cjdns` requires it |
 | `--connect ADDR` | `connect=` (repeatable) | seeds; `IP:port`, `host:port`, Tor v3 `.onion:port`, or `{52}.b32.i2p:port`. The node makes no other automatic outbound connection, in catch-up too: no seeds, no peers-file dials, as in Core. Inbound peers are still accepted. With `--proxy` or `--onion`, the short connections that carry your own transactions still use the peers file ([below](#p2p-via-system-tor-socks)) |
-| `--trust-peer ADDR` | `trustpeer=` | unset. One address, the same grammar as `--connect`. That address is the only dial target: no DNS or fixed seeds, no `--seed-node`, no peers-file dials, P2P listen off, `max-inbound` 0. A missing value, a second address, a different `--connect`, `--seed-node`, `--listen`, `--listen-onion`, or `--max-inbound` greater than 0 is a start error before the store opens. The same address also given as `--connect` is accepted. `addnode` / `addconnection` of any other address fails and names this peer. Consensus checks still run. Warn-and-apply versus warn-and-do-not-apply is the [`COMPAT.md`](../../COMPAT.md) row. A signet block that does not parse is warn-and-apply from that session. `--proxy` or `--onion` does not turn on isolated local-tx broadcast while this flag is set, so this node's own transactions are announced on that one session and no other peer is dialed. Bitcoin Core will not serve its active chain's headers to a peer that lacks the `download` permission while Core's tip has less work than Core's minimum chain work. Core answers `getheaders` with an empty `headers` message so the peer is not treated as unresponsive ([v31.1, `net_processing.cpp` around the `MinimumChainWork` check](https://github.com/bitcoin/bitcoin/blob/9be056a8a72b624dae9623b2f7bded92c2a21c91/src/net_processing.cpp#L4412-L4421)). From Core's side this node is inbound, so the Core operator grants `-whitelist=download@ADDR` (narrow) or `-whitelist=noban@ADDR` (`noban` includes `download`; this repo's `explicit_noban_implies_download` test pins that). A synced mainnet Core whose tip is already above minimum chain work serves headers without this grant. The grant matters while that Core is catching up, and on signet or testnet while its tip is below its own minimum chain work. The sentence configures Core, not rbitcoin |
+| `--trust-peer ADDR` | `trustpeer=` | unset. One address, the same grammar as `--connect`. That address is the only dial target: no DNS or fixed seeds, no `--seed-node`, no peers-file dials, P2P listen off, `max-inbound` 0. A missing value, a second address, a different `--connect`, `--seed-node`, `--listen`, `--listen-onion`, or `--max-inbound` greater than 0 is a start error before the store opens. The same address also given as `--connect` is accepted. `addnode` / `addconnection` of any other address fails and names this peer. Consensus checks still run. Warn-and-apply versus warn-and-do-not-apply is the [`COMPAT.md`](../../COMPAT.md) row. `--proxy` or `--onion` does not turn on isolated local-tx broadcast while this flag is set, so this node's own transactions are announced on that one session and no other peer is dialed. Bitcoin Core will not serve its active chain's headers to a peer that lacks the `download` permission while Core's tip has less work than Core's minimum chain work. Core answers `getheaders` with an empty `headers` message so the peer is not treated as unresponsive ([v31.1, `net_processing.cpp` around the `MinimumChainWork` check](https://github.com/bitcoin/bitcoin/blob/9be056a8a72b624dae9623b2f7bded92c2a21c91/src/net_processing.cpp#L4412-L4421)). From Core's side this node is inbound, so the Core operator grants `-whitelist=download@ADDR` (narrow) or `-whitelist=noban@ADDR` (`noban` includes `download`; this repo's `explicit_noban_implies_download` test pins that). A synced mainnet Core whose tip is already above minimum chain work serves headers without this grant. The grant matters while that Core is catching up. The sentence configures Core, not rbitcoin |
 | `--proxy HOST:PORT` | `proxy=` | unset — SOCKS5 for all P2P outbound |
 | `--onion HOST:PORT` | `onion=` | unset — SOCKS5 for onion destinations |
 | `--proxy-randomize[=0\|1]` | `proxy_randomize=` | **on** — fresh SOCKS username per peer (Tor circuit isolation). The proxy must accept a username and password. Off: no login, for a proxy without one (`ssh -D`) |
@@ -85,7 +83,7 @@ Clean smoke:
 | `--tor-control-password PASS` | `tor_control_password=` | unset — cookie AUTH unless set |
 | `--i2p-sam [HOST:PORT]` | `i2p_sam=` | unset — no SAM; omit ADDR → `127.0.0.1:7656` |
 | `--i2p-accept-incoming` | `i2p_accept_incoming=` | **off** — native SAM acceptance with persistent `{datadir}/i2p/p2p.priv`; works with `--listen=0` and requires positive inbound capacity |
-| `--milestone HEIGHT` | `milestone=` | mainnet anchor at 966143; testnet3 anchor at 5128859; signet 0; testnet4 0; testnet5 0; explicit height is height-only |
+| `--milestone HEIGHT` | `milestone=` | 0: every script is checked. An explicit height skips scripts up to it |
 | `--max-outbound N` | `max_outbound=` | 16 normal automatic full-relay peers; steady tip-follow can temporarily hold one extra for a missing network (see Outbound diversity below) |
 | `--max-inbound N` | `max_inbound=` | 200 inbound sessions. Peers that relay transactions hold at most half; the rest are for block-relay-only peers. **0** = no inbound slots (outbound-only) |
 | `--mempool-size-mb N` | `mempool_size_mb=` | **300** → 300e6 WU (`N × 1_000_000` weight, not MiB) |
@@ -157,13 +155,10 @@ Clean smoke:
 | `--block-reserved-sigops N` | `block_reserved_sigops=` | 400 — sigop budget held for coinbase/template overhead; admission and template selection allow a running cost of exactly 80_000 and reject one that would pass it; range 0–80000 |
 | `--alert-notify CMD` | `alert_notify=` | unset — `%s` = warning; fires once |
 | `--startup-notify CMD` | `startup_notify=` | unset |
-| `--test-activation-height name@HEIGHT` | `test_activation_height=` | empty — buried deployment overlay: `segwit`, `bip34`, `dersig`, `cltv`, `csv`, `hashstone`. `HEIGHT` is 0 to 2147483646, as in Core. Refused on mainnet; other networks accept it, so a node using it may split from its peers. `hashstone` is the P2MR and leaf version 0xc2 drafts. Where it has a height (regtest or this overlay), the mempool applies their rules at every height, unlike Core's, which waits for the deployment: below `HEIGHT` it refuses spends that blocks still accept and scores those relayed draft failures as script failures. Networks with no hashstone height leave the drafts off. Saved mempool transactions are rechecked asynchronously after startup under the current rules; until that finishes they are listed but never enter templates or skip block scripts |
-| `--version-bits-params deployment:start:end[:min_activation_height]` | `version_bits_params=` | empty — Core `-vbparams`. Sets a BIP9 deployment's start time, timeout and `min_activation_height` (0 when omitted). A start of `-1` is always active and `-2` never active. The last value for a deployment wins. Refused on mainnet, as in Core; other networks accept it, so a node using it may split from its peers. States are cached in memory only, so the first template or `getdeploymentinfo` after start walks back to the first period at or after the start time. It reads 11 headers per period end, and every header of each period the deployment spent `STARTED`. Malformed values fail start with Core's errors |
-| `--test bip94` | `test=bip94` | unset — regtest only. Enforces BIP94 as Core's `-test=bip94` does: a difficulty period's first block is at most 600 seconds before its parent, and a retarget starts from the period's first `nBits`. Another network or another option fails start |
 | `--regtest-pow-bits BITS` | `regtest_pow_bits=` | unset — regtest only. Compact bits in hex (`0x1f7fffff`, `0x` optional). Without retargeting, a block at height >= 1 must carry them in place of `0x207fffff`, except a retarget height (a multiple of 144, as in Core), which keeps the parent's bits (including the pow limit), and a block more than 2 × spacing after its parent (block 1 on a real clock), which may still use the pow-limit bits. That sets the difficulty of a chain still at the pow limit: a chain already carrying harder bits keeps them, with or without the flag and whatever its value, so a new value needs a fresh chain. With `--regtest-block-time` or `--regtest-retarget-interval`, heights 1 through the first retarget height must carry them, on a new chain or an existing one, and later heights retarget. None of those exceptions applies. `generatetoaddress` returns an error when the target does not fit one nonce span. Refused on other networks, and for zero, negative or overflowing bits and bits not harder than the limit |
 | `--regtest-block-time SECS` | `regtest_block_time=` | unset — regtest only. Turns on mainnet retargeting toward one block per SECS (600 when only the interval is set). Clears regtest's no-retarget and min-difficulty rules. Heights 1 through the first retarget height carry `--regtest-pow-bits`, or the ceiling bits when unset. A retarget holds the measured timespan between a quarter of SECS × interval, rounded down, and four times it (Core's arithmetic; a timespan that is not a multiple of 4 can rise more than 4x, 7x at 7 seconds). It stays between the floor, the smallest target whose hardest step stays above zero, and the ceiling, the largest target whose product with four timespans fits 256 bits. Refused for 0, on other networks, for SECS × interval under 4 seconds or past `u32::MAX`, and with `--regtest-pow-bits` easier than the ceiling or harder than the floor. Turned on over an existing chain, it applies to new blocks. Stored blocks are not checked again. Heights through the first retarget height expect the start bits, whatever bits the chain carries. Above it, a block keeps its parent's bits until the next retarget height, which brings them between the floor and the ceiling |
 | `--regtest-retarget-interval N` | `regtest_retarget_interval=` | unset — regtest only. Blocks per retarget period (2016 when only the block time is set); at least 2. Also turns retargeting on |
-| `--min-chain-work HEX` | `min_chain_work=` | Core's `nMinimumChainWork` on mainnet, testnet3, and testnet4. Unset on signet, testnet5, and regtest. This is the densify, relay, and wallet-listener work floor: Electrum and Esplora stay unbound until tip work reaches it (then bind automatically during tip-follow once any `--sh-index` readiness is also met). During initial block download, a `headers` message shorter than 2,000 that ends an outbound full-relay or block-relay peer's chain under the floor disconnects that peer (`outbound_insufficient_work_disconnect`). A full 2,000-header page does not. A later shorter fork does not drop a peer whose stored best-known header already meets the floor. Inbound peers, `--connect`, and `--trust-peer` stay. An `inv`, `block`, or `cmpctblock` does not replace that best-known header with less work or with unknown work. The work measured for the header is kept after it leaves the pending map (`best_known_moves_forward`) |
+| `--min-chain-work HEX` | `min_chain_work=` | unset. This is the densify, relay, and wallet-listener work floor: Electrum and Esplora stay unbound until tip work reaches it (then bind automatically during tip-follow once any `--sh-index` readiness is also met). During initial block download, a `headers` message shorter than 2,000 that ends an outbound full-relay or block-relay peer's chain under the floor disconnects that peer (`outbound_insufficient_work_disconnect`). A full 2,000-header page does not. A later shorter fork does not drop a peer whose stored best-known header already meets the floor. Inbound peers, `--connect`, and `--trust-peer` stay. An `inv`, `block`, or `cmpctblock` does not replace that best-known header with less work or with unknown work. The work measured for the header is kept after it leaves the pending map (`best_known_moves_forward`) |
 | `--check-blocks N` | `check_blocks=` | 6; `0` / negative = whole chain |
 | `--ua-comment STR` | `ua_comment=` | empty — BIP14 subversion |
 | `--max-run-secs N` | `max_run_secs=` | unset — process exit after N seconds |
@@ -172,38 +167,11 @@ Clean smoke:
 Conf file: simple `key=value` lines (`#` comments). CLI overrides conf. Example:
 
 ```
-network=signet
+network=regtest
 max_inbound=64
 mempool_size_mb=100
 ```
 
-### SHRINCSnet
-
-[SHRINCSnet](https://shrincsnet.com/) is a custom signet for post-quantum
-proposals. This node follows its chain and checks everything but those
-proposals, which it treats as the unknown witness and leaf versions they are to
-an unupgraded node.
-
-SHRINCSnet runs an earlier HashCover draft, with `OP_CHECKSHRINCS*` in 0xc0
-leaves, and gives leaf version 0xc2 other rules than this node's `hashstone`
-drafts. Do not set `hashstone@H` there: this node would reject blocks that
-SHRINCSnet accepts, and stop following it. Without a hashstone height on
-SHRINCSnet, the mempool leaves the `hashstone` rules off and treats P2MR
-outputs and `0xc2` leaves as unknown versions, as this node's block
-validation does.
-
-```
-network=signet
-signet_challenge=512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae
-signet_block_time=150
-connect=shrincsnet.com:38333
-```
-
-`connect=` makes SHRINCSnet's public node the catch-up and outbound peer, as
-Core's `-connect` does. On an empty address book, a `seed_node=` is asked
-for addresses before catch-up picks its peers, and catch-up waits up to 180 s
-for its first row. SHRINCSnet has one public node, so `connect=` is the
-direct route to it.
 
 The message start is `2dae4e98`.
 
@@ -293,8 +261,7 @@ picks a free Tor port. To choose both ports, supply both the ordinary bind and
 `--listen ADDR:PORT=onion`. An explicit `=onion` bind by itself serves Tor only.
 With `--no-listen`, the OS picks a free port for the implicit Tor listener.
 
-Tor's `ADD_ONION` exposes the network default P2P port (8333 / signet 38333 /
-…). The key is saved at `{datadir}/onion/p2p.priv` (0600). This needs
+Tor's `ADD_ONION` exposes the network default P2P port (8333, regtest 18444). The key is saved at `{datadir}/onion/p2p.priv` (0600). This needs
 `--tor-control` and `--max-inbound` > 0. `--no-discover` still gossips that
 onion via `addrv2` and lists it in `getnetworkinfo.localaddresses`; it does not
 gossip `--external-ip`. `--max-inbound 0` refuses inbound slots and cannot be
@@ -513,21 +480,17 @@ in-process and no TUN in CI. NixOS: `cjdns.reachable`; `After`/`Wants`
 `--datadir` holds the node root (`store/`, `mempool/`, `peers`, `network`,
 `rpc.token`, `rpc.sock`). Use one `--datadir` per network: the node never adds a
 per-network subdirectory. `network` is one line, the network name and its P2P
-message start (`signet 0a03cf40`), written on the first start. A custom
-`--signet-challenge` has its own message start.
+message start (`regtest fabfb5da`), written on the first start. Every
+`--slot` has its own message start.
 
-Once the file exists, a start on another network, or on another signet
-challenge, refuses with `Wrong datadir for network?` before the store opens,
+Once the file exists, a start on another network or slot refuses with `Wrong datadir for network?` before the store opens,
 before any peer, and before RPC serves. A datadir with no `network` file, or an
 empty one, adopts the network of the next start that passes the stored-genesis
 check, and logs `datadir: no network marker in …; adopting …`. A fresh datadir
 logs the same line on its first start.
 
-Every signet shares one genesis block, so the first start after upgrading
-chooses the signet for a datadir from before this file: start a signet datadir
-once with its original `--signet-challenge`. If it is started with another
-challenge first, that challenge is recorded and the original one is refused from
-then on. After a listener binds,
+Every sidechain shares Bitcoin's genesis block, so only this file tells the
+slots apart. After a listener binds,
 `{datadir}/run/{health,p2p,electrum,esplora,rpc}.addr` is that socket (the
 kernel port when the configured port is 0).
 
@@ -584,7 +547,7 @@ mv /mnt/nvme/rbtc/store/blockfilter.idx /mnt/nvme/rbtc/store/blockfilter.body \
 ```
 
 **Advanced** IO/perf tunables may still use `RBITCOIN_*` (see below); they are
-**not required** for normal signet/mainnet sync or tip follow.
+**not required** for normal sync or tip follow.
 
 ## Logging
 
@@ -1053,7 +1016,7 @@ slot/full/schema errors.
   `--proxy` takes the SOCKS addr-fetch path above and adds no fixed seeds,
   unless `--only-net` leaves no IPv4 or IPv6: then it asks no seed hostname
   and adds the fixed seeds of the overlays it can reach.
-  As in Core, it asks no seed with `--connect` or on a custom signet.
+  As in Core, it asks no seed with `--connect`.
   Regtest has no seed in this node, so start-up does not wait for one.
 - **Outbound diversity:** normal automatic filling gives fresh candidates
   from missing IPv4, IPv6, onion, I2P and CJDNS networks independent
@@ -1105,7 +1068,7 @@ slot/full/schema errors.
 
   A catch-up that finishes is unchanged, and a non-zero tip
   that has not finished catch-up stays in IBD. This is for a peer you expect
-  to show up with a short chain. A fresh mainnet or signet datadir pointed at
+  to show up with a short chain. A fresh mainnet datadir pointed at
   a full node stays on this slower path for the rest of the process whenever
   the first dial accepts nothing.
 - **Catch-up with every peer down.** Until IBD reaches a first peer,

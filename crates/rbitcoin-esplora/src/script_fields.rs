@@ -3,7 +3,6 @@
 //! Matches the documented Esplora API.md vin/vout script fields (not electrs-only
 //! extensions). Address is best-effort when the script is a standard pay-to form.
 
-use bitcoin::address::Address;
 use bitcoin::script::Script;
 use bitcoin::Network;
 use rbitcoin_rpc::methods::mine::TxoutType;
@@ -24,7 +23,7 @@ pub fn esplora_script_fields(script: &[u8], network: Network) -> EsploraScriptFi
     let hex = rbitcoin_primitives::hex_encode(script);
     let asm = s.to_asm_string();
     let script_type = classify_script(s);
-    let address = Address::from_script(s, network).ok().map(|a| a.to_string());
+    let address = rbitcoin_consensus::address::encode(s, network);
     EsploraScriptFields {
         hex,
         asm,

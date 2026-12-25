@@ -71,11 +71,6 @@ fn display_and_source_surface() {
     assert!(reconstruct.is_mutated(), "{reconstruct}");
     for not_mutated in [
         "witness commitment",
-        "signet: no witness commitment",
-        "consensus: bad block: signet: no witness commitment",
-        "bad block: signet: no witness commitment",
-        "signet: witness count",
-        "signet: witness short",
         "bad-cb-missing",
         "bad-txns-inputs-missingorspent",
     ] {

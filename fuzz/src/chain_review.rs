@@ -22,21 +22,15 @@ use rbitcoin_primitives::Height;
 use rbitcoin_query::confirm_scripts_phase;
 use std::sync::Arc;
 
-use crate::block_diff::{BlockOracle, BlockStanding, OracleReply};
+use crate::block_diff::{diff_regtest_params, BlockOracle, BlockStanding, OracleReply};
 
 const SHAPE_MILESTONE: u8 = 0;
 const SHAPE_GENESIS: u8 = 1;
-const SHAPE_BIP30: u8 = 2;
-const SHAPE_IMMATURE: u8 = 3;
-const SHAPE_CSV: u8 = 4;
-const SHAPE_MUTATION: u8 = 5;
-const SHAPE_REORG: u8 = 6;
-pub const CHAIN_REVIEW_SHAPES: u8 = 7;
-
-/// High enough that regtest BIP34 stays off, matching a bitcoind started with
-/// `-testactivationheight=bip34@100000000`. Coinbase scriptSigs may still push
-/// a height; they just are not required to.
-const BIP34_OFF: u32 = 100_000_000;
+const SHAPE_IMMATURE: u8 = 2;
+const SHAPE_CSV: u8 = 3;
+const SHAPE_MUTATION: u8 = 4;
+const SHAPE_REORG: u8 = 5;
+pub const CHAIN_REVIEW_SHAPES: u8 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Fate {
@@ -66,15 +60,6 @@ pub enum ChainReview {
     },
 }
 
-fn params_bip34_off() -> ChainParams {
-    let mut params = ChainParams::regtest();
-    params
-        .apply_test_activation_height("bip34", BIP34_OFF)
-        .expect("regtest overlay");
-    crate::block_diff::drafts_off(&mut params);
-    params
-}
-
 fn hex_block(block: &Block) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let raw = serialize(block);
@@ -88,10 +73,6 @@ fn hex_block(block: &Block) -> String {
 
 fn op_true() -> ScriptBuf {
     ScriptBuf::from_bytes(vec![0x51])
-}
-
-fn subsidy(params: &ChainParams, height: u32) -> Amount {
-    Amount::from_sat(block_subsidy(height, params) as u64)
 }
 
 fn spend_tx(prev: OutPoint, value: Amount, sequence: Sequence) -> Transaction {
@@ -189,14 +170,13 @@ fn genesis_tip(params: &ChainParams) -> (bitcoin::BlockHash, u32) {
     (g.block_hash(), g.header.time)
 }
 
-/// Run one review shape on a fresh hub. `shape` is wrapped into the seven discriminators.
+/// Run one review shape on a fresh hub. `shape` is wrapped into the six discriminators.
 pub fn plan_chain_shape(shape: u8) -> Result<Vec<PlannedSubmit>, String> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match shape % CHAIN_REVIEW_SHAPES {
         SHAPE_MILESTONE => plan_milestone(),
         SHAPE_GENESIS => plan_genesis_spend(),
-        SHAPE_BIP30 => plan_bip30(),
         SHAPE_IMMATURE => plan_immature_batch(),
         SHAPE_CSV => plan_height0_csv(),
         SHAPE_MUTATION => plan_mutation(),
@@ -206,7 +186,7 @@ pub fn plan_chain_shape(shape: u8) -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_milestone() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     // Height-only milestone (no anchor). The spend is under that height and
     // after coinbase maturity, so immaturity is not what decides the block.
     // The script is OP_TRUE: Core submitblock has no milestone skip, and an
@@ -283,7 +263,7 @@ fn connect_empty(
 }
 
 fn plan_genesis_spend() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     let session = HubSession::open("chain-gen", params.clone(), Milestone::NONE)?;
     let g = genesis_block(&params);
     let prev = OutPoint {
@@ -323,61 +303,8 @@ fn plan_genesis_spend() -> Result<Vec<PlannedSubmit>, String> {
     Ok(out)
 }
 
-fn plan_bip30() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
-    let session = HubSession::open("chain-bip30", params.clone(), Milestone::NONE)?;
-    let (tip, time) = genesis_tip(&params);
-    let value = subsidy(&params, 1);
-    let cb = duplicate_coinbase(value);
-    let b1 = mine_single(&cb, tip, time + REGTEST_BLOCK_SPACING);
-    let fate1 = hub_fate(&session.hub, b1.clone())?;
-    if fate1 != Fate::Accept {
-        return Err(format!("bip30 first block: {fate1:?}"));
-    }
-    let b2 = mine_single(&cb, b1.block_hash(), b1.header.time + REGTEST_BLOCK_SPACING);
-    let fate2 = hub_fate(&session.hub, b2.clone())?;
-    let mut out = Vec::new();
-    push_setup(&mut out, &b1);
-    push_check(&mut out, &b2, fate2);
-    drop(session);
-    Ok(out)
-}
-
-fn duplicate_coinbase(value: Amount) -> Transaction {
-    Transaction {
-        version: TxVersion::ONE,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: ScriptBuf::from_bytes(vec![0x01, 0x04]),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![TxOut {
-            value,
-            script_pubkey: ScriptBuf::from_bytes(vec![0x6a]),
-        }],
-    }
-}
-
-fn mine_single(tx: &Transaction, prev: bitcoin::BlockHash, time: u32) -> Block {
-    let mut block = Block {
-        header: Header {
-            version: Version::from_consensus(4),
-            prev_blockhash: prev,
-            merkle_root: TxMerkleNode::from_byte_array(tx.compute_txid().to_byte_array()),
-            time,
-            bits: CompactTarget::from_consensus(REGTEST_POW_BITS),
-            nonce: 0,
-        },
-        txdata: vec![tx.clone()],
-    };
-    grind_regtest_pow(&mut block.header);
-    block
-}
-
 fn plan_immature_batch() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     let session = HubSession::open("chain-imm", params.clone(), Milestone::NONE)?;
     let (tip, time) = genesis_tip(&params);
     let b1 = mine_regtest_paying(tip, time + REGTEST_BLOCK_SPACING, 1, op_true(), Vec::new());
@@ -451,7 +378,7 @@ fn coinbase_two_outputs(prev: bitcoin::BlockHash, time: u32, height: u32) -> Res
 }
 
 fn plan_height0_csv() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     let session = HubSession::open("chain-csv", params.clone(), Milestone::NONE)?;
     // The genesis coinbase is not a coin: spending it returns MissingPrevout
     // in assemble, before structural_bip68. The first real coin is the
@@ -526,7 +453,7 @@ fn plan_height0_csv() -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_mutation() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     let session = HubSession::open("chain-mut", params.clone(), Milestone::NONE)?;
     let (tip, time) = genesis_tip(&params);
     let honest = mine_regtest_paying(tip, time + REGTEST_BLOCK_SPACING, 1, op_true(), Vec::new());
@@ -542,7 +469,7 @@ fn plan_mutation() -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_reorg_respend() -> Result<Vec<PlannedSubmit>, String> {
-    let params = params_bip34_off();
+    let params = diff_regtest_params();
     let session = HubSession::open("chain-reorg", params.clone(), Milestone::NONE)?;
     let (mut tip, mut time) = genesis_tip(&params);
     let mut h1_out: Option<(OutPoint, Amount)> = None;
@@ -901,7 +828,7 @@ mod tests {
     /// `reconsiderblock` on the setup parent, Core reports `bad-prevblk`.
     #[test]
     fn invalidated_replay_is_not_a_consensus_split() {
-        let params = params_bip34_off();
+        let params = diff_regtest_params();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let child = mine_empty_regtest(parent.block_hash(), parent.header.time + 600, 2);
@@ -929,7 +856,7 @@ mod tests {
 
     #[test]
     fn sticky_invalid_block_stays_a_reject() {
-        let params = params_bip34_off();
+        let params = diff_regtest_params();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let plan = vec![PlannedSubmit {
@@ -993,7 +920,7 @@ mod tests {
     /// the parent is the tip.
     #[test]
     fn reconsidered_parent_is_parked_before_the_child() {
-        let params = params_bip34_off();
+        let params = diff_regtest_params();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let child = mine_empty_regtest(parent.block_hash(), parent.header.time + 600, 2);
@@ -1024,7 +951,7 @@ mod tests {
     }
 
     fn one_block() -> Block {
-        let params = params_bip34_off();
+        let params = diff_regtest_params();
         let genesis = genesis_block(&params);
         mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1)
     }

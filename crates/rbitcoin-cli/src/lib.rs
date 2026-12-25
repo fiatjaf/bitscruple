@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[doc(hidden)]
+pub mod pegout;
+
 use rbitcoin_primitives::Network;
 use serde_json::Value;
 use std::ffi::OsString;
@@ -241,7 +244,7 @@ pub fn usage() -> String {
          Options:\n\
            --datadir PATH         node datadir (default ./datadir); unix socket PATH/rpc.sock\n\
            --rpc-socket PATH      unix socket the node binds with --rpc-socket\n\
-           --network NET          mainnet|testnet|testnet4|testnet5|signet|regtest (default TCP port)\n\
+           --network NET          mainnet|regtest (default TCP port)\n\
            --rpc-url ADDR         plain HTTP host:port (else 127.0.0.1:<network port> if no socket)\n\
            --rpc-token-file PATH  Bearer token (default PATH/rpc.token from --datadir)\n\
            -h, --help             this message\n\
@@ -258,6 +261,11 @@ pub fn usage() -> String {
          Each option also takes Core's single dash (-rpcwait, -datadir=PATH).\n\
          Options are read anywhere before --, so a parameter spelled like an\n\
          option (-named) goes after --. A switch takes no =value.\n\
+         \n\
+         pegout SCRUPLE_ADDRESS moves coins to scruple: it shows an address here that\n\
+         any wallet can pay to, waits, and pegs out what it got. pegout continues the\n\
+         ones that were interrupted. Their keys are in {{datadir}}/pegouts.\n\
+         Every other command is an RPC of the node.\n\
          \n\
          Local: --datadir talks to {{datadir}}/rpc.sock (no token). TCP uses Bearer\n\
          from {{datadir}}/rpc.token. Plain HTTP, same as the node.",
@@ -1025,6 +1033,9 @@ pub fn dispatch_call(cfg: &CliConfig) -> Result<String, String> {
     let cmd = cfg.command.as_deref().ok_or_else(usage)?;
     if cmd == "help" {
         return Ok(usage());
+    }
+    if cmd == "pegout" {
+        return pegout::run(cfg);
     }
     let params = if cfg.named {
         named_params(cmd, &cfg.params)?

@@ -582,7 +582,7 @@ impl Session {
             bits: CompactTarget::from_consensus(r.t.n_bits),
             nonce: m.nonce,
         };
-        if header.validate_pow(header.target()).is_err() {
+        if !rbitcoin_consensus::sidechain::headers_pow_ok(&[header]) {
             rbitcoin_log::info!(
                 "sv2: SubmitSolution {} misses the template target",
                 header.block_hash()

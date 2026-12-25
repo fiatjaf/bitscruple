@@ -27,6 +27,7 @@ pub fn tip_connect_method(name: &str) -> bool {
     matches!(
         name,
         "submitblock"
+            | "submitauxblock"
             | "generate"
             | "generatetoaddress"
             | "generatetodescriptor"
@@ -84,6 +85,7 @@ pub async fn dispatch_tip_connect(
     let ctx_ref = ctx.as_ref();
     match method {
         "submitblock" => mine::submitblock_async(ctx_ref, &params).await,
+        "submitauxblock" => sidechain::submitauxblock_async(ctx_ref, &params).await,
         "generate" => mine::generate_async(ctx_ref, &params).await,
         "generatetoaddress" => mine::generatetoaddress_async(ctx_ref, &params).await,
         "generatetodescriptor" => mine::generatetodescriptor_async(ctx_ref, &params).await,
@@ -210,6 +212,7 @@ pub mod mine;
 pub mod net;
 #[doc(hidden)]
 pub mod rest;
+mod sidechain;
 
 use chain::*;
 use decode::*;
@@ -864,6 +867,11 @@ pub fn dispatch_inner(ctx: &RpcContext, method: &str, params: RpcParams) -> Resu
         "waitforblockheight" => waitforblockheight(&params),
         "waitfornewblock" => waitfornewblock(&params),
         "getblocktemplate" => getblocktemplate(ctx, &params),
+        "createauxblock" => sidechain::createauxblock(ctx, &params),
+        "getauxproof" => sidechain::getauxproof(&params),
+        "getpeginfo" => sidechain::getpeginfo(&params),
+        "getdepositaddress" => sidechain::getdepositaddress(ctx, &params),
+        "getpegoutscript" => sidechain::getpegoutscript(&params),
         "getmininginfo" => {
             params.reject_unknown(&[])?;
             getmininginfo(ctx)
@@ -1042,6 +1050,12 @@ pub const METHOD_LIST: &[&str] = &[
     "getmempoolfeeratediagram",
     "submitpackage",
     "gettxspendingprevout",
+    "createauxblock",
+    "submitauxblock",
+    "getauxproof",
+    "getpeginfo",
+    "getdepositaddress",
+    "getpegoutscript",
     "submitblock",
     "submitheader",
     "setmocktime",
@@ -1179,7 +1193,7 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
         "getblocktemplate",
         "getblocktemplate (template_request)\n\
          All networks. Template from select_block_template; proposal validates \
-         without connecting. rules must include segwit (and signet on signet). \
+         without connecting. rules must include segwit. \
          longpollid waits for a new tip or mempool/priority change. version \
          follows the regtest testdummy deployment (bit 28).",
     ),
@@ -1201,6 +1215,39 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
     (
         "getprioritisedtransactions",
         "getprioritisedtransactions\nMap of txid → fee_delta / in_mempool / modified_fee.",
+    ),
+    (
+        "createauxblock",
+        "createauxblock address\n\
+         Sidechain only. A block to merge-mine on scruple: its hash, this chain's id and \
+         target. The fees go to address. See docs/sidechain.md.",
+    ),
+    (
+        "submitauxblock",
+        "submitauxblock block_hash proof\n\
+         Sidechain only. Complete a block from createauxblock with a scruple AuxProof. \
+         Answers like submitblock.",
+    ),
+    (
+        "getauxproof",
+        "getauxproof blockhash\nSidechain only. The merge-mining proof of a block, as hex.",
+    ),
+    (
+        "getpeginfo",
+        "getpeginfo\n\
+         Sidechain only. The scruple block our tip refers to, the withdrawals scruple still \
+         has to pay, their current bundle, and how to vote for it.",
+    ),
+    (
+        "getdepositaddress",
+        "getdepositaddress address\n\
+         Sidechain only. The scruple address that deposits to an address on this chain.",
+    ),
+    (
+        "getpegoutscript",
+        "getpegoutscript scruple_address\n\
+         Sidechain only. The OP_RETURN script whose value is paid to a scruple address, and the \
+         lowest value. rbitcoin-cli pegout makes the whole transaction.",
     ),
     (
         "submitblock",
@@ -1323,10 +1370,6 @@ pub fn getrpcinfo(ctx: &RpcContext) -> Value {
 pub fn chain_name(n: Network) -> &'static str {
     match n {
         Network::Mainnet => "main",
-        Network::Testnet => "test",
-        Network::Signet => "signet",
-        Network::Testnet4 => "testnet4",
-        Network::Testnet5 => "testnet5",
         Network::Regtest => "regtest",
     }
 }

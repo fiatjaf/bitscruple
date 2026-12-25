@@ -14,6 +14,7 @@ members = [
     "crates/rbitcoin-electrum",
     "crates/rbitcoin-esplora",
     "crates/rbitcoin-sv2",
+    "crates/rbitcoin-scruple",
     "crates/rbitcoin-cli",
     "crates/rbitcoin-node",
     "crates/rbitcoin-test",
@@ -45,6 +46,7 @@ rbitcoin-rpc = { path = "crates/rbitcoin-rpc" }
 rbitcoin-electrum = { path = "crates/rbitcoin-electrum" }
 rbitcoin-esplora = { path = "crates/rbitcoin-esplora" }
 rbitcoin-sv2 = { path = "crates/rbitcoin-sv2" }
+rbitcoin-scruple = { path = "crates/rbitcoin-scruple" }
 rbitcoin-cli = { path = "crates/rbitcoin-cli" }
 rbitcoin-node = { path = "crates/rbitcoin-node" }
 
@@ -120,3 +122,7 @@ debug = false
 # rust-cache holds the dep build across CI runs.
 opt-level = 2
 debug = false
+
+# RandomX is too slow to merge-mine with, or to check many proofs, without optimization.
+[profile.dev.package.randomx-rs]
+opt-level = 3

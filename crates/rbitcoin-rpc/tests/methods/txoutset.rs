@@ -462,15 +462,13 @@ fn output_membership_matches_the_coins_view() {
     use rbitcoin_rpc::txoutset::output_in_txout_set;
     let spendable = [0x51u8];
     let op_return = [0x6au8, 0x01, 0xaa];
-    assert!(!output_in_txout_set(0, &spendable, 0, None, false));
-    assert!(output_in_txout_set(1, &spendable, 1, None, false));
-    assert!(!output_in_txout_set(1, &op_return, 1, None, false));
-    assert!(!output_in_txout_set(1, &spendable, 5, Some(5), false));
-    assert!(output_in_txout_set(1, &spendable, 4, Some(5), false));
-    assert!(!output_in_txout_set(91_812, &spendable, 91_842, None, true));
-    assert!(output_in_txout_set(91_812, &spendable, 91_841, None, false));
+    assert!(!output_in_txout_set(0, &spendable, 0, None));
+    assert!(output_in_txout_set(1, &spendable, 1, None));
+    assert!(!output_in_txout_set(1, &op_return, 1, None));
+    assert!(!output_in_txout_set(1, &spendable, 5, Some(5)));
+    assert!(output_in_txout_set(1, &spendable, 4, Some(5)));
     let huge = vec![0x51u8; 10_001];
-    assert!(!output_in_txout_set(2, &huge, 2, None, false));
+    assert!(!output_in_txout_set(2, &huge, 2, None));
 }
 
 #[test]

@@ -183,7 +183,7 @@ fn h7_rejects_header_hash_above_target() {
     let mut h = g.header;
     h.prev_blockhash = g.block_hash();
     h.time = g.header.time + 600;
-    h.version = bitcoin::block::Version::from_consensus(1);
+    h.version = bitcoin::block::Version::from_consensus(4);
     h.nonce = 0;
     let expected = expected_next_bits(&q, &params, Height(1), h.time).unwrap();
     h.bits = expected;
@@ -394,10 +394,9 @@ fn same_batch_spend_of_a_later_block_is_missing() {
 fn header_and_spending_boundaries() {
     use bitcoin::absolute::LockTime;
     use bitcoin::transaction::Version as TxVersion;
-    use bitcoin::{Sequence, Witness};
+    use bitcoin::Sequence;
 
-    let (_td, q, mut params) = regtest_q();
-    params.apply_test_activation_height("segwit", 2).unwrap();
+    let (_td, q, params) = regtest_q();
     let g = regtest_genesis();
     let mut bad_g = g.clone();
     bad_g.header.nonce = g.header.nonce.wrapping_add(1);
@@ -407,29 +406,6 @@ fn header_and_spending_boundaries() {
         "h1: {err:?}"
     );
     accept_and_connect_block(&q, &params, Height::GENESIS, &g, Milestone::NONE).unwrap();
-
-    let mut pre_segwit_spend = spend_anyone_can_spend(
-        bitcoin::Txid::from_byte_array([0xa1; 32]),
-        0,
-        Amount::from_sat(1),
-    );
-    pre_segwit_spend.input[0].witness = Witness::from_slice(&[&[0x01]]);
-    let pre_segwit = mine_regtest_block(
-        g.block_hash(),
-        g.header.time + 600,
-        1,
-        vec![pre_segwit_spend],
-    );
-    let err = accept_and_connect_block(&q, &params, Height(1), &pre_segwit, Milestone::NONE);
-    assert!(
-        matches!(
-            err,
-            Err(ConfirmError::Rules(ConsensusError::BadBlock(
-                "unexpected witness before segwit"
-            )))
-        ),
-        "pre-activation witness block must hit the SegWit gate: {err:?}"
-    );
 
     let mut bad_prev = mine_regtest_block(g.block_hash(), g.header.time + 1, 1, vec![]);
     bad_prev.header.prev_blockhash = BlockHash::from_byte_array([0xee; 32]);
@@ -680,114 +656,14 @@ fn header_and_spending_boundaries() {
     pin_subsidy_interval_two_overlay();
 }
 
-/// Below BIP34 two coinbases can share a txid. Core rejects the second while
-/// the first is unspent, including when both blocks arrive in one run.
-#[test]
-fn bip30_duplicate_coinbase_in_one_batch() {
-    let (_td, q, mut params) = regtest_q();
-    params.apply_test_activation_height("bip34", 1_000).unwrap();
-    connect_genesis(&q, &params);
-    let g = regtest_genesis();
-    let b1 = mine_regtest_block(g.block_hash(), g.header.time + 600, 1, vec![]);
-    let mut b2 = mine_regtest_block(b1.block_hash(), b1.header.time + 600, 2, vec![]);
-    b2.txdata[0] = b1.txdata[0].clone();
-    rbitcoin_consensus::testutil::seal_merkle(&mut b2);
-    rbitcoin_consensus::grind_regtest_pow(&mut b2.header);
-    let bip30 = |r: &Result<_, ConfirmError>| matches!(r, Err(ConfirmError::Rules(ConsensusError::BadTx(s))) if s.contains("BIP30"));
-
-    let one_batch = confirm_wire_run(
-        &q,
-        &params,
-        Milestone::NONE,
-        &[(Height(1), b1.clone()), (Height(2), b2.clone())],
-    );
-    assert!(
-        bip30(&one_batch),
-        "duplicate coinbase one block later in the same batch: {one_batch:?}"
-    );
-    assert_eq!(q.tip_height(), Some(Height::GENESIS));
-
-    confirm_wire_run(&q, &params, Milestone::NONE, &[(Height(1), b1)]).unwrap();
-    let next_batch = confirm_wire_run(&q, &params, Milestone::NONE, &[(Height(2), b2)]);
-    assert!(
-        bip30(&next_batch),
-        "duplicate coinbase in the next batch: {next_batch:?}"
-    );
-    assert_eq!(q.tip_height(), Some(Height(1)));
-}
-
-/// Below BIP34 a coinbase can repeat once its first copy is spent. Core 31.1
-/// accepts `repeated_coinbase_chain(203, 48 BTC, true)`: h1 creates X, h102
-/// spends X:0, h103 creates X again, h203 spends the recreated X:0.
 type Chain = Vec<(Height, bitcoin::Block)>;
-
-fn repeated_coinbase_chain(
-    second_spend_height: u32,
-    second_spend_sat: u64,
-    recreate: bool,
-) -> Chain {
-    let op_true = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
-    let g = regtest_genesis();
-    let mut run: Chain = Vec::new();
-    let mut x: Option<bitcoin::Transaction> = None;
-    for h in 1..=second_spend_height.max(103) {
-        let (prev, time) = run
-            .last()
-            .map(|(_, b)| (b.block_hash(), b.header.time + 600))
-            .unwrap_or((g.block_hash(), g.header.time + 600));
-        let spend = |sat: u64| {
-            let x = x.as_ref().expect("X before its spends");
-            spend_anyone_can_spend(x.compute_txid(), 0, Amount::from_sat(sat))
-        };
-        let txs = match h {
-            102 => vec![spend(49_0000_0000)],
-            h if h == second_spend_height => vec![spend(second_spend_sat)],
-            _ => vec![],
-        };
-        let mut b = rbitcoin_consensus::mine_regtest_paying(prev, time, h, op_true.clone(), txs);
-        match (h, &x) {
-            (1, _) => x = Some(b.txdata[0].clone()),
-            (103, Some(first)) if recreate => {
-                b.txdata[0] = first.clone();
-                rbitcoin_consensus::testutil::seal_merkle(&mut b);
-                rbitcoin_consensus::grind_regtest_pow(&mut b.header);
-            }
-            _ => {}
-        }
-        run.push((Height(h), b));
-    }
-    run
-}
-
-const BATCH_CUTS: [&[usize]; 9] = [
-    &[101, 102, 103, 149, 202],
-    &[],
-    &[101],
-    &[102],
-    &[54],
-    &[102, 150],
-    &[103],
-    &[101, 103],
-    &[54, 103],
-];
 
 /// Connect `chain` split into confirm batches at `cuts`; the first error ends it.
 fn connect_in_batches(
     chain: &[(Height, bitcoin::Block)],
     cuts: &[usize],
 ) -> Result<Option<Height>, String> {
-    connect_in_batches_bip34_at(chain, cuts, 1_000)
-}
-
-fn connect_in_batches_bip34_at(
-    chain: &[(Height, bitcoin::Block)],
-    cuts: &[usize],
-    bip34_height: u32,
-) -> Result<Option<Height>, String> {
-    let (_td, q, mut params) = regtest_q();
-    params
-        .apply_test_activation_height("bip34", bip34_height)
-        .unwrap();
+    let (_td, q, params) = regtest_q();
     connect_genesis(&q, &params);
     let mut lo = 0usize;
     for hi in cuts
@@ -801,172 +677,6 @@ fn connect_in_batches_bip34_at(
         lo = hi;
     }
     Ok(q.tip_height())
-}
-
-/// Height 1 (BIP34 still off) creates a coinbase whose scriptSig already pushes
-/// 3. Height 2 is an ordinary BIP34 coinbase. Height 3 repeats the height-1
-/// coinbase while its output is still unspent. Subsidy matches at 1 and 3.
-/// Core accepts height 3 only when the header at BIP34 height is `bip34_hash`.
-fn future_height_coinbase_over_unspent() -> Chain {
-    let op_true = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
-    let regtest = ChainParams::regtest();
-    let value = rbitcoin_consensus::block::block_subsidy(1, &regtest);
-    assert_eq!(
-        value,
-        rbitcoin_consensus::block::block_subsidy(3, &regtest),
-        "heights 1 and 3 must pay the same subsidy"
-    );
-    let x =
-        rbitcoin_consensus::regtest_coinbase(3, Amount::from_sat(value as u64), op_true.clone());
-    let g = regtest_genesis();
-    let mut run: Chain = Vec::new();
-    for h in 1..=3 {
-        let (prev, time) = run
-            .last()
-            .map(|(_, b)| (b.block_hash(), b.header.time + 600))
-            .unwrap_or((g.block_hash(), g.header.time + 600));
-        let mut b = rbitcoin_consensus::mine_regtest_paying(prev, time, h, op_true.clone(), vec![]);
-        if h != 2 {
-            b.txdata[0] = x.clone();
-            rbitcoin_consensus::testutil::seal_merkle(&mut b);
-            rbitcoin_consensus::grind_regtest_pow(&mut b.header);
-        }
-        run.push((Height(h), b));
-    }
-    run
-}
-
-/// `bip34_height` is 2. `one_write` connects 1..=3 in one `confirm_wire_run`.
-fn connect_with_bip34_ancestor(
-    chain: &Chain,
-    bip34_hash: BlockHash,
-    one_write: bool,
-) -> Result<Option<Height>, String> {
-    let (_td, q, mut params) = regtest_q();
-    params.btc.bip34_height = 2;
-    params.bip34_hash = Some(bip34_hash);
-    connect_genesis(&q, &params);
-    let connect = |slice: &[(Height, bitcoin::Block)]| {
-        confirm_wire_run(&q, &params, Milestone::NONE, slice).map_err(|e| {
-            format!(
-                "{e:?}; tip {}",
-                q.tip_height().map(|h| h.0).unwrap_or(u32::MAX)
-            )
-        })
-    };
-    if one_write {
-        connect(chain)?;
-    } else {
-        for i in 0..chain.len() {
-            connect(&chain[i..i + 1])?;
-        }
-    }
-    Ok(q.tip_height())
-}
-
-/// The BIP34 block and the later overwrite share one write. The skip must see
-/// this write's header at BIP34 height, which is not committed yet.
-#[test]
-fn bip34_ancestor_in_the_same_write_skips_bip30() {
-    let chain = future_height_coinbase_over_unspent();
-    let ancestor = chain[1].1.block_hash();
-    assert_eq!(
-        connect_with_bip34_ancestor(&chain, ancestor, true),
-        Ok(Some(Height(3)))
-    );
-}
-
-/// One block at a time commits the BIP34 header before the overwrite.
-#[test]
-fn bip34_ancestor_already_committed_skips_bip30() {
-    let chain = future_height_coinbase_over_unspent();
-    let ancestor = chain[1].1.block_hash();
-    assert_eq!(
-        connect_with_bip34_ancestor(&chain, ancestor, false),
-        Ok(Some(Height(3)))
-    );
-}
-
-/// A different hash at BIP34 height keeps BIP30 on, in one write and one
-/// block at a time. A failed write commits nothing, so the one-write tip
-/// stays genesis. The one-block path stops at 2.
-#[test]
-fn wrong_bip34_ancestor_keeps_bip30_on() {
-    let chain = future_height_coinbase_over_unspent();
-    let wrong = chain[0].1.block_hash();
-    let one_write = connect_with_bip34_ancestor(&chain, wrong, true);
-    assert!(
-        matches!(&one_write, Err(e) if e.contains("BIP30") && e.contains("tip 0")),
-        "one write: {one_write:?}"
-    );
-    let one_by_one = connect_with_bip34_ancestor(&chain, wrong, false);
-    assert!(
-        matches!(&one_by_one, Err(e) if e.contains("BIP30") && e.contains("tip 2")),
-        "one block at a time: {one_by_one:?}"
-    );
-}
-
-/// After the match is remembered, disconnecting the BIP34 block must not
-/// keep skipping on the replacement chain.
-#[test]
-fn bip34_ancestor_reorg_drops_the_match() {
-    let chain = future_height_coinbase_over_unspent();
-    let ancestor = chain[1].1.block_hash();
-    let (_td, q, mut params) = regtest_q();
-    params.btc.bip34_height = 2;
-    params.bip34_hash = Some(ancestor);
-    connect_genesis(&q, &params);
-    for i in 0..chain.len() {
-        confirm_wire_run(&q, &params, Milestone::NONE, &chain[i..i + 1])
-            .expect("one block at a time");
-    }
-    assert_eq!(q.tip_height(), Some(Height(3)));
-    q.disconnect_tip().unwrap();
-    q.disconnect_tip().unwrap();
-    assert_eq!(q.tip_height(), Some(Height(1)));
-
-    let b1 = &chain[0].1;
-    let op_true = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
-    let b2 = rbitcoin_consensus::mine_regtest_paying(
-        b1.block_hash(),
-        b1.header.time + 1_200,
-        2,
-        op_true.clone(),
-        vec![],
-    );
-    assert_ne!(b2.block_hash(), ancestor);
-    let mut b3 = rbitcoin_consensus::mine_regtest_paying(
-        b2.block_hash(),
-        b2.header.time + 600,
-        3,
-        op_true,
-        vec![],
-    );
-    b3.txdata[0] = b1.txdata[0].clone();
-    rbitcoin_consensus::testutil::seal_merkle(&mut b3);
-    rbitcoin_consensus::grind_regtest_pow(&mut b3.header);
-    confirm_wire_run(&q, &params, Milestone::NONE, &[(Height(2), b2)]).unwrap();
-    let err = confirm_wire_run(&q, &params, Milestone::NONE, &[(Height(3), b3)]);
-    assert!(
-        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadTx(s))) if s.contains("BIP30")),
-        "replacement ancestor must keep BIP30 on: {err:?}"
-    );
-    assert_eq!(q.tip_height(), Some(Height(2)));
-}
-
-/// After BIP34 a coinbase can still repeat an older one whose scriptSig
-/// already starts with the later height (Core's 490,897 / 1,983,702 case).
-/// With BIP34 at 100, Core 31.1 accepts: h1 creates X with scriptSig
-/// push(150), h149 spends X:0, h150 creates X again, h250 spends the new X:0.
-fn bip34_era_repeat_chain(second_spend_sat: u64) -> Chain {
-    let op_true = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
-    let x = rbitcoin_consensus::regtest_coinbase(150, Amount::from_sat(25_0000_0000), op_true);
-    let spend = |sat: u64| spend_anyone_can_spend(x.compute_txid(), 0, Amount::from_sat(sat));
-    repeat_chain(250, &x, &[1, 150], |h| match h {
-        149 => vec![spend(24_0000_0000)],
-        250 => vec![spend(second_spend_sat)],
-        _ => vec![],
-    })
 }
 
 /// Chain to `tip` with coinbase `x` at each `x_at` height and `txs(h)` in block h.
@@ -995,8 +705,8 @@ fn repeat_chain(
     run
 }
 
-/// Pre-BIP34 (BIP34 at 1000) coinbase X paying 25 BTC, and `spend(prev, sat)`.
-fn pre_bip34_x() -> bitcoin::Transaction {
+/// Height-1 coinbase X paying 25 BTC, and `spend(prev, sat)`.
+fn coinbase_x() -> bitcoin::Transaction {
     let op_true = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
     rbitcoin_consensus::regtest_coinbase(1, Amount::from_sat(25_0000_0000), op_true)
 }
@@ -1010,7 +720,7 @@ fn spend_of(prev: &bitcoin::Transaction, sat: u64) -> bitcoin::Transaction {
 /// IBD merges the two load batches into one write.
 #[test]
 fn respend_of_a_same_block_spend_rejects_in_any_split() {
-    let x = pre_bip34_x();
+    let x = coinbase_x();
     let p = spend_of(&x, 24_0000_0000);
     let chain = repeat_chain(103, &x, &[1], |h| match h {
         102 => vec![p.clone(), spend_of(&p, 23_0000_0000)],
@@ -1023,7 +733,7 @@ fn respend_of_a_same_block_spend_rejects_in_any_split() {
         assert!(spent(&got), "cuts {cuts:?}: got {got:?}");
     }
     for cuts in [&[102][..], &[54, 102]] {
-        let got = connect_merged(&chain, cuts, 1000);
+        let got = connect_merged(&chain, cuts);
         assert!(spent(&got), "merged, cuts {cuts:?}: got {got:?}");
     }
 }
@@ -1035,7 +745,7 @@ fn respend_of_a_same_block_spend_rejects_in_any_split() {
 /// spender fks, so either spender can be the last note for P:0.
 #[test]
 fn respend_of_a_same_block_spend_rejects_on_single_block_retry() {
-    let x = pre_bip34_x();
+    let x = coinbase_x();
     let spent = |e: &str| {
         ["PrevoutSpent", "double spend"]
             .iter()
@@ -1092,8 +802,7 @@ fn respend_of_a_same_block_spend_rejects_on_single_block_retry() {
                 "prefix {prefix}, cuts {cuts:?}, fill {fill}, h103 {}",
                 last.block_hash()
             );
-            let (_td, q, mut params) = regtest_q();
-            params.apply_test_activation_height("bip34", 1_000).unwrap();
+            let (_td, q, params) = regtest_q();
             connect_genesis(&q, &params);
             if prefix > 0 {
                 confirm_wire_run(&q, &params, Milestone::NONE, &chain[..prefix]).unwrap();
@@ -1149,141 +858,13 @@ fn respend_of_a_same_block_spend_rejects_on_single_block_retry() {
     }
 }
 
-/// h102 spends X:0 by T and T:0 by U in the same block, h103 mines X again,
-/// h204 repeats T, h205 spends the new T:0. Core 31.1 accepts to 205: the
-/// first T was spent inside its own block.
-#[test]
-fn repeated_tx_spent_in_its_own_block_connects_in_any_split() {
-    let x = pre_bip34_x();
-    let t = spend_of(&x, 24_0000_0000);
-    let chain = repeat_chain(205, &x, &[1, 103], |h| match h {
-        102 => vec![t.clone(), spend_of(&t, 23_0000_0000)],
-        204 => vec![t.clone()],
-        205 => vec![spend_of(&t, 22_0000_0000)],
-        _ => vec![],
-    });
-    for cuts in [&[][..], &[101], &[102], &[103], &[150], &[203]] {
-        assert_eq!(
-            connect_in_batches(&chain, cuts),
-            Ok(Some(Height(205))),
-            "cuts {cuts:?}"
-        );
-    }
-    for cuts in [&[102][..], &[101, 103], &[150]] {
-        assert_eq!(
-            connect_merged(&chain, cuts, 1000),
-            Ok(Some(Height(205))),
-            "merged, cuts {cuts:?}"
-        );
-    }
-}
-
-/// X three times: h1, h103, h204, each copy spent before the next (h102,
-/// h203) and the last at h304. Core 31.1 accepts to 304. With h1 connected
-/// and the rest in one batch, the BIP30 check of h204 must count h102's spend
-/// of the connected copy.
-#[test]
-fn third_copy_of_a_coinbase_connects_in_any_split() {
-    let x = pre_bip34_x();
-    let chain = repeat_chain(304, &x, &[1, 103, 204], |h| match h {
-        102 => vec![spend_of(&x, 24_0000_0000)],
-        203 => vec![spend_of(&x, 23_0000_0000)],
-        304 => vec![spend_of(&x, 22_0000_0000)],
-        _ => vec![],
-    });
-    for cuts in [&[][..], &[101], &[101, 204], &[102], &[203]] {
-        assert_eq!(
-            connect_in_batches(&chain, cuts),
-            Ok(Some(Height(304))),
-            "cuts {cuts:?}"
-        );
-    }
-    for cuts in [&[101][..], &[150, 250]] {
-        assert_eq!(
-            connect_merged(&chain, cuts, 1000),
-            Ok(Some(Height(304))),
-            "merged, cuts {cuts:?}"
-        );
-    }
-}
-
-/// Same, but h204 mines X while h103's copy is still unspent. Core 31.1:
-/// h204 `bad-txns-BIP30`. h102's spend of the connected copy does not count
-/// as a spend of h103's copy.
-#[test]
-fn third_copy_over_an_unspent_copy_rejects_bip30_in_any_split() {
-    let x = pre_bip34_x();
-    let chain = repeat_chain(204, &x, &[1, 103, 204], |h| match h {
-        102 => vec![spend_of(&x, 24_0000_0000)],
-        _ => vec![],
-    });
-    for cuts in [&[][..], &[101], &[102], &[103]] {
-        let got = connect_in_batches(&chain, cuts);
-        assert!(
-            matches!(&got, Err(e) if e.contains("BIP30")),
-            "cuts {cuts:?}: got {got:?}"
-        );
-    }
-    for cuts in [&[101][..], &[150]] {
-        let got = connect_merged(&chain, cuts, 1000);
-        assert!(
-            matches!(&got, Err(e) if e.contains("BIP30")),
-            "merged, cuts {cuts:?}: got {got:?}"
-        );
-    }
-}
-
-#[test]
-fn bip34_era_repeat_connects_in_any_batch_split() {
-    let chain = bip34_era_repeat_chain(23_0000_0000);
-    for cuts in [
-        &[][..],
-        &[148],
-        &[149],
-        &[148, 150],
-        &[100, 200],
-        &[148, 149, 150, 249],
-    ] {
-        assert_eq!(
-            connect_in_batches_bip34_at(&chain, cuts, 100),
-            Ok(Some(Height(250))),
-            "cuts {cuts:?}"
-        );
-    }
-}
-
-/// Core 31.1 rejects h250 with `bad-txns-BIP30` when it repeats h149's spend
-/// byte for byte: h149's output is still unspent.
-#[test]
-fn bip34_era_repeated_spend_rejects_bip30_in_any_batch_split() {
-    let chain = bip34_era_repeat_chain(24_0000_0000);
-    for cuts in [&[][..], &[148], &[149], &[149, 150], &[100, 200]] {
-        let got = connect_in_batches_bip34_at(&chain, cuts, 100);
-        assert!(
-            matches!(&got, Err(e) if e.contains("BIP30")),
-            "cuts {cuts:?}: got {got:?}"
-        );
-    }
-    for cuts in [&[149][..], &[100, 149, 200]] {
-        let got = connect_merged(&chain, cuts, 100);
-        assert!(
-            matches!(&got, Err(e) if e.contains("BIP30")),
-            "merged, cuts {cuts:?}: got {got:?}"
-        );
-    }
-}
-
 /// IBD's write path: load each slice ahead of the write (in-flight parents,
 /// reserved fks), run scripts, merge the slices into one write batch, write once.
 fn connect_merged(
     chain: &[(Height, bitcoin::Block)],
     load_cuts: &[usize],
-    bip34_height: u32,
 ) -> Result<Option<Height>, String> {
-    let (_td, q, mut params) = regtest_q();
-    params
-        .apply_test_activation_height("bip34", bip34_height)
-        .unwrap();
+    let (_td, q, params) = regtest_q();
     connect_genesis(&q, &params);
     merged_write(&q, &params, chain, load_cuts)?;
     Ok(q.tip_height())
@@ -1358,145 +939,4 @@ fn merged_write(
     confirm_write_phase(q, params, Milestone::NONE, merged.expect("one slice"))
         .map_err(|e| format!("write: {e:?}"))?;
     Ok(())
-}
-
-#[test]
-fn repeated_coinbase_connects_when_ibd_merges_load_batches() {
-    let pre = repeated_coinbase_chain(203, 48_0000_0000, true);
-    for cuts in [&[102][..], &[101, 103], &[54, 103, 150]] {
-        assert_eq!(
-            connect_merged(&pre, cuts, 1_000),
-            Ok(Some(Height(203))),
-            "pre-BIP34, load cuts {cuts:?}"
-        );
-    }
-    let era = bip34_era_repeat_chain(23_0000_0000);
-    for cuts in [&[149][..], &[100, 149, 200], &[148, 150]] {
-        assert_eq!(
-            connect_merged(&era, cuts, 100),
-            Ok(Some(Height(250))),
-            "BIP34 era, load cuts {cuts:?}"
-        );
-    }
-}
-
-/// The Core-valid chain above connects however IBD splits it into batches.
-#[test]
-fn repeated_coinbase_chain_connects_in_any_batch_split() {
-    let chain = repeated_coinbase_chain(203, 48_0000_0000, true);
-    for cuts in BATCH_CUTS {
-        assert_eq!(
-            connect_in_batches(&chain, cuts),
-            Ok(Some(Height(203))),
-            "cuts {cuts:?}"
-        );
-    }
-}
-
-/// What Core rejects around a repeated coinbase stays rejected in any split.
-#[test]
-fn repeated_coinbase_chain_rejects_what_core_rejects() {
-    let cases: [(&str, Chain, &[&str]); 3] = [
-        (
-            "h203 repeats h102's spend while its output is unspent",
-            repeated_coinbase_chain(203, 49_0000_0000, true),
-            &["BIP30"],
-        ),
-        (
-            "h203 spends X:0 again without a new X",
-            repeated_coinbase_chain(203, 48_0000_0000, false),
-            // Only spent errors: MissingPrevout would also match a spend bound
-            // to a later copy, which is the bug this guards against.
-            &["PrevoutSpent", "double spend"],
-        ),
-        (
-            "h150 spends the new X before it matures",
-            repeated_coinbase_chain(150, 48_0000_0000, true),
-            &["immature"],
-        ),
-    ];
-    for (what, chain, want) in &cases {
-        for cuts in BATCH_CUTS {
-            let got = connect_in_batches(chain, cuts);
-            assert!(
-                matches!(&got, Err(e) if want.iter().any(|w| e.contains(w))),
-                "{what}, cuts {cuts:?}: got {got:?}, want one of {want:?}"
-            );
-        }
-    }
-}
-
-/// A failed batch archives every body before Class C. Retrying the valid
-/// prefix must bind through the archived stamp, not the fresh plan.
-#[test]
-fn repeated_coinbase_archived_retry_connects_the_valid_prefix() {
-    let chain = repeated_coinbase_chain(150, 48_0000_0000, true);
-    let (_td, q, mut params) = regtest_q();
-    params.apply_test_activation_height("bip34", 1_000).unwrap();
-    connect_genesis(&q, &params);
-    let err = confirm_wire_run(&q, &params, Milestone::NONE, &chain);
-    assert!(
-        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadTx(s))) if s.contains("immature")),
-        "immature spend of the recreated coinbase: {err:?}"
-    );
-    assert_eq!(q.tip_height(), Some(Height::GENESIS));
-    confirm_wire_run(&q, &params, Milestone::NONE, &chain[..103])
-        .expect("archived retry of h1..=h103");
-    assert_eq!(q.tip_height(), Some(Height(103)));
-}
-
-/// Core sets WITNESS on every block, not from the segwit height. Below the
-/// overlaid segwit height a v0 program spend with an empty witness still
-/// fails (native and P2SH-nested), and a native spend with a non-empty
-/// scriptSig fails, where a bare-script read of the program would leave a
-/// true stack.
-#[test]
-fn witness_program_rules_bind_below_segwit_height() {
-    use bitcoin::script::{Builder, PushBytesBuf};
-    use bitcoin::ScriptBuf;
-
-    let (_td, q, mut params) = regtest_q();
-    params
-        .apply_test_activation_height("segwit", 1_000)
-        .unwrap();
-    connect_genesis(&q, &params);
-    let g = regtest_genesis();
-    let b1 = mine_regtest_block(g.block_hash(), g.header.time + 600, 1, vec![]);
-    accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
-    let cb_txid = b1.txdata[0].compute_txid();
-    let (tip, time) = pad_empty_from(&q, &params, b1.block_hash(), b1.header.time, 2, 100);
-    assert!(!params.segwit_active_at(101));
-
-    let mut v0_program = vec![0x00, 0x14];
-    v0_program.extend([0x11u8; 20]);
-    let v0_program = ScriptBuf::from_bytes(v0_program);
-    let p2sh_v0 = ScriptBuf::new_p2sh(&v0_program.script_hash());
-    let redeem_push = PushBytesBuf::try_from(v0_program.to_bytes()).unwrap();
-
-    for (spk, script_sig, case) in [
-        (v0_program.clone(), ScriptBuf::new(), "native P2WPKH"),
-        (
-            v0_program.clone(),
-            Builder::new().push_int(1).into_script(),
-            "native P2WPKH with a scriptSig",
-        ),
-        (
-            p2sh_v0,
-            Builder::new().push_slice(&redeem_push).into_script(),
-            "P2SH-P2WPKH",
-        ),
-    ] {
-        let mut fund = spend_anyone_can_spend(cb_txid, 0, Amount::from_sat(49_0000_0000));
-        fund.output[0].script_pubkey = spk;
-        let mut spend =
-            spend_anyone_can_spend(fund.compute_txid(), 0, Amount::from_sat(48_0000_0000));
-        spend.input[0].script_sig = script_sig;
-        let block = mine_regtest_block(tip, time + 600, 101, vec![fund, spend]);
-        let err = accept_and_connect_block(&q, &params, Height(101), &block, Milestone::NONE);
-        assert!(
-            matches!(err, Err(ConfirmError::Rules(ConsensusError::Script(_)))),
-            "{case} below segwit height: {err:?}"
-        );
-        assert_eq!(q.tip_height(), Some(Height(100)));
-    }
 }

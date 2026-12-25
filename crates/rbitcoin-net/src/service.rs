@@ -15,7 +15,7 @@ use crate::v2::{V2Reader, V2Writer};
 use bitcoin::p2p::Magic;
 use bitcoin::Block;
 use bitcoin::BlockHash;
-use rbitcoin_consensus::{signet_magic, ChainParams, Milestone};
+use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_query::Query;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1077,13 +1077,10 @@ pub async fn run_outbound_session(
     run_prepared_outbound(prepared?).await
 }
 
-/// Resolve P2P message magic, including BIP325 custom-Signet derivation.
+/// Resolve P2P message magic.
 pub fn magic_for_params(params: &ChainParams) -> Magic {
-    if params.testnet5 {
-        return Magic::from_bytes(*b"FIVE");
+    if let Some(sidechain) = &params.sidechain {
+        return Magic::from_bytes(sidechain.magic);
     }
-    match params.signet_challenge.as_ref() {
-        Some(challenge) => Magic::from_bytes(signet_magic(challenge.as_script())),
-        None => Magic::from(params.network),
-    }
+    Magic::from(params.network)
 }

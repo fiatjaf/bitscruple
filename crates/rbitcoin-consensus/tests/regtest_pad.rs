@@ -1,7 +1,6 @@
 use bitcoin::block::Version;
 use bitcoin::{Amount, Block, CompactTarget, ScriptBuf, Target};
 use rbitcoin_consensus::regtest_pad::*;
-use rbitcoin_consensus::ChainParams;
 
 #[test]
 fn mine_regtest_paying_sets_coinbase_script() {
@@ -18,30 +17,6 @@ fn mine_regtest_paying_sets_coinbase_script() {
     assert_eq!(b.header.prev_blockhash, genesis.block_hash());
     let target = Target::from_compact(b.header.bits);
     assert!(b.header.validate_pow(target).is_ok());
-}
-
-#[test]
-fn op_true_signet_block_meets_pow_and_challenge() {
-    use bitcoin::script::Script;
-    let params =
-        ChainParams::custom_signet(rbitcoin_consensus::testutil::op_true_script(), 10 * 60)
-            .unwrap();
-    let genesis = bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Signet);
-    let block = mine_op_true_signet_paying(
-        &params,
-        genesis.block_hash(),
-        genesis.header.time.saturating_add(1),
-        1,
-        genesis.header.bits,
-        rbitcoin_consensus::testutil::op_true_script(),
-        vec![],
-        0x2000_0000,
-    );
-    assert_eq!(block.header.version.to_consensus(), 0x2000_0000);
-    let target = Target::from_compact(block.header.bits);
-    assert!(block.header.validate_pow(target).is_ok());
-    rbitcoin_consensus::signet::validate_signet_block_solution(&block, Script::from_bytes(&[0x51]))
-        .unwrap();
 }
 
 #[test]
@@ -69,19 +44,17 @@ fn regtest_grind_past_one_nonce_span_is_an_error() {
     let easy = CompactTarget::from_consensus(0x200f_ffff);
     let changelog = CompactTarget::from_consensus(0x1f7f_ffff);
     // Just over 2^31 times the regtest pow limit. Regtest generate refuses
-    // it. A signet retarget at these bits is still under the signet pow
-    // limit, and the shared search does not apply this cutoff.
-    let signet_retarget = CompactTarget::from_consensus(0x1d00_ffff);
+    // it.
+    let difficulty_one = CompactTarget::from_consensus(0x1d00_ffff);
     assert!(!regtest_mine_fits_one_nonce_span(hard));
     assert!(regtest_mine_fits_one_nonce_span(easy));
     assert!(regtest_mine_fits_one_nonce_span(changelog));
-    assert!(!regtest_mine_fits_one_nonce_span(signet_retarget));
+    assert!(!regtest_mine_fits_one_nonce_span(difficulty_one));
     // Exponent three below the regtest limit, mantissa 0x010000. The limit
     // mantissa is the low 23 bits; widening that mask with `|` misses this.
     assert!(regtest_mine_fits_one_nonce_span(
         CompactTarget::from_consensus(0x1d01_0000)
     ));
-    assert!(Target::from_compact(signet_retarget) <= ChainParams::signet().pow_limit);
 
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     let err = try_mine_regtest_paying_bits(

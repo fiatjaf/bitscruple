@@ -217,10 +217,6 @@ fn confirm_reject_class_matches_substring_table() {
             ConfirmRejectClass::SoftWire(SoftWireKind::Mutated),
         ),
         (
-            "consensus: bad block: unexpected witness before segwit",
-            ConfirmRejectClass::SoftWire(SoftWireKind::Mutated),
-        ),
-        (
             "consensus: bad block: block weight too large",
             ConfirmRejectClass::ConsensusInvalid,
         ),
@@ -283,7 +279,6 @@ fn confirm_reject_class_matches_substring_table() {
         "missing witness commitment",
         "witness commitment mismatch",
         "bad-witness-nonce-size",
-        "unexpected witness before segwit",
     ] {
         assert_eq!(
             ConfirmRejectClass::from_consensus(&ConsensusError::BadBlock(mutated)),

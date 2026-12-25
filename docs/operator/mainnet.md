@@ -22,27 +22,13 @@ with the cold files. The 2026-08-13 count at height 962,298 was about
 higher, and the 32 GiB increase matches chain growth at that census’s
 transaction size. That count is not a quota. The tip has moved.
 
-The default mainnet milestone is block **966143**, anchored to
-`00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3`
-(Bitcoin Core 32.1 `defaultAssumeValid`).
-Script and signature checks at or below that height are skipped only when
-that hash and the block being connected are the header-path occupants at
-their heights. The check is two height lookups. It does not walk parent
-headers, and stored minimum chain work is not a gate for the skip.
+Every script and signature is checked by default.
 Previous-output, double-spend, maturity, and fee checks still run. An output
 whose script starts with `OP_RETURN`, or is longer than 10,000 bytes, is
-still not a coin. An explicit `--milestone HEIGHT` skips by height alone,
-with no anchor hash. `--milestone 0` checks every script. Pick that before
-the first sync. Changing it later does not recheck blocks already stored.
+still not a coin. An explicit `--milestone HEIGHT` skips script and
+signature checks up to that height. Pick that before the first sync. Changing it later does not recheck blocks already stored.
 How this differs from Bitcoin Core’s assumevalid is in
 [`COMPAT.md`](../../COMPAT.md).
-
-Signet, testnet4, and testnet5 already check every script. Use them to try a
-wallet or to see that a binary connects. They are not a step you have to
-finish before mainnet. `--network testnet4` is Bitcoin Core’s testnet4: BIP94,
-peer port 48333, RPC port 48332. `--network testnet5` is BIP 95’s Testnet 5:
-BIP 54 from block 1, no minimum-difficulty blocks, peer port 18353, RPC port
-18352. It has no seeds yet, so name a peer with `--connect`.
 
 A 0.7, 0.8, or 0.9 directory opens in place, pruned or not. The upgrade
 is one way: an older binary then refuses the directory. What each schema
@@ -60,7 +46,7 @@ point an older binary at a directory this release has opened.
   --log-level info
 ```
 
-Use a datadir that is not the signet, testnet4, or testnet5 directory.
+Use a datadir that no other network or slot uses.
 `--listen 0.0.0.0:8333` is what accepts inbound peers. Without it the node
 dials out and does not accept them.
 

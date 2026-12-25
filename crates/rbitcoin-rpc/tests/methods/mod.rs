@@ -1,3 +1,4 @@
+use rbitcoin_consensus::address;
 use rbitcoin_consensus::testutil::{
     op_true_script, regtest_genesis, seal_merkle, tx_in, tx_in_max, tx_in_out_max, tx_in_out_rbf,
     tx_in_rbf, tx_out, tx_v2,
@@ -315,14 +316,11 @@ fn decode_rpc_subset() {
     assert_eq!(wit_forced["code"], ERR_DESERIALIZATION);
     assert_eq!(wit_forced["message"], json!("TX decode failed"));
 
-    let p2wpkh = Address::from_str("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080")
-        .unwrap()
-        .require_network(BtcNetwork::Regtest)
-        .unwrap();
-    let spk_hex = rbitcoin_primitives::hex_encode(p2wpkh.script_pubkey().as_bytes());
-    let script = rpc_ok(&ctx, "decodescript", vec![json!(spk_hex.clone())]);
+    let p2wpkh = "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr";
+    let spk_hex = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
+    let script = rpc_ok(&ctx, "decodescript", vec![json!(spk_hex)]);
     assert_eq!(script["type"], json!("witness_v0_keyhash"));
-    assert_eq!(script["address"], json!(p2wpkh.to_string()));
+    assert_eq!(script["address"], json!(p2wpkh));
     assert!(script.get("hex").is_none(), "{script}");
     assert!(script.get("p2sh").is_some(), "{script}");
     assert!(script.get("segwit").is_none());
@@ -331,9 +329,9 @@ fn decode_rpc_subset() {
     assert_eq!(op_true["type"], json!("nonstandard"));
     assert!(op_true.get("address").is_none());
 
-    let valid = rpc_ok(&ctx, "validateaddress", vec![json!(p2wpkh.to_string())]);
+    let valid = rpc_ok(&ctx, "validateaddress", vec![json!(p2wpkh)]);
     assert_eq!(valid["isvalid"], json!(true));
-    assert_eq!(valid["address"], json!(p2wpkh.to_string()));
+    assert_eq!(valid["address"], json!(p2wpkh));
     assert_eq!(valid["scriptPubKey"], json!(spk_hex));
     assert_eq!(valid["isscript"], json!(false));
     assert_eq!(valid["iswitness"], json!(true));
@@ -354,13 +352,15 @@ fn decode_rpc_subset() {
     let junk = rpc_ok(&ctx, "validateaddress", vec![json!("not-an-address")]);
     assert_eq!(junk, json!({"isvalid": false}));
 
-    let mainnet = dispatch(
-        &ctx,
-        "validateaddress",
-        vec![json!("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")],
-    )
-    .unwrap();
-    assert_eq!(mainnet, json!({"isvalid": false}));
+    // The same script on our mainnet, and on Bitcoin's networks.
+    for other in [
+        "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u",
+        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+    ] {
+        let other = rpc_ok(&ctx, "validateaddress", vec![json!(other)]);
+        assert_eq!(other, json!({"isvalid": false}));
+    }
 
     let p2tr_spk = ScriptBuf::from_bytes(
         rbitcoin_primitives::hex_decode(
@@ -368,21 +368,21 @@ fn decode_rpc_subset() {
         )
         .unwrap(),
     );
-    let p2tr = Address::from_script(&p2tr_spk, BtcNetwork::Regtest).expect("p2tr address");
-    let tr = rpc_ok(&ctx, "validateaddress", vec![json!(p2tr.to_string())]);
+    let p2tr = address::encode(&p2tr_spk, BtcNetwork::Regtest);
+    let tr = rpc_ok(&ctx, "validateaddress", vec![json!(p2tr)]);
     assert_eq!(tr["isscript"], json!(true), "{tr}");
     assert_eq!(tr["iswitness"], json!(true));
     assert_eq!(tr["witness_version"], json!(1));
 
     let p2a_spk = ScriptBuf::from_bytes(vec![0x51, 0x02, 0x4e, 0x73]);
-    let p2a = Address::from_script(&p2a_spk, BtcNetwork::Regtest).expect("p2a address");
-    let anchor = rpc_ok(&ctx, "validateaddress", vec![json!(p2a.to_string())]);
+    let p2a = address::encode(&p2a_spk, BtcNetwork::Regtest);
+    let anchor = rpc_ok(&ctx, "validateaddress", vec![json!(p2a)]);
     assert_eq!(anchor["isscript"], json!(true), "{anchor}");
     assert_eq!(anchor["iswitness"], json!(true));
     assert!(anchor.get("witness_version").is_none(), "{anchor}");
     assert!(anchor.get("witness_program").is_none(), "{anchor}");
 
-    let v16 = "bcrt1sx6p8njlx7h9mc2agz4yg82dzne23050ncq72cneeecez2pst8mahn8xecsf8g6hzx94420";
+    let v16 = "bsrt1sx6p8njlx7h9mc2agz4yg82dzne23050ncq72cneeecez2pst8mahn8xecsf8g6hzw920n5";
     let program =
         "368279cbe6f5cbbc2ba8154883a9a29e5517d1f3c03cac4f39ce3225060b3efb799cd9c412746ae2";
     let unknown = rpc_ok(&ctx, "validateaddress", vec![json!(v16)]);
@@ -413,7 +413,7 @@ fn decodescript_desc_and_script_types_match_core() {
     let desc_rows: Vec<(String, String)> = vec![
         (
             "0014751e76e8199196d454941c45d1b3a323f1433bd6".into(),
-            "addr(bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080)#8pk5s7ya".into(),
+            "addr(bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr)#n394lnke".into(),
         ),
         (
             "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac".into(),
@@ -425,13 +425,13 @@ fn decodescript_desc_and_script_types_match_core() {
         ),
         (
             format!("0020{G_X}"),
-            "addr(bcrt1q0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqjsgj9x)#7tlcs788"
+            "addr(bsrt1q0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq27str4)#vplgv68s"
                 .into(),
         ),
         (format!("5120{G_X}"), format!("rawtr({G_X})#xsjqcczm")),
         (
             format!("5120{ff}"),
-            "addr(bcrt1plllllllllllllllllllllllllllllllllllllllllllllllllllse0lp4e)#f6jd6wfe"
+            "addr(bsrt1plllllllllllllllllllllllllllllllllllllllllllllllllllspp8cn2)#fr8h8uef"
                 .into(),
         ),
         (format!("{push_key}ac"), format!("pk({key})#gn28ywm7")),
@@ -468,8 +468,8 @@ fn decodescript_desc_and_script_types_match_core() {
             format!("53{push_key}{push_key}52ae"),
             format!("raw(53{push_key}{push_key}52ae)#lgpsxqz8"),
         ),
-        ("51024e73".into(), "addr(bcrt1pfeesnyr2tx)#swxgse0y".into()),
-        ("5202abcd".into(), "addr(bcrt1z40xsz44l6p)#pj7n4prx".into()),
+        ("51024e73".into(), "addr(bsrt1pfeesxcrqxz)#5qcq3wsl".into()),
+        ("5202abcd".into(), "addr(bsrt1z40xshf44h9)#n0xanrp7".into()),
         ("51".into(), "raw(51)#8lvh9jxk".into()),
         ("6a04deadbeef".into(), "raw(6a04deadbeef)#uxzjket7".into()),
     ];
@@ -544,7 +544,7 @@ fn decodescript_desc_and_script_types_match_core() {
     .unwrap();
     assert_eq!(
         mainnet["desc"],
-        json!("addr(bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4)#uyjndxcw")
+        json!("addr(bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u)#53t0uy58")
     );
 }
 
@@ -1026,30 +1026,23 @@ fn check_empty_store_help_and_named_params(ctx: &RpcContext) {
     assert!(parse_wrapped_multi(&format!("sh(multi(1,{pk}))"))
         .unwrap()
         .is_p2sh());
-    let spk = parse_combo_descriptor(ctx, &format!("combo({pk})")).expect("combo");
-    let want = Address::from_str("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080")
-        .unwrap()
-        .require_network(BtcNetwork::Regtest)
-        .unwrap()
-        .script_pubkey();
+    let spk = parse_combo_descriptor(&format!("combo({pk})")).expect("combo");
+    let want = address::decode(
+        "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr",
+        BtcNetwork::Regtest,
+    )
+    .unwrap();
     assert_eq!(spk, want);
     let uncompressed = "0408ef68c46d20596cc3f6ddf7c8794f71913add807f1dc55949fa805d764d191c0b7ce6894c126fce0babc6663042f3dde9b0cf76467ea315514e5a6731149c67";
-    assert!(
-        parse_combo_descriptor(ctx, &format!("combo({uncompressed})"))
-            .expect("combo unc")
-            .is_p2pkh()
-    );
+    assert!(parse_combo_descriptor(&format!("combo({uncompressed})"))
+        .expect("combo unc")
+        .is_p2pkh());
 }
 
 fn check_empty_store_genesis_txid_and_rpc_active(ctx: &RpcContext) {
     assert_eq!(
         genesis_coinbase_txid(ctx),
         rbitcoin_consensus::ChainParams::regtest().genesis_coinbase_txid
-    );
-    let testnet5 = ctx_on_network(ctx, Network::Testnet5);
-    assert_eq!(
-        genesis_coinbase_txid(&testnet5),
-        rbitcoin_consensus::ChainParams::testnet5().genesis_coinbase_txid
     );
     let marked = [0x11; 32];
     ctx.query.set_genesis_coinbase_txid(marked);
@@ -1922,25 +1915,10 @@ fn ctx_from_mature_pad_relay(
     max_wu: u64,
     relay: bool,
 ) -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
-    ctx_from_mature_pad_with(rbitcoin_consensus::ChainParams::regtest(), max_wu, relay)
-}
-
-fn ctx_from_mature_pad_on(
-    params: rbitcoin_consensus::ChainParams,
-    max_wu: u64,
-) -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
-    ctx_from_mature_pad_with(params, max_wu, true)
-}
-
-fn ctx_from_mature_pad_with(
-    params: rbitcoin_consensus::ChainParams,
-    max_wu: u64,
-    relay: bool,
-) -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
     let dir = TempDir::labeled("rpc-gen").expect("temp dir");
     let dest = dir.path().join("store");
     rbitcoin_store::testutil::copy_store_tree(&mature_regtest_pad().store, &dest);
-    let hub = open_regtest_hub(&dest, params);
+    let hub = open_regtest_hub(&dest, rbitcoin_consensus::ChainParams::regtest());
     hub.ensure_genesis().unwrap();
     regtest_ctx(dir, hub, max_wu, relay)
 }
@@ -2004,12 +1982,11 @@ fn regtest_ctx(
 }
 
 fn p2wpkh_regtest() -> (String, ScriptBuf) {
-    use bitcoin::{Address, WPubkeyHash};
+    use bitcoin::WPubkeyHash;
     let wpkh = WPubkeyHash::from_byte_array([0x75; 20]);
     let script = ScriptBuf::new_p2wpkh(&wpkh);
-    let addr = Address::from_script(&script, BtcNetwork::Regtest)
-        .expect("p2wpkh script is a valid address");
-    (addr.to_string(), script)
+    let addr = address::encode(&script, BtcNetwork::Regtest).unwrap();
+    (addr, script)
 }
 
 fn assert_getblock_core_header_keys(obj: &Value, header: &Value) {
@@ -3628,7 +3605,7 @@ fn gettxout_unspendable_leftover_and_script_pubkey() {
             unconfirmed["scriptPubKey"]["address"]
                 .as_str()
                 .unwrap()
-                .starts_with("bcrt1q"),
+                .starts_with("bsrt1q"),
             "{unconfirmed}"
         );
 
@@ -8994,14 +8971,11 @@ fn submitblock_vout_past_n_out_is_missingorspent() {
 }
 
 /// Core `UpdateUncommittedBlockStructures`: a coinbase with a witness
-/// commitment and no witness gets the 32 zero bytes once segwit is active.
-/// Below segwit the commitment is plain data and the coinbase stays bare.
-/// A reserved value the miner already set is kept, a block with no
+/// commitment and no witness gets the 32 zero bytes. A reserved value the miner already set is kept, a block with no
 /// commitment is left alone, and a parent known only as a header counts.
 #[test]
-fn submitblock_adds_the_witness_reserved_value_once_segwit_is_active() {
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.apply_test_activation_height("segwit", 2).unwrap();
+fn submitblock_adds_the_witness_reserved_value() {
+    let params = rbitcoin_consensus::ChainParams::regtest();
     let (ctx, dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
     let mk = |prev: BlockHash, time: u32, height: u32, commit: Option<[u8; 32]>, own: bool| {
         let mut b =
@@ -9050,7 +9024,7 @@ fn submitblock_adds_the_witness_reserved_value_once_segwit_is_active() {
         let b = hub.query.reconstruct_block_at_height(Height(h)).unwrap();
         b.txdata[0].input[0].witness.to_vec()
     };
-    assert!(coinbase_witness(1).is_empty(), "no fill below segwit");
+    assert_eq!(coinbase_witness(1), vec![vec![0u8; 32]]);
     assert_eq!(coinbase_witness(2), vec![vec![0u8; 32]]);
     assert_eq!(coinbase_witness(3), vec![vec![7u8; 32]]);
     assert!(
@@ -9151,30 +9125,11 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
     let info = rpc_ok0(&ctx, "getblockchaininfo");
     assert_eq!(info["chainwork"].as_str().unwrap().len(), 64, "{info}");
 
-    for (net, name) in [
-        (Network::Mainnet, "main"),
-        (Network::Testnet, "test"),
-        (Network::Signet, "signet"),
-        (Network::Testnet4, "testnet4"),
-        (Network::Testnet5, "testnet5"),
-    ] {
-        let labeled = ctx_on_network(&ctx, net);
-        let info = dispatch(&labeled, "getblockchaininfo", vec![]).unwrap();
-        assert_eq!(info["chain"], name, "{info}");
-    }
-    for (net, label) in [
-        (Network::Testnet4, "testnet4"),
-        (Network::Testnet5, "testnet5"),
-    ] {
-        let net_ctx = ctx_on_network(&ctx, net);
-        let tb = dispatch(
-            &net_ctx,
-            "validateaddress",
-            vec![json!("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx")],
-        )
-        .unwrap();
-        assert_eq!(tb["isvalid"], true, "{label} addresses are tb: {tb}");
-    }
+    let mainnet = ctx_on_network(&ctx, Network::Mainnet);
+    assert_eq!(rpc_ok0(&mainnet, "getblockchaininfo")["chain"], "main");
+    let address = json!("bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u");
+    let valid = rpc_ok(&mainnet, "validateaddress", vec![address]);
+    assert_eq!(valid["isvalid"], true, "{valid}");
 
     let gbt = rpc_ok(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
     assert_eq!(
@@ -9272,57 +9227,29 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
         (ERR_CLIENT_NOT_CONNECTED, "Shutting down".to_owned()),
         "a non-string longpollid waits on the current tip"
     );
-    let (mut signet, _signet_dir, _) =
-        ctx_regtest_hub_on(rbitcoin_consensus::ChainParams::signet(), 300_000_000);
-    signet.network = Network::Signet;
+    let cleanup = rbitcoin_consensus::ChainParams {
+        enforce_bip54: true,
+        ..rbitcoin_consensus::ChainParams::regtest()
+    };
+    let (cleanup, _cleanup_dir, _) = ctx_regtest_hub_on(cleanup, 300_000_000);
     assert_eq!(
-        gbt_err(&signet, json!({"rules": ["segwit"]})),
-        (
-            ERR_INVALID_PARAMETER,
-            r#"getblocktemplate must be called with the signet rule set (call with {"rules": ["segwit", "signet"]})"#
-                .to_owned()
-        )
-    );
-    let on_signet = dispatch(
-        &signet,
-        "getblocktemplate",
-        vec![json!({"rules": ["segwit", "signet"]})],
-    )
-    .unwrap();
-    assert_eq!(
-        on_signet["rules"],
-        json!(["csv", "!segwit", "taproot", "!signet"]),
-        "{on_signet}"
-    );
-    assert_eq!(
-        on_signet["signet_challenge"],
-        rbitcoin_primitives::hex_encode(
-            rbitcoin_consensus::signet::default_signet_challenge().as_bytes()
-        ),
-        "{on_signet}"
-    );
-    assert!(gbt.get("signet_challenge").is_none(), "{gbt}");
-    let (mut testnet5, _t5_dir, _) =
-        ctx_regtest_hub_on(rbitcoin_consensus::ChainParams::testnet5(), 300_000_000);
-    testnet5.network = Network::Testnet5;
-    assert_eq!(
-        gbt_err(&testnet5, json!({"rules": ["segwit"]})),
+        gbt_err(&cleanup, json!({"rules": ["segwit"]})),
         (
             ERR_INVALID_PARAMETER,
             "Support for 'consensuscleanup' rule requires explicit client support".to_owned()
         ),
         "BIP 54 changes what a valid coinbase is"
     );
-    let on_testnet5 = dispatch(
-        &testnet5,
+    let with_support = dispatch(
+        &cleanup,
         "getblocktemplate",
         vec![json!({"rules": ["segwit", "consensuscleanup"]})],
     )
     .unwrap();
     assert_eq!(
-        on_testnet5["rules"],
+        with_support["rules"],
         json!(["csv", "!segwit", "taproot", "!consensuscleanup"]),
-        "{on_testnet5}"
+        "{with_support}"
     );
     let mut mainnet = ctx_on_network(&ctx, Network::Mainnet);
     assert_eq!(
@@ -10127,11 +10054,10 @@ fn testmempoolaccept_package_edge_cases_and_request_task_errors() {
 }
 
 /// Neighborhood of service bit names, addpeeraddress port, REST hex, and
-/// local-miner gate. getpeerinfo already lists named services.
+/// parsing helpers. getpeerinfo already lists named services.
 #[test]
 #[allow(clippy::cognitive_complexity)] // one RPC surface, many method arms
 fn rpc_surface_neighborhood_units() {
-    use rbitcoin_rpc::methods::mine::allow_local_miner;
     use rbitcoin_rpc::methods::net::services_names;
     use rbitcoin_rpc::methods::rest::{dispatch_rest, hex_body, rpc_to_rest, MAX_GETUTXOS};
     use rbitcoin_rpc::server::{parse_jsonrpc_ver, JsonRpcVer};
@@ -10166,15 +10092,6 @@ fn rpc_surface_neighborhood_units() {
     }
     let not_found = rpc_to_rest(rpc_error(ERR_INVALID_ADDRESS_OR_KEY, "missing"));
     assert_eq!(not_found.status, axum::http::StatusCode::NOT_FOUND);
-
-    assert!(allow_local_miner(&ctx));
-    let (mut signet, signet_dir) = ctx_empty();
-    signet.network = Network::Signet;
-    assert!(
-        !allow_local_miner(&signet),
-        "signet without an OP_TRUE hub is not a local miner"
-    );
-    let _ = std::fs::remove_dir_all(&signet_dir);
 
     let tprv = parse_generateblock_output(&ctx, "wpkh(tprvDEAD/0h/1)").unwrap_err();
     assert!(
@@ -10251,10 +10168,9 @@ fn rpc_surface_neighborhood_units() {
     );
 }
 
-/// Submit-reject needle mapping, `network_hash_ps` at the tip, custom
-/// signet local-miner gate, and `submitblock` `RPC_IN_WARMUP` during catch-up.
+/// Submit-reject needle mapping, `network_hash_ps` at the tip, and `submitblock` `RPC_IN_WARMUP` during catch-up.
 #[test]
-fn submit_reject_reason_hashps_signet_gate_and_catch_up_warmup() {
+fn submit_reject_reason_hashps_and_catch_up_warmup() {
     use rbitcoin_net::NetError;
 
     // 1. submit_reject_reason needle table.
@@ -10316,17 +10232,6 @@ fn submit_reject_reason_hashps_signet_gate_and_catch_up_warmup() {
         let from_genesis = network_hash_ps(&ctx, 2, -1).unwrap();
         assert_ne!(from_genesis, 0.0);
         assert_eq!(network_hash_ps(&ctx, -1, -1).unwrap(), from_genesis);
-    }
-
-    // 3. Signet local-miner gate requires OP_TRUE challenge and Signet network.
-    {
-        let challenge = op_true_script();
-        let params = rbitcoin_consensus::ChainParams::custom_signet(challenge, 60).unwrap();
-        let (mut ctx, _dir, _hub) = ctx_regtest_hub_on(params, 300_000_000);
-        ctx.network = Network::Testnet5;
-        assert!(!allow_local_miner(&ctx));
-        ctx.network = Network::Signet;
-        assert!(allow_local_miner(&ctx));
     }
 }
 

@@ -90,7 +90,6 @@ pub fn block_reject_reason(err: &ConsensusError) -> String {
         ConsensusError::BadBlock("bip34 height encoding" | "bip34 coinbase script empty") => {
             "bad-cb-height".into()
         }
-        ConsensusError::BadBlock("signet solution invalid") => "bad-signet-blksig".into(),
         ConsensusError::BadBlock("block weight too large") => "bad-blk-weight".into(),
         ConsensusError::BadBlock(s) => (*s).into(),
         ConsensusError::BadHeader("timestamp <= median-time-past") => "time-too-old".into(),

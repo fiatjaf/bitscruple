@@ -26,7 +26,7 @@ RBITCOIN_…`; it is never ignored. Flags take `1` or `true` (on) and `0` or
 ## Unstable (honored, not advertised)
 
 Rare operator/debug reads. Prefer changing defaults in code. Not required
-for signet/mainnet sync. **Not** CLI.
+for normal sync. **Not** CLI.
 
 | Env | Default | Role |
 |-----|---------|------|

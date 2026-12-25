@@ -726,14 +726,14 @@ async fn pong_after(raw: &mut V2PlainSession, nonce: u64) -> bool {
 
 /// A relay peer sends transactions whose scripts fail. Nine of them and a
 /// policy reject leave the session up. A draft-only-breaking spend is admitted
-/// where hashstone has no height, and the tenth script failure closes it.
-/// Reopening on a network where hashstone has a height rechecks the saved
+/// without hashstone, and the tenth script failure closes it.
+/// Reopening with hashstone on rechecks the saved
 /// pool asynchronously, drops the draft-invalid entry, and keeps the valid
 /// one usable in templates and block connect.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
     let mut params = ChainParams::regtest();
-    params.hashstone_height_overlay = Some(u32::MAX);
+    params.hashstone = false;
     let mut t = paused_serve_params(
         "script-reject-score",
         0,
@@ -766,7 +766,7 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
     };
     let (raw, _) = &mut t.clients[0];
     // Empty witness spends a 32-byte witness v2 output: valid when the
-    // hashstone drafts have no height.
+    // hashstone drafts are off.
     let draft = spend(&hub, 1, -20_000);
     let draft_id = draft.compute_txid();
     write_peer_msg(raw, NetworkMessage::Tx(draft)).await;
@@ -787,14 +787,14 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
     );
 
     // Save a valid spend next to the draft-only-breaking one, then reopen
-    // on a network where hashstone has a height. Both reload unchecked: they
+    // with hashstone on. Both reload unchecked: they
     // are listed, absent from the template, and never skip block scripts,
     // until the asynchronous startup recheck drops the bad entry, marks the
     // valid one checked, and makes it template-eligible.
     let valid = spend(&hub, 12, -20_000);
     let valid_id = valid.compute_txid();
     mp.admit(&valid).expect("valid saved spend");
-    mp.flush().expect("persist the no-height store and pool");
+    mp.flush().expect("persist the hashstone-off store and pool");
     hub.query.flush().expect("flush store for active-draft copy");
     let active_store = t.dir.path().join("store");
     let active_saved_mp = t.dir.path().join("mp");
@@ -877,7 +877,7 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
     }
     assert!(
         !pong_after(active_raw, 1).await,
-        "hashstone height scores the empty witness v2 spend and disconnects the peer"
+        "hashstone scores the empty witness v2 spend and disconnects the peer"
     );
     assert!(
         !active_mp.contains(&active_draft_id),

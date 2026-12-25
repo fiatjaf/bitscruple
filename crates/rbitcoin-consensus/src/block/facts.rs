@@ -263,17 +263,6 @@ pub fn reject_sequence_locks(
     }
 }
 
-pub fn reject_witness_before_segwit(
-    has_witness: bool,
-    segwit_active: bool,
-) -> Result<(), ConsensusError> {
-    if has_witness && !segwit_active {
-        Err(ConsensusError::BadBlock("unexpected witness before segwit"))
-    } else {
-        Ok(())
-    }
-}
-
 pub fn reject_empty_confirm_batch(empty: bool) -> Result<(), ConsensusError> {
     if empty {
         Err(ConsensusError::BadBlock("empty confirm batch"))

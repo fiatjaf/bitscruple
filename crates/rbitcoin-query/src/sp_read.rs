@@ -2,7 +2,6 @@
 use bitcoin::hashes::Hash;
 use bitcoin::{OutPoint, Transaction, TxOut, Witness};
 use rbitcoin_consensus::silent_payments::{tweak_from_tx, TaprootOut, TxTweak};
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_primitives::{Fk, Height};
 use rbitcoin_store::{IndexWindow, InputRecord, LoadedTweakTx, OutputRecord, StoreError};
 use std::collections::{BTreeMap, HashMap};
@@ -16,12 +15,8 @@ pub type ParentLookup<'a> = dyn Fn(Fk) -> Option<([u8; 32], &'a [OutputRecord])>
 /// Prefer the thin index (no parent peeks). Hole / no table → [`tweaks_for_height`].
 pub fn tweaks_at_height(
     query: &Query,
-    params: &ChainParams,
     height: Height,
 ) -> Result<BTreeMap<[u8; 32], TxTweak>, ConfirmError> {
-    if !params.taproot_active_at(height.0) {
-        return Ok(BTreeMap::new());
-    }
     match query.load_thin_tweaks(height) {
         Ok(Some(rows)) => {
             let mut out = BTreeMap::new();
@@ -50,7 +45,7 @@ pub fn tweaks_at_height(
         }
         Err(e) => return Err(e.into()),
     }
-    tweaks_for_height(query, params, height)
+    tweaks_for_height(query, height)
 }
 
 /// No sealed tweak row under prune. A height still above the prune height
@@ -103,17 +98,13 @@ pub fn tweaks_from_pruned_keep(
 
 /// Confirmed height → eligible txid (internal order) → tweak.
 ///
-/// Pre-Taproot and missing heights return an empty map (no error). Does not
+/// Missing heights return an empty map (no error). Does not
 /// reconstruct a wire block. Walks packed bodies **and parent outs**.
 pub fn tweaks_for_height(
     query: &Query,
-    params: &ChainParams,
     height: Height,
 ) -> Result<BTreeMap<[u8; 32], TxTweak>, ConfirmError> {
     query.require_sp_tweaks_unpruned()?;
-    if !params.taproot_active_at(height.0) {
-        return Ok(BTreeMap::new());
-    }
     let fks = match query.block_tx_fks(height) {
         Ok(f) => f,
         Err(StoreError::NotFound) => return Ok(BTreeMap::new()),

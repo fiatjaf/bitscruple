@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::FkMap;
-use bitcoin::hashes::Hash;
 
 #[doc(hidden)]
 pub fn assemble_parent_mtp_and_bits(
@@ -108,17 +107,14 @@ pub fn retarget_first_time(
         return Ok(None);
     };
     let first = if let Some((_fk, rec)) = query.header_at_height(first_height)? {
-        Some((rec.timestamp, rec.bits))
+        Some(rec.timestamp)
     } else {
         query
             .confirm_parent_cache()
             .get_header_plan(first_height.0)
-            .map(|plan| (plan.header_rec.timestamp, plan.header_rec.bits))
+            .map(|plan| plan.header_rec.timestamp)
     }
-    .map(|(time, bits)| rbitcoin_consensus::PeriodFirst {
-        time,
-        bits: bitcoin::CompactTarget::from_consensus(bits),
-    });
+    .map(|time| rbitcoin_consensus::PeriodFirst { time });
     // Missing period-start is the header rule, decided in consensus.
     Ok(rbitcoin_consensus::block::require_retarget_first(
         true, false, first,
@@ -167,7 +163,7 @@ pub fn assemble_run(
         let block_hash = meta.hash;
         let ctx = ValidationContext::at(params, height, milestone);
 
-        // Prev-block MTP: resolved **once** for header rule + BIP16 + BIP113.
+        // Prev-block MTP: resolved **once** for header rule + BIP113.
         let prev_mtp: u32;
 
         if i == 0 {
@@ -192,29 +188,6 @@ pub fn assemble_run(
             )?;
         }
 
-        rbitcoin_consensus::block::reject_witness_before_segwit(
-            block_has_witness_from_pres(&meta.pres),
-            params.segwit_active_at(height.0),
-        )?;
-
-        // BIP325: full signet challenge on tip confirm only.
-        if height.0 > 0 {
-            if let Some(challenge) = params.signet_challenge.as_ref() {
-                rbitcoin_consensus::signet::validate_signet_block_solution_with_txids(
-                    block,
-                    challenge.as_script(),
-                    &meta.txids,
-                )?;
-            }
-        }
-
-        let bip16_active = rbitcoin_consensus::block::bip16_active_from_prev_mtp(
-            params,
-            height.0,
-            &block_hash,
-            prev_mtp,
-        );
-
         let t_connect = Instant::now();
         let build_script_jobs =
             !crate::milestone_gate::skips_on_query(milestone, query, height.0, &block_hash);
@@ -229,8 +202,6 @@ pub fn assemble_run(
             spend_edges,
             &meta.txids,
             prev_mtp,
-            &block_hash,
-            bip16_active,
             Some(block),
             Some(&meta.pres),
             build_script_jobs,
@@ -294,54 +265,6 @@ pub struct StructuralReuse {
     pub pending: crate::block_pipeline::BatchSpent,
 }
 
-/// Prepared header at BIP34 height when this write contains that block.
-#[doc(hidden)]
-pub fn bip34_header_in_write(
-    params: &ChainParams,
-    prepared: &[Prepared],
-) -> Option<bitcoin::BlockHash> {
-    params.bip34_hash?;
-    let (Some(first), Some(last)) = (prepared.first(), prepared.last()) else {
-        return None;
-    };
-    let h = params.btc.bip34_height;
-    if h < first.height.0 || h > last.height.0 {
-        return None;
-    }
-    let block = &prepared[(h - first.height.0) as usize];
-    if block.height.0 != h {
-        return None;
-    }
-    Some(bitcoin::BlockHash::from_byte_array(block.hash))
-}
-
-/// Ancestor hash for every block in this write. One store read the first
-/// time the chain is already past BIP34; after that the remembered hash is
-/// reused. The in-write header is not remembered here: Class C does that
-/// after the write commits.
-#[doc(hidden)]
-pub fn bip34_ancestor_for_write(
-    query: &Query,
-    params: &ChainParams,
-    prepared: &[Prepared],
-) -> Option<bitcoin::BlockHash> {
-    if let Some(hash) = bip34_header_in_write(params, prepared) {
-        return Some(hash);
-    }
-    let first = prepared.first()?;
-    params.bip34_hash?;
-    if first.height.0 <= params.btc.bip34_height {
-        return None;
-    }
-    query.confirmed_bip34_ancestor(params.btc.bip34_height)
-}
-
-pub fn remember_connected_bip34(query: &Query, params: &ChainParams, prepared: &[Prepared]) {
-    if let Some(hash) = bip34_header_in_write(params, prepared) {
-        query.remember_bip34_ancestor(params.btc.bip34_height, Some(hash));
-    }
-}
-
 /// Durable spentness + maturity + subsidy after scripts (height order).
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 pub fn structural_run(
@@ -375,7 +298,6 @@ pub fn structural_run(
         }
     }
     let mut tot = StructuralPhaseNs::default();
-    let bip34_ancestor = bip34_ancestor_for_write(query, params, prepared);
     // Each block reads its slice of this one prefetch. A parent this batch
     // appended has an empty slot, so that slot is not read. A parent this
     // batch is only connecting again still has its slot.
@@ -433,7 +355,6 @@ pub fn structural_run(
             &index,
             &mut reuse.scratch,
             &abs_jobs[i],
-            bip34_ancestor,
             &p.txids,
         )?;
         tot.spent_ns = tot.spent_ns.saturating_add(ph.spent_ns);

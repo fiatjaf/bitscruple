@@ -234,16 +234,11 @@ impl fmt::Display for Height {
     }
 }
 
-/// Bitcoin network selection for the node process.
+/// Network selection for the node process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Network {
     #[default]
     Mainnet,
-    Testnet,
-    Signet,
-    Testnet4,
-    /// BIP 95.
-    Testnet5,
     Regtest,
 }
 
@@ -251,10 +246,6 @@ impl Network {
     pub fn as_str(self) -> &'static str {
         match self {
             Network::Mainnet => "mainnet",
-            Network::Testnet => "testnet",
-            Network::Signet => "signet",
-            Network::Testnet4 => "testnet4",
-            Network::Testnet5 => "testnet5",
             Network::Regtest => "regtest",
         }
     }
@@ -262,10 +253,6 @@ impl Network {
     pub fn parse(s: &str) -> Result<Network, ParseNetworkError> {
         match s.to_ascii_lowercase().as_str() {
             "main" | "mainnet" => Ok(Network::Mainnet),
-            "test" | "testnet" | "testnet3" => Ok(Network::Testnet),
-            "signet" => Ok(Network::Signet),
-            "testnet4" => Ok(Network::Testnet4),
-            "testnet5" => Ok(Network::Testnet5),
             "regtest" => Ok(Network::Regtest),
             other => Err(ParseNetworkError {
                 input: other.to_string(),
@@ -277,10 +264,6 @@ impl Network {
     pub fn default_p2p_port(self) -> u16 {
         match self {
             Network::Mainnet => 8333,
-            Network::Testnet => 18333,
-            Network::Signet => 38333,
-            Network::Testnet4 => 48333,
-            Network::Testnet5 => 18353,
             Network::Regtest => 18444,
         }
     }
@@ -289,10 +272,6 @@ impl Network {
     pub fn default_rpc_port(self) -> u16 {
         match self {
             Network::Mainnet => 8332,
-            Network::Testnet => 18332,
-            Network::Signet => 38332,
-            Network::Testnet4 => 48332,
-            Network::Testnet5 => 18352,
             Network::Regtest => 18443,
         }
     }

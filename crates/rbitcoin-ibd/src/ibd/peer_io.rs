@@ -758,7 +758,7 @@ pub fn note_open_block(
     contents_len: usize,
     buffered: usize,
 ) {
-    if contents_len <= rbitcoin_net::codec::MAX_HEADERS_CONTENTS {
+    if contents_len <= rbitcoin_net::codec::max_headers_contents() {
         open.store(0, Ordering::Relaxed);
         return;
     }

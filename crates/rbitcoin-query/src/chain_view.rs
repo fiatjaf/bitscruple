@@ -344,49 +344,6 @@ impl Query {
     }
 }
 
-/// Confirmed header hash at the BIP34 height, remembered for this process.
-#[derive(Clone, Copy)]
-pub struct Bip34AncestorNote {
-    pub height: u32,
-    pub hash: Option<bitcoin::BlockHash>,
-}
-
-impl Query {
-    /// Header at `height` on the confirmed chain. The first call reads the
-    /// store. Later calls reuse that hash until the block at `height` is
-    /// disconnected. A read error is not remembered.
-    pub fn confirmed_bip34_ancestor(&self, height: u32) -> Option<bitcoin::BlockHash> {
-        if let Some(note) = *self.bip34_ancestor.lock().expect("bip34 ancestor") {
-            return note.hash;
-        }
-        let found = match self.header_at_height(Height(height)) {
-            Ok(row) => row.map(|(_, rec)| bitcoin::BlockHash::from_byte_array(rec.hash)),
-            Err(_) => return None,
-        };
-        self.remember_bip34_ancestor(height, found);
-        found
-    }
-
-    pub fn remember_bip34_ancestor(&self, height: u32, hash: Option<bitcoin::BlockHash>) {
-        *self.bip34_ancestor.lock().expect("bip34 ancestor") =
-            Some(Bip34AncestorNote { height, hash });
-    }
-
-    /// Drop the remembered header when `disconnected` is that block or below it.
-    /// A reorg above it leaves the ancestor in place.
-    pub fn forget_bip34_ancestor_if_reorged(&self, disconnected: u32) {
-        let mut slot = self.bip34_ancestor.lock().expect("bip34 ancestor");
-        if slot.is_some_and(|note| disconnected <= note.height) {
-            *slot = None;
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn clear_bip34_ancestor(&self) {
-        *self.bip34_ancestor.lock().expect("bip34 ancestor") = None;
-    }
-}
-
 /// `confirmed` around one height. See [`Query::slots_around`].
 pub struct SlotsAround {
     /// `confirmed[height]`.
@@ -418,20 +375,6 @@ impl Query {
             .get_pair_with_tip([height, Height(height.0 + 1)])?;
         let next = next.map(|fk| self.store.get_header(fk)).transpose()?;
         Ok(SlotsAround { at, next, tip })
-    }
-
-    /// The best chain's headers at two heights, from one sample of
-    /// `confirmed`, so both are from one chain.
-    pub(crate) fn headers_at_heights(
-        &self,
-        heights: [Height; 2],
-    ) -> Result<[Option<HeaderRecord>; 2], QueryError> {
-        note_header_lookup();
-        let ([a, b], _) = self.store.confirmed.get_pair_with_tip(heights)?;
-        Ok([
-            a.map(|fk| self.store.get_header(fk)).transpose()?,
-            b.map(|fk| self.store.get_header(fk)).transpose()?,
-        ])
     }
 
     pub fn header_at_height(

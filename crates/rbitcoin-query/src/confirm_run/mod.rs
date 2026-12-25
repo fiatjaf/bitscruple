@@ -32,7 +32,7 @@ use crate::ConfirmError;
 use crate::{FkMap, Query, U32Map, U64Map};
 use bitcoin::hashes::Hash;
 use bitcoin::Block;
-use rbitcoin_consensus::block::{block_has_witness_from_pres, ScriptCheckJob, ValidationContext};
+use rbitcoin_consensus::block::{ScriptCheckJob, ValidationContext};
 use rbitcoin_consensus::header::pow_hash_meets_target;
 use rbitcoin_consensus::{ChainParams, ConsensusError, Milestone};
 use rbitcoin_primitives::Height;
@@ -255,7 +255,6 @@ pub enum ConfirmWriteMsg {
     /// then publish the pin (`Query::restore_seqsigwit_height`). Applied like
     /// `Pin`, out of band from batches.
     Restore {
-        params: std::sync::Arc<rbitcoin_consensus::ChainParams>,
         height: u32,
         /// The height's unpin epoch when the request was admitted.
         epoch: u64,

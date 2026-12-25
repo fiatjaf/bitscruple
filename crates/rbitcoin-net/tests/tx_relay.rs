@@ -4,8 +4,8 @@ use bitcoin::absolute::LockTime;
 use bitcoin::hashes::Hash;
 use bitcoin::{Amount, OutPoint, ScriptBuf, Transaction, TxOut, Txid, Wtxid};
 use rbitcoin_consensus::testutil::{
-    op_true_out, op_true_script, regtest_genesis, seal_merkle, tx_in, tx_in_out, tx_in_out_rbf,
-    tx_in_rbf, tx_out, tx_v2,
+    op_true_out, op_true_script, regtest_genesis, tx_in, tx_in_out, tx_in_out_rbf, tx_in_rbf,
+    tx_out, tx_v2,
 };
 use rbitcoin_mempool::{
     fee_at_target_sat_kvb, AcceptError, ChainPrevout, Coin, CoreDatTx, CoreMempoolDat, UtxoProvider,
@@ -2235,89 +2235,6 @@ fn coinbase_read_and_resolved_prevout_tip_changes() {
         ChainPrevout::KnownUnavailable
     ));
     assert_eq!(q2.store().sample_reset_tip_txid_lookups(), 1);
-}
-
-/// BIP30 repeat: the newer copy of a coinbase txid disconnects after the
-/// provider resolved it. The older copy is the connected row again, and a
-/// confirmed spend already used its output, so the coin stays unavailable.
-#[test]
-fn resolved_prevout_rereads_the_older_spent_copy_after_a_disconnect() {
-    use rbitcoin_consensus::{grind_regtest_pow, mine_regtest_paying, ChainParams, Milestone};
-
-    let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("prevout-bip30");
-    let mut params = ChainParams::regtest();
-    // BIP34 off lets two blocks carry one coinbase; BIP30 stays on.
-    params.btc.bip34_height = u32::MAX;
-    let op_true = op_true_script();
-    let accept = |height, block: &bitcoin::Block| {
-        rbitcoin_query::accept_and_connect_block(
-            &q,
-            &params,
-            Height(height),
-            block,
-            Milestone::NONE,
-        )
-        .unwrap();
-    };
-    let cb = Transaction {
-        version: Version::ONE,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: ScriptBuf::from_bytes(vec![0x51, 0x51]),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![pay_true(50_0000_0000)],
-    };
-    let with_cb = |prev, time, height| {
-        let mut b = mine_regtest_paying(prev, time, height, op_true.clone(), vec![]);
-        b.txdata[0] = cb.clone();
-        seal_merkle(&mut b);
-        grind_regtest_pow(&mut b.header);
-        b
-    };
-    let genesis = regtest_genesis();
-    accept(0, &genesis);
-    let first = with_cb(genesis.block_hash(), genesis.header.time + 600, 1);
-    accept(1, &first);
-    let (tip, time, _) = rbitcoin_query::pad_empty_from(
-        &q,
-        &params,
-        first.block_hash(),
-        first.header.time,
-        2,
-        101,
-        0,
-    );
-    let op = OutPoint::new(cb.compute_txid(), 0);
-    let spend = spend_true(op.txid, 1_000, op_true.clone());
-    let spent = mine_regtest_paying(tip, time + 600, 102, op_true.clone(), vec![spend]);
-    accept(102, &spent);
-    let repeat = with_cb(spent.block_hash(), spent.header.time + 600, 103);
-    accept(103, &repeat);
-    let resolved = q
-        .connected_tx_outputs_at(&op.txid.to_byte_array(), &[op.vout])
-        .unwrap()
-        .expect("connected output");
-    assert_eq!(resolved.1, 103, "the newer copy is the connected row");
-    let tip = q.tip_height().unwrap().0;
-
-    q.disconnect_tip().unwrap();
-
-    let provider = QueryUtxoProvider::new(&q);
-    let _ = q.store().sample_reset_tip_txid_lookups();
-    let result = provider.chain_prevout_from_resolved(&op, resolved, tip);
-    assert!(
-        matches!(result, ChainPrevout::KnownUnavailable),
-        "got {result:?}"
-    );
-    assert_eq!(q.store().sample_reset_tip_txid_lookups(), 1);
-    let fresh = provider.chain_prevout(&op);
-    assert!(
-        matches!(fresh, ChainPrevout::KnownUnavailable),
-        "got {fresh:?}"
-    );
 }
 
 /// Non-coinbase, no BIP68 time-lock: one packed body decode per coin

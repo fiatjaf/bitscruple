@@ -996,7 +996,7 @@ async fn sh_off_and_chain_view_middleware() {
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let addr = handle.local_addr;
     let zeros = "00".repeat(32);
-    let dummy = "bcrt1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz8z5y2";
+    let dummy = "bsrt1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz8z5y2";
 
     for path in [
         format!("/scripthash/{zeros}"),
@@ -1015,7 +1015,7 @@ async fn sh_off_and_chain_view_middleware() {
     assert_eq!(st, 200, "tip must work without SH: {body}");
     for p in [
         format!("/internal/scripthash/{zeros}"),
-        format!("/internal/address/bcrt1q?asof={zeros}"),
+        format!("/internal/address/bsrt1q?asof={zeros}"),
     ] {
         let (st, body) = http_get(addr, &p).await;
         assert_eq!((st, body.as_str()), (404, "Not Found"), "{p}");
@@ -1229,8 +1229,8 @@ fn assert_route_asof_and_chain_view_gates() {
         "/tx/ab/outspends",
         "/tx/ab/outspend/0",
         "/scripthash/ab/utxo",
-        "/address/bcrt1q/txs/chain/cd",
-        "/address/bcrt1q/txs/summary",
+        "/address/bsrt1q/txs/chain/cd",
+        "/address/bsrt1q/txs/summary",
         "/scripthash/ab/txs/summary/cd",
     ] {
         assert!(path_accepts_asof(path), "expected asof: {path}");
@@ -1239,14 +1239,14 @@ fn assert_route_asof_and_chain_view_gates() {
         "/block-height/1",
         "/tx/ab",
         "/block/ab/tx/0",
-        "/address/bcrt1q/txs/mempool",
+        "/address/bsrt1q/txs/mempool",
         "/mempool",
         "/scripthash/ab/txs/mempool",
         "/internal/block/ab/txs",
     ] {
         assert!(!path_accepts_asof(path), "unexpected asof: {path}");
     }
-    for internal in ["/internal/address/bcrt1q", "/internal/scripthash/ab"] {
+    for internal in ["/internal/address/bsrt1q", "/internal/scripthash/ab"] {
         assert!(path_accepts_asof(internal), "{internal}");
         assert!(path_uses_sh_view(internal), "{internal}");
     }
@@ -1502,7 +1502,8 @@ fn regtest_p2wpkh_sk(fill: u8) -> (String, bitcoin::ScriptBuf) {
     let cpk = CompressedPublicKey::from_private_key(&secp, &pk).expect("cpk");
     let addr = Address::p2wpkh(&cpk, Network::Regtest);
     let spk = addr.script_pubkey();
-    (addr.to_string(), spk)
+    let addr = rbitcoin_consensus::address::encode(&spk, Network::Regtest).unwrap();
+    (addr, spk)
 }
 
 fn display_txid(txid: bitcoin::Txid) -> String {

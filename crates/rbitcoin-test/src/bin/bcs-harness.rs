@@ -15,12 +15,9 @@
 //! `rbitcoin_net::chain::header_work_bits`. `pow_compact`'s `negative` and
 //! `overflow` are Core's `SetCompact` conditions, computed here from `bits`:
 //! rbitcoin's decode has no such flags, and what it makes of those `bits`
-//! shows in `target`, `work` and `pow_check`. `signet_check` is
-//! `validate_signet_block_solution`, the same check block confirm runs with
-//! the txids it already has.
-//! `network_params` reads `ChainParams::for_network`, `magic_for_params` and
-//! the default port, and finds a network's script flag exceptions by asking
-//! `ScriptVerifyFlags::for_block` about each exception hash rbitcoin knows.
+//! shows in `target`, `work` and `pow_check`.
+//! The networks and their parameters are this project's own, so
+//! `signet_check` and `network_params` are not served.
 //! Chain operations are `scripts/consensus-spec/chain_harness.py`.
 
 use std::cell::OnceCell;
@@ -35,7 +32,7 @@ use bitcoin::script::Script;
 use bitcoin::secp256k1::{schnorr, Message, XOnlyPublicKey};
 use bitcoin::sighash::{SighashCache, TapSighashType};
 use bitcoin::{
-    Amount, Block, BlockHash, CompactTarget, ScriptBuf, TapLeafHash, Target, Transaction, TxOut,
+    Amount, BlockHash, CompactTarget, ScriptBuf, TapLeafHash, Target, Transaction, TxOut,
 };
 use rbitcoin_consensus::block::{self, InputIndex, ScriptCheckJob, ScriptVerifyFlags};
 use rbitcoin_consensus::header::{self, PeriodFirst};
@@ -57,8 +54,6 @@ const OPS: &[&str] = &[
     "pow_compact",
     "pow_check",
     "pow_next_work",
-    "signet_check",
-    "network_params",
 ];
 
 /// `ok: false` with a PROTOCOL.md error code.
@@ -340,13 +335,8 @@ fn bits_field(req: &Value) -> Result<CompactTarget, Fail> {
 fn network_field(req: &Value) -> Result<Network, Fail> {
     match field(req, "network")?.as_str() {
         Some("main") => Ok(Network::Mainnet),
-        Some("testnet3") => Ok(Network::Testnet),
-        Some("testnet4") => Ok(Network::Testnet4),
-        Some("signet") => Ok(Network::Signet),
         Some("regtest") => Ok(Network::Regtest),
-        _ => Err(bad(
-            "network is not main, testnet3, testnet4, signet or regtest",
-        )),
+        _ => Err(bad("network is not main or regtest")),
     }
 }
 
@@ -433,7 +423,7 @@ fn pow_next_work(req: &Value) -> Resp {
     let period_first = match params.period_first_height(height) {
         Some(h) => Some(
             at(h)
-                .map(|(time, bits)| PeriodFirst { time, bits })
+                .map(|(time, _)| PeriodFirst { time })
                 .ok_or_else(missing)?,
         ),
         None => None,
@@ -451,70 +441,6 @@ fn pow_next_work(req: &Value) -> Resp {
     Ok(json!({"bits": bits.to_consensus()}))
 }
 
-fn signet_check(req: &Value) -> Resp {
-    let block: Block = deserialize(&hex_field(req, "block")?)
-        .map_err(|e| bad(format!("block does not decode whole: {e}")))?;
-    let challenge = ScriptBuf::from_bytes(hex_field(req, "challenge")?);
-    let ok = rbitcoin_consensus::validate_signet_block_solution(&block, &challenge).is_ok();
-    Ok(json!({"valid": ok}))
-}
-
-/// The hashes `ScriptVerifyFlags::for_block` gives another P2SH, WITNESS and
-/// TAPROOT set than every other block, with the flags of that set.
-fn script_flag_exceptions(params: &ChainParams) -> Vec<Value> {
-    let mut out: Vec<(String, Vec<&str>)> = [
-        block::BIP16_EXCEPTION_MAINNET,
-        block::TAPROOT_EXCEPTION_MAINNET,
-        block::BIP16_EXCEPTION_TESTNET3,
-    ]
-    .iter()
-    .filter_map(|hash| {
-        // Above every buried height, where any other hash gets all three.
-        let f = ScriptVerifyFlags::for_block(params, 1_000_000, hash, 0);
-        let set: Vec<&str> = [
-            (f.bip16_active, "P2SH"),
-            (f.witness_active, "WITNESS"),
-            (f.taproot_active, "TAPROOT"),
-        ]
-        .into_iter()
-        .filter_map(|(on, name)| on.then_some(name))
-        .collect();
-        (set.len() < 3).then(|| (BlockHash::from_byte_array(*hash).to_string(), set))
-    })
-    .collect();
-    out.sort();
-    out.into_iter().map(|(h, set)| json!([h, set])).collect()
-}
-
-fn network_params(req: &Value) -> Resp {
-    let network = network_field(req)?;
-    let params = ChainParams::for_network(network);
-    let btc = &params.btc;
-    let bip34_hash = params
-        .bip34_hash
-        .unwrap_or_else(|| BlockHash::from_byte_array([0; 32]));
-    Ok(json!({
-        "genesis_hash": params.genesis_hash.to_string(),
-        "subsidy_halving_interval": params.subsidy_halving_interval(),
-        "bip34_height": btc.bip34_height,
-        "bip34_hash": bip34_hash.to_string(),
-        "bip65_height": btc.bip65_height,
-        "bip66_height": btc.bip66_height,
-        "csv_height": params.csv_height(),
-        "segwit_height": params.segwit_height(),
-        "pow_limit": be_hex(params.pow_limit.to_be_bytes()),
-        "pow_target_timespan": btc.pow_target_timespan,
-        "pow_target_spacing": btc.pow_target_spacing,
-        "pow_allow_min_difficulty_blocks": params.allow_min_difficulty_blocks(),
-        "pow_no_retargeting": params.no_pow_retargeting(),
-        "enforce_bip94": params.enforce_bip94,
-        "script_flag_exceptions": script_flag_exceptions(&params),
-        "signet_challenge": params.signet_challenge.as_ref().map(|s| s.as_bytes().to_lower_hex_string()),
-        "message_start": rbitcoin_net::service::magic_for_params(&params).to_bytes().to_lower_hex_string(),
-        "default_port": rbitcoin_net::seeds::default_port(network),
-    }))
-}
-
 fn dispatch(op: &str, req: &Value) -> Resp {
     match op {
         "info" => info(),
@@ -527,8 +453,6 @@ fn dispatch(op: &str, req: &Value) -> Resp {
         "pow_compact" => pow_compact(req),
         "pow_check" => pow_check(req),
         "pow_next_work" => pow_next_work(req),
-        "signet_check" => signet_check(req),
-        "network_params" => network_params(req),
         other => Err(("unsupported_op", format!("{other} is not served here"))),
     }
 }

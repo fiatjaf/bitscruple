@@ -99,9 +99,7 @@ fn apply_block(s: &str) -> bool {
             | "bad-blk-sigops"
             | "coinbase excess value"
             | "bad-cb-amount"
-            | "signet solution invalid"
-            | "bad-signet-blksig"
-    ) || s.starts_with("signet:")
+    )
 }
 
 fn apply_tx(s: &str) -> bool {

@@ -2,7 +2,7 @@ use bitcoin::key::XOnlyPublicKey;
 use bitcoin::opcodes::all::OP_CHECKMULTISIG;
 use bitcoin::opcodes::{Class, ClassifyContext};
 use bitcoin::script::Instruction;
-use bitcoin::{Address, Network, Script};
+use bitcoin::{Network, Script};
 use rbitcoin_primitives::hex_encode;
 
 const MAX_MULTISIG_KEYS: usize = 20;
@@ -39,7 +39,7 @@ fn infer_body(script: &Script, network: Network) -> String {
     if let Some(key) = taproot_output_key(script) {
         return format!("rawtr({})", hex_encode(key.serialize()));
     }
-    if let Ok(addr) = Address::from_script(script, network) {
+    if let Some(addr) = rbitcoin_consensus::address::encode(script, network) {
         return format!("addr({addr})");
     }
     format!("raw({})", hex_encode(script.as_bytes()))

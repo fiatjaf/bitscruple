@@ -1208,9 +1208,7 @@ async fn internal_history_lifts_the_cap(
         p2wsh.clone(),
     );
     mine_paying(q, p2wsh, 1, vec![spend]);
-    let addr = bitcoin::Address::from_script(p2wsh, bitcoin::Network::Regtest)
-        .unwrap()
-        .to_string();
+    let addr = rbitcoin_consensus::address::encode(p2wsh, bitcoin::Network::Regtest).unwrap();
     let view = q.pin_sh_chain_view().unwrap().expect("sh view");
     let tip_hash = rbitcoin_primitives::display_hash_hex(view.hash);
     let pin = format!("?asof={tip_hash}");
@@ -1272,9 +1270,7 @@ async fn internal_totals_lift_the_cap(sock: &std::path::Path, pad: &Pad) {
     let q = &pad.q;
     let p2wsh = ScriptBuf::new_p2wsh(&op_true_script().wscript_hash());
     mine_paying(q, &p2wsh, 3, Vec::new());
-    let addr = bitcoin::Address::from_script(&p2wsh, bitcoin::Network::Regtest)
-        .unwrap()
-        .to_string();
+    let addr = rbitcoin_consensus::address::encode(&p2wsh, bitcoin::Network::Regtest).unwrap();
     let h51 = rbitcoin_primitives::hex_encode(rbitcoin_store::script_hash(&[0x51]));
     let tip = q.tip_height().unwrap().0;
     let (_, at50) = q.header_at_height(Height(50)).unwrap().unwrap();

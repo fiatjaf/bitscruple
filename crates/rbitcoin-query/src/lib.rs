@@ -78,7 +78,6 @@ pub mod regtest_pad;
 mod seqsigwit_keep;
 #[doc(hidden)]
 pub mod sp_read;
-pub mod versionbits;
 
 pub use combined_stage::{load_creates_once, CombinedCreate};
 pub use confirm_error::ConfirmError;
@@ -166,9 +165,6 @@ pub use sp_read::{
     tweaks_at_height, tweaks_for_height, tweaks_from_pruned_keep, tweaks_from_thin_and_body,
 };
 pub use sp_tweaks::{BlockSpOutpoints, ThinTweakRangeLimits, ThinTweakRow};
-pub use versionbits::{
-    compute_block_version, ChainHeader, DeploymentInfo, DeploymentState, SignalStats,
-};
 
 use bitcoin::absolute::LockTime;
 use bitcoin::block::{Header as BlockHeader, Version as BlockVersion};
@@ -658,9 +654,7 @@ pub struct Query {
     pub confirm_parents: confirm_parent_cache::ConfirmParentCache,
     /// Confirmed header hash at BIP34 height. The header row is the durable
     /// record. Dropped only when that block is disconnected.
-    pub bip34_ancestor: std::sync::Mutex<Option<crate::chain_view::Bip34AncestorNote>>,
     /// Regtest `testdummy` state per period-end hash.
-    pub versionbits: versionbits::VersionBitsCache,
     /// Blocks this process connected and then disconnected (Core keeps
     /// `BLOCK_VALID_SCRIPTS` on them). A reconnect drops the hash.
     pub disconnected: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
@@ -712,7 +706,7 @@ pub struct Query {
     /// Optional BIP-352 thin tweak index (`--sptweaks`). Files may exist when off.
     pub sp_tweaks: Mutex<Option<SpTweaksTable>>,
     pub sptweaks_enabled: AtomicBool,
-    /// `taproot_height` used when creating the table. 0 until enabled / opened.
+    /// Origin used when creating the table. 0 until enabled / opened.
     pub sptweaks_origin: AtomicU32,
     /// Explicit [`IndexMode`] (Direct / Tip).
     pub index_mode_cell: std::sync::atomic::AtomicU8,
@@ -1081,27 +1075,16 @@ const RESTORE_MISMATCH: StoreError = StoreError::Rejected("seqsigwit restore: bo
 const RESTORE_UNPINNED: StoreError =
     StoreError::Rejected("seqsigwit restore: height unpinned since the request");
 
-/// BIP141 for a restored body at `height`, as a connect checks it: no
-/// witness before segwit, and once segwit is active a body with witness
+/// BIP141 for a restored body, as a connect checks it: a body with witness
 /// data or a commitment output must commit to its witnesses. Txids, the
 /// merkle root and stored outputs say nothing about witness bytes, so a
 /// commitment-free body with witness added fails here.
-fn restore_witness_committed(
-    params: &rbitcoin_consensus::ChainParams,
-    height: u32,
-    block: &Block,
-) -> bool {
+fn restore_witness_committed(block: &Block) -> bool {
     let has_witness = block
         .txdata
         .iter()
         .any(|tx| tx.input.iter().any(|i| !i.witness.is_empty()));
-    let segwit = params.segwit_active_at(height);
-    if rbitcoin_consensus::block::reject_witness_before_segwit(has_witness, segwit).is_err() {
-        return false;
-    }
-    if !segwit
-        || !(has_witness || rbitcoin_consensus::block::coinbase_has_witness_commitment(block))
-    {
+    if !(has_witness || rbitcoin_consensus::block::coinbase_has_witness_commitment(block)) {
         return true;
     }
     let wtxids: Vec<[u8; 32]> = block.txdata[1..]
@@ -1223,8 +1206,6 @@ impl Query {
             sh: ShWriteBehind::new(),
             index_released_through: AtomicU32::new(0),
             confirm_parents: confirm_parent_cache::ConfirmParentCache::new(),
-            bip34_ancestor: std::sync::Mutex::new(None),
-            versionbits: versionbits::VersionBitsCache::default(),
             disconnected: std::sync::Mutex::new(std::collections::HashSet::new()),
             block_queue: Mutex::new(rbitcoin_store::BlockQueue::open_or_create(&store_path)?),
             bq_resolved: Mutex::new(HashMap::new()),
@@ -2564,8 +2545,7 @@ impl Query {
     /// `getblockfrompeer` restore of one pruned best-chain height: `block` is
     /// the fetched body. It is checked against Class A (block hash, merkle
     /// root, and each transaction's txid, input and output counts, and
-    /// outputs) and against BIP141 at `height` under `params` (no witness
-    /// before segwit; any witness, or a commitment, needs a valid commitment
+    /// outputs) and against BIP141 (any witness, or a commitment, needs a valid commitment
     /// with a 32-byte nonce), then its scriptSig and witness are
     /// written as `{height}.ssw`, `seqsigwit.keep/` is synced, and the pin is
     /// published. Nothing else moves: no confirm, no reconnect, no tip,
@@ -2580,7 +2560,6 @@ impl Query {
     #[doc(hidden)]
     pub fn restore_seqsigwit_height(
         &self,
-        params: &rbitcoin_consensus::ChainParams,
         height: u32,
         epoch: u64,
         block: &Block,
@@ -2596,7 +2575,7 @@ impl Query {
             return Ok(());
         }
         if !block.check_merkle_root()
-            || !restore_witness_committed(params, height, block)
+            || !restore_witness_committed(block)
             || block.txdata.len() != n_tx as usize
         {
             return Err(RESTORE_MISMATCH);
@@ -2680,7 +2659,6 @@ impl Query {
     #[doc(hidden)]
     pub fn request_seqsigwit_restore(
         &self,
-        params: Arc<rbitcoin_consensus::ChainParams>,
         height: u32,
         epoch: u64,
         block: Arc<Block>,
@@ -2690,7 +2668,6 @@ impl Query {
         };
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         tx.send(crate::ConfirmWriteMsg::Restore {
-            params,
             height,
             epoch,
             block,

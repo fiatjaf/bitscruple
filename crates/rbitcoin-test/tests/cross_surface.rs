@@ -2986,7 +2986,7 @@ async fn esplora_broadcast_visible_in_rpc_and_electrum() {
             "generatetoaddress",
             json!([
                 need,
-                "bcrt1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsqseac85"
+                "bsrt1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsqgh9pp8"
             ]),
         )
         .await;

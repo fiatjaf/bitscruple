@@ -1,204 +1,4 @@
 use rbitcoin_consensus::params::*;
-use rbitcoin_consensus::versionbits::{DeploymentId, DeploymentStart};
-
-/// Core `SigNetParams` / Inquisition signet: soft forks at height 1 (not 0).
-#[test]
-fn signet_buried_deployments_match_core() {
-    let p = ChainParams::signet();
-    assert_eq!(p.btc.bip34_height, 1);
-    assert_eq!(p.btc.bip65_height, 1);
-    assert_eq!(p.btc.bip66_height, 1);
-    assert_eq!(p.csv_height(), 1);
-    assert_eq!(p.segwit_height(), 1);
-    assert_eq!(p.taproot_height(), 1);
-    assert!(!p.segwit_active_at(0));
-    assert!(p.segwit_active_at(1));
-    assert!(p.signet_challenge.is_some());
-    assert_eq!(p.btc.pow_target_spacing, 10 * 60);
-}
-
-#[test]
-fn custom_signet_uses_challenge_and_block_time() {
-    let challenge = rbitcoin_consensus::testutil::op_true_script();
-    let p = ChainParams::custom_signet(challenge.clone(), 60).unwrap();
-
-    assert_eq!(p.signet_challenge.as_ref(), Some(&challenge));
-    assert_eq!(p.btc.pow_target_spacing, 60);
-    assert_eq!(p.btc.pow_target_timespan, 14 * 24 * 60 * 60);
-    assert_eq!(p.difficulty_adjustment_interval(), 20_160);
-    assert!(ChainParams::custom_signet(challenge, 0).is_err());
-}
-
-#[test]
-fn bip34_hash_gates_bip30_like_core() {
-    let main = ChainParams::mainnet();
-    assert_eq!(main.btc.bip34_height, 227_931);
-    let hash = main.bip34_hash.expect("mainnet BIP34 hash");
-    // Core chainparams `consensus.BIP34Hash` (block 227931). A look-alike
-    // that is not this header keeps BIP30 on for the whole mainnet IBD.
-    assert_eq!(
-        hash,
-        block_hash_from_display_hex(
-            "000000000000024b89b42a942fe0d9fea3bb44ab7bd1b19115dd6a759c0808b8",
-        )
-    );
-    assert!(main.bip30_skipped_for_bip34_ancestry(227_932, Some(hash)));
-    assert!(!main.bip30_skipped_for_bip34_ancestry(227_931, Some(hash)));
-    assert!(!main.bip30_skipped_for_bip34_ancestry(BIP34_IMPLIES_BIP30_LIMIT, Some(hash)));
-    assert!(!main.bip30_skipped_for_bip34_ancestry(227_932, None));
-    let tn = ChainParams::testnet();
-    assert_eq!(tn.btc.bip34_height, 21_111);
-    assert_eq!(
-        tn.bip34_hash.expect("testnet BIP34 hash"),
-        block_hash_from_display_hex(
-            "0000000023b3a96d3484e5abb3755c413e7d41500f8e2a5c3f0dd01299cd8ef8",
-        )
-    );
-    assert!(ChainParams::signet().bip34_hash.is_none());
-    assert!(ChainParams::regtest().bip34_hash.is_none());
-    assert_eq!(ChainParams::regtest().btc.bip34_height, 1);
-    assert!(!ChainParams::regtest().bip30_skipped_for_bip34_ancestry(2, None));
-    assert!(!ChainParams::signet().bip30_skipped_for_bip34_ancestry(2, None));
-}
-
-/// Core `IsBIP30Repeat` — height+hash, mainnet only.
-#[test]
-fn is_bip30_repeat_matches_core() {
-    let main = ChainParams::mainnet();
-    let h91842 = block_hash_from_display_hex(
-        "00000000000a4d0a398161ffc163c503763b1f4360639393e0e4c8e300e0caec",
-    );
-    let h91880 = block_hash_from_display_hex(
-        "00000000000743f190a18c5577a3c2d2a1f610ae9601ac046a38084ccb7cd721",
-    );
-    assert!(main.is_bip30_repeat(91842, h91842));
-    assert!(main.is_bip30_repeat(91880, h91880));
-    assert!(
-        !main.is_bip30_repeat(91842, h91880),
-        "wrong hash at 91842 is not grandfathered"
-    );
-    assert!(!main.is_bip30_repeat(91880, h91842));
-    assert!(
-        !main.is_bip30_repeat(91859, h91842),
-        "batch-first height 91859 is not an exception"
-    );
-    assert!(!ChainParams::regtest().is_bip30_repeat(91880, h91880));
-    assert!(main.bip30_exception_height(91_842));
-    assert!(main.bip30_exception_height(91_880));
-    assert!(!main.bip30_exception_height(91_859));
-    assert!(!ChainParams::signet().bip30_exception_height(91_842));
-}
-
-/// Bitcoin Core v32.1 `kernel/chainparams.cpp`: `defaultAssumeValid` blocks
-/// and `nMinimumChainWork` (display hex).
-#[test]
-fn defaults_match_core_32_assumevalid_and_min_chain_work() {
-    use rbitcoin_primitives::Network;
-
-    assert_eq!(default_milestone_height(Network::Mainnet), 966_143);
-    assert_eq!(
-        default_milestone_anchor(Network::Mainnet).unwrap().hash,
-        block_hash_from_display_hex(
-            "00000000000000000000748969ec33043c0e52a763c6dd5193861f559f2c72e3",
-        )
-    );
-    assert_eq!(default_milestone_height(Network::Testnet), 5_128_859);
-    assert_eq!(
-        default_milestone_anchor(Network::Testnet).unwrap().hash,
-        block_hash_from_display_hex(
-            "00000000b318a3703d14a844c55ef507f4c2fc8f8766e24271fd43c180c51637",
-        )
-    );
-    assert_eq!(default_milestone_height(Network::Signet), 0);
-    assert!(default_milestone_anchor(Network::Signet).is_none());
-    assert_eq!(default_milestone_height(Network::Testnet4), 0);
-    assert!(default_milestone_anchor(Network::Testnet4).is_none());
-    assert!(default_min_chain_work_be(Network::Signet).is_none());
-
-    assert_eq!(
-        MAINNET_MIN_CHAIN_WORK,
-        "000000000000000000000000000000000000000145ec036acc5ba740052af1a0"
-    );
-    assert_eq!(
-        TESTNET_MIN_CHAIN_WORK,
-        "0000000000000000000000000000000000000000000017f49f702147f10c0eb6"
-    );
-    assert_eq!(
-        TESTNET4_MIN_CHAIN_WORK,
-        "000000000000000000000000000000000000000000000e346a558455ade8eca9"
-    );
-    let work = default_min_chain_work_be(Network::Mainnet).unwrap();
-    assert_eq!(work, min_work_from_display_hex(MAINNET_MIN_CHAIN_WORK));
-    assert!(
-        work.iter().any(|b| *b != 0),
-        "minimum chain work must not be zero"
-    );
-    assert_eq!(
-        default_min_chain_work_be(Network::Testnet),
-        Some(min_work_from_display_hex(TESTNET_MIN_CHAIN_WORK))
-    );
-    assert_eq!(
-        default_min_chain_work_be(Network::Testnet4),
-        Some(min_work_from_display_hex(TESTNET4_MIN_CHAIN_WORK))
-    );
-}
-
-/// Mainnet buried heights (Core + Inquisition).
-#[test]
-fn mainnet_buried_deployments_match_core() {
-    let p = ChainParams::mainnet();
-    assert_eq!(p.btc.bip34_height, 227_931);
-    assert_eq!(p.csv_height(), 419_328);
-    assert_eq!(p.segwit_height(), 481_824);
-    assert_eq!(p.taproot_height(), 709_632);
-    assert!(!p.segwit_active_at(481_823));
-    assert!(p.segwit_active_at(481_824));
-}
-
-#[test]
-fn for_network_and_helpers() {
-    use rbitcoin_primitives::Network;
-    assert_eq!(
-        ChainParams::for_network(Network::Mainnet).network,
-        bitcoin::Network::Bitcoin
-    );
-    assert_eq!(
-        ChainParams::for_network(Network::Testnet).network,
-        bitcoin::Network::Testnet
-    );
-    assert_eq!(
-        ChainParams::for_network(Network::Signet).network,
-        bitcoin::Network::Signet
-    );
-    assert_eq!(
-        ChainParams::for_network(Network::Regtest).network,
-        bitcoin::Network::Regtest
-    );
-
-    let tn = ChainParams::testnet();
-    assert_eq!(tn.csv_height(), 770_112);
-    assert_eq!(tn.segwit_height(), 834_624);
-    assert_eq!(tn.taproot_height(), 2_011_968);
-    assert_eq!(tn.coinbase_maturity(), 100);
-    assert!(!tn.no_pow_retargeting());
-    assert!(tn.allow_min_difficulty_blocks());
-    assert!(tn.difficulty_adjustment_interval() > 0);
-    assert!(tn.bip34_active_at(tn.btc.bip34_height));
-    assert!(tn.bip65_active_at(tn.btc.bip65_height));
-    assert!(tn.bip66_active_at(tn.btc.bip66_height));
-    assert!(tn.csv_active_at(tn.csv_height()));
-    assert!(tn.taproot_active_at(tn.taproot_height()));
-    assert!(check_genesis_hash(&tn, tn.genesis_hash));
-    let g = genesis_block(&tn);
-    assert_eq!(g.block_hash(), tn.genesis_hash);
-
-    let rt = ChainParams::regtest();
-    assert!(rt.no_pow_retargeting() || rt.difficulty_adjustment_interval() > 0);
-    assert_eq!(rt.btc.bip65_height, 1);
-    assert_eq!(rt.btc.bip66_height, 1);
-    assert!(rt.bip65_active_at(1));
-    assert!(rt.bip66_active_at(1));
-}
 
 /// Core `CRegTestParams`: a one-day target timespan at ten-minute spacing, so
 /// a difficulty period is 144 blocks. It never retargets.
@@ -210,72 +10,6 @@ fn regtest_difficulty_period_is_144_blocks_like_core() {
     assert_eq!(p.difficulty_adjustment_interval(), 144);
     assert!(p.no_pow_retargeting());
     assert!(p.allow_min_difficulty_blocks());
-}
-
-/// Core `-testactivationheight=csv@102` (regtest) must move the buried height.
-#[test]
-fn testactivationheight_csv_overlay() {
-    let mut p = ChainParams::regtest();
-    assert_eq!(p.csv_height(), 1);
-    p.apply_test_activation_height("csv", 102).unwrap();
-    assert_eq!(p.csv_height(), 102);
-    assert!(!p.csv_active_at(101));
-    assert!(p.csv_active_at(102));
-    p.apply_test_activation_height("dersig", 50).unwrap();
-    assert_eq!(p.btc.bip66_height, 50);
-    assert!(p.apply_test_activation_height("notadeployment", 1).is_err());
-    let mut main = ChainParams::mainnet();
-    assert!(main.apply_test_activation_height("csv", 102).is_err());
-}
-
-/// Core `-testactivationheight` takes heights from 0 to `i32::MAX - 1`. Larger
-/// ones would reach the `u32::MAX` that marks a deployment that never
-/// activates, and `getdeploymentinfo` hides.
-#[test]
-fn testactivationheight_rejects_heights_core_rejects() {
-    let max = i32::MAX as u32 - 1;
-    let mut p = ChainParams::regtest();
-    p.apply_test_activation_height("hashstone", max).unwrap();
-    assert_eq!(p.hashstone_height(), max);
-    for h in [i32::MAX as u32, u32::MAX] {
-        for name in ["hashstone", "csv", "bip34"] {
-            let mut p = ChainParams::regtest();
-            assert!(
-                p.apply_test_activation_height(name, h).is_err(),
-                "{name}@{h}"
-            );
-        }
-    }
-}
-
-/// `-testactivationheight` moves a buried deployment on every network but
-/// mainnet, so a custom signet can set its own heights.
-#[test]
-fn testactivationheight_off_regtest_refuses_mainnet_only() {
-    let custom =
-        ChainParams::custom_signet(rbitcoin_consensus::default_signet_challenge(), 150).unwrap();
-    for mut p in [
-        ChainParams::signet(),
-        custom,
-        ChainParams::testnet(),
-        ChainParams::testnet4(),
-    ] {
-        p.apply_test_activation_height("hashstone", 1850).unwrap();
-        assert!(!p.hashstone_active_at(1849));
-        assert!(p.hashstone_active_at(1850));
-    }
-    let err = ChainParams::mainnet()
-        .apply_test_activation_height("hashstone", 1850)
-        .unwrap_err();
-    assert!(err.contains("mainnet"), "{err}");
-    // The drafts had other names and rules before; a configuration that asks
-    // for those must not get these.
-    for old in ["p2mr", "p521"] {
-        let err = ChainParams::regtest()
-            .apply_test_activation_height(old, 1850)
-            .unwrap_err();
-        assert!(err.contains("name"), "{err}");
-    }
 }
 
 #[test]
@@ -303,14 +37,9 @@ fn regtest_pow_bits_overlay_is_regtest_only_and_bounded() {
         assert!(p.apply_regtest_pow_bits(bits).is_err(), "{bits:#x}");
         assert_eq!(p.regtest_pow_bits_overlay, None);
     }
-    for mut other in [
-        ChainParams::mainnet(),
-        ChainParams::testnet(),
-        ChainParams::signet(),
-    ] {
-        assert!(other.apply_regtest_pow_bits(0x1d00_ffff).is_err());
-        assert_eq!(other.regtest_pow_bits_overlay, None);
-    }
+    let mut other = ChainParams::mainnet();
+    assert!(other.apply_regtest_pow_bits(0x1d00_ffff).is_err());
+    assert_eq!(other.regtest_pow_bits_overlay, None);
 
     assert_eq!(
         ChainParams::parse_regtest_pow_bits("0x1f7fffff"),
@@ -367,211 +96,6 @@ fn regtest_retarget_ceiling_is_all_ones_over_four_timespans() {
         params.regtest_retarget.unwrap().ceiling.to_be_bytes(),
         ceiling
     );
-}
-
-/// Core `CTestNet4Params`: genesis, buried heights at 1, BIP30 on at every
-/// height (null BIP34 hash), testdummy never active, and BIP94 enforced.
-#[test]
-fn testnet4_matches_core_chainparams() {
-    let p = ChainParams::for_network(rbitcoin_primitives::Network::Testnet4);
-    assert_eq!(p.network, bitcoin::Network::Testnet4);
-    assert_eq!(
-        p.genesis_hash,
-        block_hash_from_display_hex(
-            "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043",
-        )
-    );
-    let genesis = genesis_block(&p);
-    assert_eq!(genesis.header.time, 1_714_777_860);
-    assert_eq!(genesis.header.nonce, 393_743_547);
-    assert_eq!(genesis.header.bits.to_consensus(), 486_604_799);
-    assert_eq!(
-        genesis.header.merkle_root.to_string(),
-        "7aa0a7ae1e223414cb807e40cd57e667b718e42aaf9306db9102fe28912b7b4e"
-    );
-    assert_eq!(p.btc.bip34_height, 1);
-    assert_eq!(p.btc.bip65_height, 1);
-    assert_eq!(p.btc.bip66_height, 1);
-    assert_eq!(p.csv_height(), 1);
-    assert_eq!(p.segwit_height(), 1);
-    assert_eq!(p.taproot_height(), 1);
-    assert!(p.bip34_hash.is_none());
-    assert!(!p.bip30_skipped_for_bip34_ancestry(2, None));
-    assert_eq!(
-        p.deployments.get(DeploymentId::TestDummy).start,
-        DeploymentStart::NeverActive
-    );
-    assert!(p.signet_challenge.is_none());
-    assert!(p.allow_min_difficulty_blocks());
-    assert!(!p.no_pow_retargeting());
-    assert_eq!(p.difficulty_adjustment_interval(), 2016);
-    assert_eq!(p.subsidy_halving_interval(), 210_000);
-    assert!(p.enforce_bip94);
-    for other in [
-        ChainParams::mainnet(),
-        ChainParams::testnet(),
-        ChainParams::signet(),
-        ChainParams::regtest(),
-    ] {
-        assert!(!other.enforce_bip94, "{:?}", other.network);
-    }
-}
-
-/// BIP 95: the genesis block mined at mainnet height 975,744.
-#[test]
-fn testnet5_genesis_block_matches_bip95() {
-    let p = ChainParams::for_network(rbitcoin_primitives::Network::Testnet5);
-    assert_eq!(
-        p.genesis_hash,
-        block_hash_from_display_hex(
-            "00000000000008c1637e7d3252dc1c333d4546fd6fff6a474b200d674a91d497",
-        )
-    );
-    let genesis = genesis_block(&p);
-    assert_eq!(genesis.block_hash(), p.genesis_hash);
-    assert_eq!(genesis.header.version.to_consensus(), 0x2230_c000);
-    assert_eq!(genesis.header.time, 1_794_632_593);
-    assert_eq!(genesis.header.nonce, 0x653d_9131);
-    assert_eq!(genesis.header.bits.to_consensus(), 0x1a0f_ffff);
-    assert_eq!(
-        genesis.header.merkle_root.to_string(),
-        "8c5899b65c5b0834adb17af314e22a9bf067e7ed8144c37967b5ec56b5a6e28d"
-    );
-    assert!(genesis.check_merkle_root());
-    let coinbase = &genesis.txdata[0];
-    assert_eq!(
-        p.genesis_coinbase_txid,
-        bitcoin::hashes::Hash::to_byte_array(coinbase.compute_txid())
-    );
-    assert!(coinbase.input[0].script_sig.as_bytes().ends_with(
-        b"2026-11-14 975744 0000000000000000000123e2681e2f82acdcb9430a15eec24cc85b400691d479"
-    ));
-    assert_eq!(
-        rbitcoin_primitives::hex_encode(coinbase.output[0].script_pubkey.as_bytes()),
-        "6a0895ebf76a02000000"
-    );
-    assert_eq!(coinbase.output[0].value.to_sat(), 50 * 100_000_000);
-}
-
-/// BIP 95 and Core `CTestNet5Params`: a pow limit of `0x1a0fffff`, buried
-/// heights at 1, and BIP30 on at every height. No minimum-difficulty
-/// blocks, no BIP94, and no default milestone or minimum chain work yet.
-#[test]
-fn testnet5_params_match_core() {
-    let t5 = rbitcoin_primitives::Network::Testnet5;
-    let p = ChainParams::for_network(t5);
-    assert_eq!(p.pow_limit.to_compact_lossy().to_consensus(), 0x1a0f_ffff);
-    assert_eq!(
-        rbitcoin_primitives::hex_encode(p.pow_limit.to_be_bytes()),
-        "0000000000000fffff0000000000000000000000000000000000000000000000"
-    );
-    assert_eq!(p.btc.bip34_height, 1);
-    assert_eq!(p.btc.bip65_height, 1);
-    assert_eq!(p.btc.bip66_height, 1);
-    assert_eq!(p.csv_height(), 1);
-    assert_eq!(p.segwit_height(), 1);
-    assert_eq!(p.taproot_height(), 1);
-    assert!(p.bip34_hash.is_none());
-    assert!(!p.bip30_skipped_for_bip34_ancestry(2, None));
-    assert_eq!(
-        p.deployments.get(DeploymentId::TestDummy).start,
-        DeploymentStart::NeverActive
-    );
-    assert!(p.signet_challenge.is_none());
-    assert!(!p.allow_min_difficulty_blocks());
-    assert!(!p.no_pow_retargeting());
-    assert!(!p.enforce_bip94);
-    assert_eq!(p.difficulty_adjustment_interval(), 2016);
-    assert_eq!(p.btc.pow_target_spacing, 10 * 60);
-    assert_eq!(p.subsidy_halving_interval(), 210_000);
-
-    assert_eq!(default_milestone_height(t5), 0);
-    assert!(default_milestone_anchor(t5).is_none());
-    assert!(default_min_chain_work_be(t5).is_none());
-}
-
-/// Testnet4 runs every script by default (like signet) but ships Core's
-/// `nMinimumChainWork`.
-#[test]
-fn testnet4_defaults_full_scripts_with_core_min_chain_work() {
-    let t4 = rbitcoin_primitives::Network::Testnet4;
-    assert_eq!(default_milestone_height(t4), 0);
-    assert!(default_milestone_anchor(t4).is_none());
-    let mut want = [0u8; 32];
-    want[22..].copy_from_slice(&[0x0e, 0x34, 0x6a, 0x55, 0x84, 0x55, 0xad, 0xe8, 0xec, 0xa9]);
-    assert_eq!(default_min_chain_work_be(t4), Some(want));
-    assert_eq!(
-        TESTNET4_MIN_CHAIN_WORK,
-        "000000000000000000000000000000000000000000000e346a558455ade8eca9"
-    );
-}
-
-/// Mempool admission's unconfirmed rule set is a superset of every block's
-/// required rules on each network, so evidence captured once covers scripts at
-/// every height. A flag turned off that a block needs is not covered, and the
-/// same holds for non-script consensus tx rules such as BIP 54.
-#[test]
-fn tx_rules_unconfirmed_covers_block_rules_at_every_activation_boundary() {
-    use rbitcoin_consensus::TxRules;
-
-    let mut networks = vec![
-        ChainParams::mainnet(),
-        ChainParams::testnet(),
-        ChainParams::signet(),
-        ChainParams::testnet4(),
-        ChainParams::regtest(),
-        ChainParams::testnet5(),
-    ];
-    let mut overlay = ChainParams::regtest();
-    overlay
-        .apply_test_activation_height("hashstone", 200)
-        .unwrap();
-    networks.push(overlay);
-
-    let mut heights = vec![0, 1, 2, 64, 65, 66, 110, 111, 112, 113, 140, 141, 142];
-    for p in &networks {
-        heights.extend([
-            170_060,
-            p.btc.bip34_height.saturating_sub(1),
-            p.btc.bip34_height,
-            p.csv_height().saturating_sub(1),
-            p.csv_height(),
-            p.segwit_height().saturating_sub(1),
-            p.segwit_height(),
-            p.taproot_height().saturating_sub(1),
-            p.taproot_height(),
-            p.hashstone_height().saturating_sub(1),
-            p.hashstone_height().min(2_000_000_000),
-            1_000_000_000,
-        ]);
-    }
-    heights.sort_unstable();
-    heights.dedup();
-    for p in &networks {
-        let mempool = TxRules::from_chain(p);
-        for &h in &heights {
-            let block = TxRules::for_block(p, h, &[0x11; 32]);
-            assert!(
-                mempool.covers(&block),
-                "{:?} mempool rules must cover block height {h}",
-                p.network
-            );
-        }
-    }
-
-    let off = TxRules::unconfirmed(false, false);
-    let on = TxRules::unconfirmed(true, false);
-    assert!(on.covers(&off), "drafts-on checks imply drafts-off rules");
-    assert!(
-        !off.covers(&on),
-        "drafts-off evidence cannot cover drafts-on"
-    );
-    let bip54 = TxRules::unconfirmed(true, true);
-    assert!(
-        !on.covers(&bip54),
-        "unchecked BIP 54 evidence is not covered"
-    );
-    assert!(bip54.covers(&on), "BIP 54 checks imply the plain rules");
 }
 
 /// Every script flag is monotone: turning it on can only add checks, so a
@@ -682,39 +206,90 @@ fn script_verify_flags_covers_requires_every_flag() {
     assert!(none.covers(&none));
 }
 
-/// The P2MR and leaf version 0xc2 drafts are one deployment, on regtest only,
-/// from height 1 as in the reference branch of Core, and
-/// `-testactivationheight=hashstone@H` moves it. Confirm's script flags follow
-/// it.
 #[test]
-fn hashstone_regtest_only_and_overlay_moves_it() {
-    use rbitcoin_consensus::block::ScriptVerifyFlags;
-    use rbitcoin_consensus::{Milestone, ValidationContext};
-    use rbitcoin_primitives::Height;
-
-    let flags_at = |p: &ChainParams, h: u32| {
-        let f = ScriptVerifyFlags::consensus_at(
-            &ValidationContext::at(p, Height(h), Milestone::NONE),
-            &[0; 32],
-            true,
-        );
-        (f.p2mr_active, f.tapscript_c2_active)
-    };
-    for p in [
-        ChainParams::mainnet(),
-        ChainParams::testnet(),
-        ChainParams::signet(),
-        ChainParams::testnet4(),
+fn networks_are_mainnet_and_regtest() {
+    use rbitcoin_primitives::Network;
+    for (network, expected) in [
+        (Network::Mainnet, bitcoin::Network::Bitcoin),
+        (Network::Regtest, bitcoin::Network::Regtest),
     ] {
-        assert_eq!(p.hashstone_height(), u32::MAX);
-        assert_eq!(flags_at(&p, u32::MAX - 1), (false, false));
+        let params = ChainParams::for_network(network);
+        assert_eq!(params.network, expected);
+        assert!(check_genesis_hash(&params, params.genesis_hash));
+        assert_eq!(genesis_block(&params).block_hash(), params.genesis_hash);
+        assert_eq!(params.coinbase_maturity(), 100);
+        assert!(!params.enforce_bip54);
     }
-    let mut p = ChainParams::regtest();
-    assert_eq!(p.hashstone_height(), 1);
-    assert_eq!(flags_at(&p, 0), (false, false));
-    assert_eq!(flags_at(&p, 1), (true, true));
-    p.apply_test_activation_height("hashstone", 200).unwrap();
-    assert!(!p.hashstone_active_at(199));
-    assert_eq!(flags_at(&p, 199), (false, false));
-    assert_eq!(flags_at(&p, 200), (true, true));
+    assert!(!ChainParams::mainnet().no_pow_retargeting());
+    assert!(!ChainParams::mainnet().allow_min_difficulty_blocks());
+}
+
+/// Nothing activates: every block has the same rules, and those are all that
+/// Bitcoin's mainnet has. The drafts it doesn't have are on plain regtest only.
+#[test]
+fn every_soft_fork_is_on_and_drafts_are_not() {
+    use rbitcoin_consensus::block::ScriptVerifyFlags;
+    use rbitcoin_consensus::sidechain::SidechainParams;
+
+    let sidechain = |params: ChainParams| {
+        params.into_sidechain(SidechainParams {
+            magic: *b"test",
+            initial_bits: bitcoin::CompactTarget::from_consensus(0x1e0f_ffff),
+            max_bits: bitcoin::CompactTarget::from_consensus(0x1f7f_ffff),
+        })
+    };
+    for (params, drafts) in [
+        (ChainParams::mainnet(), false),
+        (ChainParams::regtest(), true),
+        (sidechain(ChainParams::mainnet()), false),
+        (sidechain(ChainParams::regtest()), false),
+    ] {
+        let flags = ScriptVerifyFlags::consensus(&params);
+        for (name, on) in [
+            ("bip16", flags.bip16_active),
+            ("bip65", flags.bip65_active),
+            ("bip66", flags.bip66_active),
+            ("bip112", flags.bip112_active),
+            ("bip147", flags.null_dummy),
+            ("segwit", flags.witness_active),
+            ("taproot", flags.taproot_active),
+        ] {
+            assert!(on, "{name} on {:?}", params.network);
+        }
+        assert_eq!(flags.p2mr_active, drafts);
+        assert_eq!(flags.tapscript_c2_active, drafts);
+    }
+}
+
+/// Mempool admission's unconfirmed rule set is a superset of a block's, so
+/// evidence captured once covers it. A flag turned off that a block needs is
+/// not covered, and the same holds for non-script consensus tx rules such as
+/// BIP 54.
+#[test]
+fn tx_rules_unconfirmed_covers_block_rules() {
+    use rbitcoin_consensus::TxRules;
+
+    for params in [ChainParams::mainnet(), ChainParams::regtest()] {
+        for enforce_bip54 in [false, true] {
+            let params = ChainParams {
+                enforce_bip54,
+                ..params.clone()
+            };
+            assert!(TxRules::from_chain(&params).covers(&TxRules::for_block(&params)));
+        }
+    }
+
+    let off = TxRules::unconfirmed(false, false);
+    let on = TxRules::unconfirmed(true, false);
+    assert!(on.covers(&off), "drafts-on checks imply drafts-off rules");
+    assert!(
+        !off.covers(&on),
+        "drafts-off evidence cannot cover drafts-on"
+    );
+    let bip54 = TxRules::unconfirmed(true, true);
+    assert!(
+        !on.covers(&bip54),
+        "unchecked BIP 54 evidence is not covered"
+    );
+    assert!(bip54.covers(&on), "BIP 54 checks imply the plain rules");
 }

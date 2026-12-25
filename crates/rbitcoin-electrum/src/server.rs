@@ -732,7 +732,7 @@ where
     let mut read_deadline: Option<tokio::time::Instant> = None;
 
     loop {
-        start_waiting_sp_scans(&mut conn, &query, &params, config.sp_scan_chunk);
+        start_waiting_sp_scans(&mut conn, &query, config.sp_scan_chunk);
         let read_by =
             *read_deadline.get_or_insert_with(|| tokio::time::Instant::now() + writer.read_idle());
         let stop_wait = stop.notified();
@@ -753,7 +753,7 @@ where
                             });
                             writer.line(msg).await?;
                         }
-                        on_tip_notes(&mut writer, &query, &params, &mempool, &mut conn, &mut last_sent_status, &mut rescan.sh, &t).await?;
+                        on_tip_notes(&mut writer, &query, &mempool, &mut conn, &mut last_sent_status, &mut rescan.sh, &t).await?;
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         // A lost event can be a reorg. A tip built from the
@@ -771,7 +771,7 @@ where
                             Some(t) => {
                                 // The next block restatuses every outpoint.
                                 conn.outpoint_tip = None;
-                                on_tip_notes(&mut writer, &query, &params, &mempool, &mut conn, &mut last_sent_status, &mut rescan.sh, &t).await?;
+                                on_tip_notes(&mut writer, &query, &mempool, &mut conn, &mut last_sent_status, &mut rescan.sh, &t).await?;
                             }
                             None => {
                                 rbitcoin_log::warn!(
@@ -955,7 +955,6 @@ where
                                         &mut reader,
                                         &mut writer,
                                         &query,
-                                        &params,
                                         &peer,
                                         id,
                                         &params_v,
@@ -974,7 +973,7 @@ where
             }
             // Last: a scan with steps ready does not hold back a request.
             (address, step) = next_sp_scan_step(&mut conn.sp_scans) => {
-                write_sp_scan_step(&mut writer, &query, &params, &mut conn, &address, step)
+                write_sp_scan_step(&mut writer, &query, &mut conn, &address, step)
                     .await?;
                 // A scan step is the subscribe's response, so it keeps the idle
                 // window alive while the history is written.
@@ -1758,9 +1757,9 @@ where
     }
     // The reply is the one place an error reaches the client: a note has
     // no error member. A start that cannot be read is refused here.
-    let (q, c, start) = (Arc::clone(query), Arc::clone(chain), sub.start);
+    let (q, start) = (Arc::clone(query), sub.start);
     let readable = budgeted_blocking(query, move || {
-        rbitcoin_query::tweaks_at_height(&q, &c, Height(start))
+        rbitcoin_query::tweaks_at_height(&q, Height(start))
             .map(|_| ())
             .map_err(|e| e.to_string())
     })
@@ -1814,7 +1813,7 @@ where
         .unwrap_or(conn.sp_waiting.len());
     drop_sp_address(conn, &sub.address);
     match slot {
-        Some(slot) => start_sp_scan(conn, query, chain, sub, config.sp_scan_chunk, slot),
+        Some(slot) => start_sp_scan(conn, query, sub, config.sp_scan_chunk, slot),
         None => conn.sp_waiting.insert(turn.min(conn.sp_waiting.len()), sub),
     }
     Ok(())
@@ -1824,7 +1823,6 @@ where
 fn start_sp_scan(
     conn: &mut ElectrumConn,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     sub: crate::silent_scan::SpSub,
     chunk: u32,
     slot: tokio::sync::OwnedSemaphorePermit,
@@ -1835,17 +1833,12 @@ fn start_sp_scan(
     let last = sub.end.map_or(tip, |end| end.min(tip)).max(sub.start);
     let from = sub.start;
     conn.sp_scans
-        .push(SpScanRun::start(query, chain, sub, from, last, chunk, slot));
+        .push(SpScanRun::start(query, sub, from, last, chunk, slot));
 }
 
 /// Hand the slots of scans that ended to this connection's waiting
 /// subscribes, oldest first, and give back the rest.
-fn start_waiting_sp_scans(
-    conn: &mut ElectrumConn,
-    query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
-    chunk: u32,
-) {
+fn start_waiting_sp_scans(conn: &mut ElectrumConn, query: &Arc<Query>, chunk: u32) {
     while conn.sp_scans.len() < MAX_SP_SCANS_PER_CONN {
         let Some(slot) = conn.sp_spare.pop() else {
             break;
@@ -1853,7 +1846,7 @@ fn start_waiting_sp_scans(
         let Some(sub) = conn.sp_waiting.pop_front() else {
             break;
         };
-        start_sp_scan(conn, query, chain, sub, chunk, slot);
+        start_sp_scan(conn, query, sub, chunk, slot);
     }
     conn.sp_spare.clear();
 }
@@ -1927,16 +1920,13 @@ fn silentpayments_unsubscribe(
 async fn emit_sp_tips<W: AsyncWrite + Unpin>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &ChainParams,
     conn: &mut ElectrumConn,
     tip: &TipNotify,
 ) -> Result<(), std::io::Error> {
     let mut kept = Vec::with_capacity(conn.sp_subs.len());
     for mut live in std::mem::take(&mut conn.sp_subs) {
         let from = live.next_unscanned(tip);
-        if from <= tip.height
-            && !emit_sp_tip(writer, query, chain, &live.sub, from, tip.height).await?
-        {
+        if from <= tip.height && !emit_sp_tip(writer, query, &live.sub, from, tip.height).await? {
             continue;
         }
         // A reorg replaced what was above its tip, so the tip is the last
@@ -1958,7 +1948,6 @@ async fn emit_sp_tips<W: AsyncWrite + Unpin>(
 async fn on_tip_notes<W: AsyncWrite + Unpin>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    params: &Arc<ChainParams>,
     mempool: &Option<Arc<MempoolHub>>,
     conn: &mut ElectrumConn,
     last_sent_status: &mut HashMap<[u8; 32], String>,
@@ -2008,8 +1997,8 @@ async fn on_tip_notes<W: AsyncWrite + Unpin>(
     if !stale {
         conn.outpoint_tip = read_all.then_some(t.height);
     }
-    restart_sp_scans_after_reorg(&mut conn.sp_scans, query, params, t);
-    emit_sp_tips(writer, query, params, conn, t).await?;
+    restart_sp_scans_after_reorg(&mut conn.sp_scans, query, t);
+    emit_sp_tips(writer, query, conn, t).await?;
     if !conn.sh_subs.is_empty() {
         let heights = if t.reorg_from_height.is_some() {
             None
@@ -2236,16 +2225,14 @@ fn lagged_tip(
 async fn emit_sp_tip<W: AsyncWrite + Unpin>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &ChainParams,
     sub: &crate::silent_scan::SpSub,
     from: u32,
     to: u32,
 ) -> Result<bool, std::io::Error> {
     let q = Arc::clone(query);
-    let c = chain.clone();
     let piece = sub.clone();
     let outcome = budgeted_blocking(query, move || {
-        crate::silent_scan::scan_hits(&q, &c, &piece, from, to)
+        crate::silent_scan::scan_hits(&q, &piece, from, to)
     })
     .await;
     let hits = match outcome {
@@ -2562,14 +2549,13 @@ impl SpScanRun {
     #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
     fn start(
         query: &Arc<Query>,
-        chain: &Arc<ChainParams>,
         sub: crate::silent_scan::SpSub,
         from: u32,
         last: u32,
         chunk: u32,
         slot: tokio::sync::OwnedSemaphorePermit,
     ) -> Self {
-        let (steps, task) = Self::spawn(query, chain, &sub, from, last, chunk);
+        let (steps, task) = Self::spawn(query, &sub, from, last, chunk);
         Self {
             sub,
             steps,
@@ -2583,8 +2569,8 @@ impl SpScanRun {
 
     /// Scan again from `from`, in the same slot. The old task is aborted
     /// and a step it had queued is dropped.
-    fn restart(&mut self, query: &Arc<Query>, chain: &Arc<ChainParams>, from: u32, last: u32) {
-        let (steps, task) = Self::spawn(query, chain, &self.sub, from, last, self.chunk);
+    fn restart(&mut self, query: &Arc<Query>, from: u32, last: u32) {
+        let (steps, task) = Self::spawn(query, &self.sub, from, last, self.chunk);
         self.steps = steps;
         self.task = task;
         self.next = from;
@@ -2592,7 +2578,6 @@ impl SpScanRun {
 
     fn spawn(
         query: &Arc<Query>,
-        chain: &Arc<ChainParams>,
         sub: &crate::silent_scan::SpSub,
         from: u32,
         last: u32,
@@ -2606,7 +2591,6 @@ impl SpScanRun {
         let (tx, steps) = tokio::sync::mpsc::channel(1);
         let task = tokio::spawn(run_sp_scan(
             Arc::clone(query),
-            Arc::clone(chain),
             sub.clone(),
             from,
             last,
@@ -2638,12 +2622,7 @@ async fn next_sp_scan_step(
 /// read them. Each scan starts again at the first replaced height, or at
 /// the first height it has not sent when that is lower: a step still in
 /// flight is dropped with the old task.
-fn restart_sp_scans_after_reorg(
-    scans: &mut [SpScanRun],
-    query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
-    tip: &TipNotify,
-) {
+fn restart_sp_scans_after_reorg(scans: &mut [SpScanRun], query: &Arc<Query>, tip: &TipNotify) {
     let Some(fork) = tip.reorg_from_height else {
         return;
     };
@@ -2656,7 +2635,7 @@ fn restart_sp_scans_after_reorg(
             .end
             .map_or(tip.height, |end| end.min(tip.height))
             .max(from);
-        run.restart(query, chain, from, last);
+        run.restart(query, from, last);
     }
 }
 
@@ -2664,7 +2643,6 @@ fn restart_sp_scans_after_reorg(
 /// to the tip while it keeps moving. Stops when the receiver is gone.
 async fn run_sp_scan(
     query: Arc<Query>,
-    chain: Arc<ChainParams>,
     sub: crate::silent_scan::SpSub,
     mut from: u32,
     mut last: u32,
@@ -2682,10 +2660,10 @@ async fn run_sp_scan(
         let Ok(permit) = permit else {
             return;
         };
-        let (q, c, piece) = (Arc::clone(&query), Arc::clone(&chain), sub.clone());
+        let (q, piece) = (Arc::clone(&query), sub.clone());
         let outcome = budgeted_blocking(&query, move || {
             let _sp = &permit;
-            crate::silent_scan::scan_hits(&q, &c, &piece, from, end)
+            crate::silent_scan::scan_hits(&q, &piece, from, end)
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
@@ -2725,7 +2703,6 @@ const SP_PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 async fn write_sp_scan_step<W: AsyncWrite + Unpin>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &ChainParams,
     conn: &mut ElectrumConn,
     address: &str,
     step: Option<Result<SpScanStep, String>>,
@@ -2772,7 +2749,7 @@ async fn write_sp_scan_step<W: AsyncWrite + Unpin>(
     // not asked for.
     let wanted = live.sub.end.map_or(tip, |end| end.min(tip));
     if wanted > live.through
-        && !emit_sp_tip(writer, query, chain, &live.sub, live.through + 1, wanted).await?
+        && !emit_sp_tip(writer, query, &live.sub, live.through + 1, wanted).await?
     {
         return Ok(());
     }
@@ -2808,7 +2785,6 @@ pub async fn serve_tweaks_subscribe<R, W>(
     reader: &mut LineReader<R>,
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     peer: &SocketAddr,
     id: Value,
     params_v: &Value,
@@ -2829,19 +2805,15 @@ where
     let last = crate::tweaks::last_height(req.start, req.count, tip);
     let t0 = Instant::now();
     let Some(last) = last else {
-        return serve_tweaks_empty_last(
-            writer, query, chain, peer, &id, params_v, req, t0, min_dust, tip,
-        )
-        .await;
+        return serve_tweaks_empty_last(writer, query, peer, &id, params_v, req, t0, min_dust, tip)
+            .await;
     };
     let limits = crate::tweaks::subscribe_serve_limits(req.historical);
     let q = Arc::clone(query);
-    let c = Arc::clone(chain);
     let start_h = req.start;
     let q_read = Arc::clone(&q);
-    let c_read = Arc::clone(&c);
     let wave_fut = budgeted_blocking(&q, move || {
-        crate::tweaks::first_subscribe_wave(&q_read, &c_read, start_h, last, limits, min_dust)
+        crate::tweaks::first_subscribe_wave(&q_read, start_h, last, limits, min_dust)
     });
     let wave = match wave_fut.await.unwrap_or_else(|e| Err(e.to_string())) {
         Ok(v) => v,
@@ -2866,7 +2838,7 @@ where
     let mut next = req.start.saturating_add(wave.consumed.max(1));
     let limits = crate::tweaks::subscribe_serve_limits(req.historical);
     serve_tweaks_rest(
-        reader, writer, query, chain, peer, last, limits, min_dust, t0, &mut next,
+        reader, writer, query, peer, last, limits, min_dust, t0, &mut next,
     )
     .await
 }
@@ -2877,7 +2849,6 @@ pub async fn serve_tweaks_rest<R, W>(
     reader: &mut LineReader<R>,
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     peer: &SocketAddr,
     last: u32,
     limits: rbitcoin_query::ThinTweakRangeLimits,
@@ -2892,7 +2863,7 @@ where
     let more = *next <= last;
     if crate::tweaks::chunk_still_open(t0.elapsed(), more) {
         serve_tweaks_follow_waves(
-            reader, writer, query, chain, peer, last, limits, min_dust, t0, next,
+            reader, writer, query, peer, last, limits, min_dust, t0, next,
         )
         .await?;
     }
@@ -2937,7 +2908,6 @@ pub fn tweaks_sub_ok_log(peer: &SocketAddr, params_v: &Value, wall_ms: u64) {
 pub async fn serve_tweaks_empty_last<W: AsyncWrite + Unpin>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     peer: &SocketAddr,
     id: &Value,
     params_v: &Value,
@@ -2950,7 +2920,7 @@ pub async fn serve_tweaks_empty_last<W: AsyncWrite + Unpin>(
         // `tip` is the read that already put `start` past the chain. A later
         // block must not build a map, so cut-through is not consulted.
         match crate::tweaks::height_map_json_with_tip(
-            query, chain, req.start, tip, false, min_dust,
+            query, req.start, tip, false, min_dust,
         ) {
             Ok(v) => v,
             Err(e) => {
@@ -2989,7 +2959,6 @@ pub async fn serve_tweaks_follow_waves<R, W>(
     reader: &mut LineReader<R>,
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     peer: &SocketAddr,
     last: u32,
     limits: rbitcoin_query::ThinTweakRangeLimits,
@@ -3003,7 +2972,6 @@ where
 {
     let spawn_wave = |batch_start: u32| {
         let q = Arc::clone(query);
-        let c = Arc::clone(chain);
         let lim = limits;
         let last_h = last;
         tokio::spawn(async move {
@@ -3011,7 +2979,7 @@ where
             match tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 let _g = BlockingRegion::enter();
-                crate::tweaks::remaining_notify_lines(&q, &c, batch_start, last_h, lim, min_dust)
+                crate::tweaks::remaining_notify_lines(&q, batch_start, last_h, lim, min_dust)
             })
             .await
             {
@@ -4925,9 +4893,9 @@ pub fn verbose_vout(n: usize, out: &bitcoin::TxOut, network: bitcoin::Network) -
         "asm": out.script_pubkey.to_asm_string(),
         "hex": rbitcoin_primitives::hex_encode(out.script_pubkey.as_bytes()),
     });
-    if let Ok(addr) = bitcoin::Address::from_script(&out.script_pubkey, network) {
-        spk["address"] = json!(addr.to_string());
-        spk["addresses"] = json!([addr.to_string()]);
+    if let Some(addr) = rbitcoin_consensus::address::encode(&out.script_pubkey, network) {
+        spk["addresses"] = json!([addr]);
+        spk["address"] = json!(addr);
     }
     json!({
         "value": out.value.to_btc(),

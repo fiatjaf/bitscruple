@@ -1877,7 +1877,6 @@ impl Query {
         let height = self
             .tip_height()
             .ok_or(StoreError::Corrupt("no tip to disconnect"))?;
-        self.forget_bip34_ancestor_if_reorged(height.0);
         // A pin serves this height. It does not let a reorg pass the prune
         // height. The replacement block would have no keep file, and the
         // next open would delete the one this connect just wrote.

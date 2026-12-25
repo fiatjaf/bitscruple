@@ -380,24 +380,24 @@ fn ibd_caught_up_transition_matrix() {
     );
 
     // Still asking: inflated start_height, no empty-EOF yet.
-    let mut signet = IbdWorkState::new(Vec::new(), None, Some(2000));
-    signet.max_peer_height = 313_000;
-    signet.max_ready_height = 2000;
-    assert!(!ibd_caught_up(&signet, 2000));
+    let mut behind = IbdWorkState::new(Vec::new(), None, Some(2000));
+    behind.max_peer_height = 313_000;
+    behind.max_ready_height = 2000;
+    assert!(!ibd_caught_up(&behind, 2000));
     assert!(!rbitcoin_ibd::ibd::exit::should_unlatch_headers_done(
-        &signet, 2000
+        &behind, 2000
     ));
 
     // Empty-EOF at the most-work path: extra advertised height is not a
     // tip we chase (less-work high-height fork / bogus LastBlock).
-    signet.headers_done = true;
-    signet.header_walk.prove_through(2000);
+    behind.headers_done = true;
+    behind.header_walk.prove_through(2000);
     assert!(
-        ibd_caught_up(&signet, 2000),
+        ibd_caught_up(&behind, 2000),
         "headers_done at path HWM completes even if start_height is far ahead"
     );
     assert!(
-        !rbitcoin_ibd::ibd::exit::should_unlatch_headers_done(&signet, 2000),
+        !rbitcoin_ibd::ibd::exit::should_unlatch_headers_done(&behind, 2000),
         "do not unlatch a 900-block less-work height claim"
     );
 }

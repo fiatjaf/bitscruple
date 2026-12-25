@@ -864,65 +864,10 @@ fn conf_keys_parse_and_error_paths() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The SHRINCSnet settings of `docs/operator/operations.md`, as a node reads
-/// them: PortlandHODL's post-quantum signet. Its challenge and 150-second
-/// blocks give its message start, the hashstone drafts stay off because
-/// SHRINCSnet gives leaf version 0xc2 other rules, and
-/// its seed is a `connect=` host, which catch-up dials. A `seed_node=` alone
-/// would leave a fresh node with no catch-up target.
 #[test]
-fn shrincsnet_settings_from_the_operator_docs() {
-    let doc = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/operator/operations.md"),
-    )
-    .unwrap();
-    let section = &doc[doc.find("### SHRINCSnet").expect("SHRINCSnet section")..];
-    let block = section
-        .split("```")
-        .nth(1)
-        .expect("SHRINCSnet settings block");
-    let dir = rbitcoin_store::testutil::TempDir::labeled("shrincsnet").unwrap();
-    let conf = dir.join("bitcoin.conf");
-    std::fs::write(&conf, block).unwrap();
-    let mut cfg = NodeConfig::default().with_datadir(dir.join("data"));
-    cfg.merge_conf_file(&conf).unwrap();
-    cfg.validate().unwrap();
-    let p = cfg.chain_params().unwrap();
-    assert_eq!(p.btc.pow_target_spacing, 150);
-    let challenge = p.signet_challenge.as_ref().unwrap();
-    assert_eq!(
-        rbitcoin_consensus::signet_magic(challenge.as_script()),
-        [0x2d, 0xae, 0x4e, 0x98]
-    );
-    assert_eq!(p.hashstone_height(), u32::MAX);
-    assert_eq!(cfg.listen.connect_dns, ["shrincsnet.com:38333"]);
-    assert!(cfg.listen.has_pinned_connect());
-}
-
-#[test]
-fn csv_activation_overlay_and_connect_hostname_dns() {
-    let mut cfg = NodeConfig::default().with_network(Network::Regtest);
-    cfg.test_activation_heights.push(("csv".into(), 102));
-    let p = cfg.chain_params().unwrap();
-    assert_eq!(p.csv_height(), 102);
-    assert!(!p.csv_active_at(101) && p.csv_active_at(102));
-
+fn relay_defaults_and_connect_hostname_dns() {
     let plain = NodeConfig::default();
-    assert!(
-        plain.mempool.persist
-            && !plain.mempool.blocksonly
-            && plain.prefill_compact
-            && plain.test_activation_heights.is_empty()
-    );
-    assert_eq!(
-        NodeConfig::default()
-            .with_network(Network::Regtest)
-            .chain_params()
-            .unwrap()
-            .csv_height(),
-        1
-    );
-
+    assert!(plain.mempool.persist && !plain.mempool.blocksonly && plain.prefill_compact);
     let mut dns = NodeConfig::default();
     dns.apply_kv("head_scale", "tiny").unwrap();
     assert_eq!(dns.head_scale, HeadScale::Tiny);
@@ -944,13 +889,8 @@ fn csv_activation_overlay_and_connect_hostname_dns() {
 
 #[test]
 fn network_names_are_recognized_and_reject_invalid() {
-    for (name, expected) in [
-        ("regtest", Network::Regtest),
-        ("signet", Network::Signet),
-        ("testnet", Network::Testnet),
-        ("testnet4", Network::Testnet4),
-        ("testnet5", Network::Testnet5),
-    ] {
+    {
+        let (name, expected) = ("regtest", Network::Regtest);
         let mut c = NodeConfig::default();
         assert_eq!(c.apply_kv(name, "1").unwrap(), ConfApply::Applied);
         assert_eq!(c.network, expected);
@@ -959,7 +899,7 @@ fn network_names_are_recognized_and_reject_invalid() {
         assert_eq!(c.apply_kv(name, "0").unwrap(), ConfApply::Applied);
         assert_eq!(c.network, Network::Mainnet);
 
-        // `testnet4=` selects the network, as in 0.9.x and Core (#2141).
+        // `regtest=` selects the network, as in 0.9.x and Core (#2141).
         let mut c = NodeConfig::default();
         assert_eq!(c.apply_kv(name, "").unwrap(), ConfApply::Applied);
         assert_eq!(c.network, expected, "{name}= with an empty value");
@@ -1269,15 +1209,6 @@ fn apply_kv_neighborhood_of_operator_knobs() {
     assert_ne!(ua, "");
     assert_ne!(ua, "xyzzy");
 
-    let mut signet = NodeConfig::default();
-    signet.network = Network::Signet;
-    signet.apply_kv("signet_challenge", "51").unwrap();
-    assert_eq!(
-        signet.chain_params().unwrap().btc.pow_target_spacing,
-        600,
-        "custom signet without signet_block_time is 10 minutes"
-    );
-
     let mut rest = NodeConfig::default().with_datadir(tmp());
     rest.apply_kv("rest", "1").unwrap();
     let err = rest.validate().unwrap_err().to_string();
@@ -1393,66 +1324,4 @@ fn peer_mempool_sync_and_seal_trust_peer_targets() {
     assert!(by_name.listen.connect.is_empty());
     assert_eq!(by_name.listen.connect_dns, vec!["peer.example:8333"]);
     assert!(!by_name.peer_mempool_sync_asks_nobody(), "trust-peer");
-}
-
-/// Core `-vbparams=deployment:start:end[:min_activation_height]`: the last
-/// value per deployment wins, every network but mainnet, Core's errors.
-#[test]
-fn version_bits_params_set_a_deployment() {
-    use rbitcoin_consensus::versionbits::{DeploymentId, DeploymentStart};
-    let mut cfg = NodeConfig::default();
-    cfg.network = Network::Regtest;
-    assert_eq!(
-        cfg.apply_kv("version-bits-params", "testdummy:-1:0")
-            .unwrap(),
-        ConfApply::Applied
-    );
-    let p = cfg.chain_params().unwrap();
-    let d = p.deployments.get(DeploymentId::TestDummy);
-    assert_eq!(
-        (d.start, d.timeout, d.min_activation_height),
-        (DeploymentStart::AlwaysActive, 0, 0)
-    );
-    cfg.apply_kv("version_bits_params", "testdummy:100:200:288")
-        .unwrap();
-    let p = cfg.chain_params().unwrap();
-    let d = p.deployments.get(DeploymentId::TestDummy);
-    assert_eq!(
-        (d.start, d.timeout, d.min_activation_height),
-        (DeploymentStart::Time(100), 200, 288)
-    );
-    cfg.network = Network::Testnet4;
-    cfg.apply_kv("version_bits_params", "testdummy:-2:0")
-        .unwrap();
-    let p = cfg.chain_params().unwrap();
-    assert_eq!(
-        p.deployments.get(DeploymentId::TestDummy).start,
-        DeploymentStart::NeverActive
-    );
-
-    const MALFORMED: &str =
-        "Version bits parameters malformed, expecting deployment:start:end[:min_activation_height]";
-    for (spec, want) in [
-        ("testdummy:1", MALFORMED),
-        ("testdummy:1:2:3:4", MALFORMED),
-        ("testdummy:x:2", "Invalid nStartTime (x)"),
-        ("testdummy:1:y", "Invalid nTimeout (y)"),
-        ("testdummy:1:2:z", "Invalid min_activation_height (z)"),
-        ("nope:1:2", "Invalid deployment (nope)"),
-    ] {
-        let err = NodeConfig::default()
-            .apply_kv("version_bits_params", spec)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains(want), "{spec}: {err}");
-    }
-
-    let mut main = NodeConfig::default();
-    main.apply_kv("version_bits_params", "testdummy:0:1")
-        .unwrap();
-    let err = main.chain_params().unwrap_err().to_string();
-    assert!(
-        err.contains("--version-bits-params may not be used on mainnet"),
-        "{err}"
-    );
 }

@@ -28,6 +28,7 @@ rbitcoin-query = { workspace = true }
 rbitcoin-store = { workspace = true }
 rbitcoin-net = { workspace = true }
 rbitcoin-consensus = { workspace = true }
+rbitcoin-scruple = { workspace = true }
 bitcoin = { workspace = true }
 axum = { workspace = true }
 http-body = { workspace = true }

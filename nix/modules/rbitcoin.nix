@@ -21,19 +21,11 @@ let
 
   p2pPorts = {
     mainnet = 8333;
-    testnet = 18333;
-    testnet4 = 48333;
-    testnet5 = 18353;
-    signet = 38333;
     regtest = 18444;
   };
 
   rpcPorts = {
     mainnet = 8332;
-    testnet = 18332;
-    testnet4 = 48332;
-    testnet5 = 18352;
-    signet = 38332;
     regtest = 18443;
   };
 
@@ -466,10 +458,6 @@ let
   ++ optional (cfg.maxShCreates != null) (toString cfg.maxShCreates)
   ++ optional (cfg.spTweaksDust != null) "--sp-tweaks-dust"
   ++ optional (cfg.spTweaksDust != null) (toString cfg.spTweaksDust)
-  ++ optional (cfg.signet.challenge != null) "--signet-challenge"
-  ++ optional (cfg.signet.challenge != null) cfg.signet.challenge
-  ++ optional (cfg.signet.blockTime != null) "--signet-block-time"
-  ++ optional (cfg.signet.blockTime != null) (toString cfg.signet.blockTime)
   ++ optional cfg.mempool.blocksOnly "--blocks-only"
   ++ optional (!cfg.mempool.persist) "--persist-mempool=0"
   ++ optional (!cfg.mempool.prefillCompact) "--prefill-compact=0"
@@ -591,10 +579,8 @@ in
       default = null;
       example = 840000;
       description = ''
-        Pass `--milestone HEIGHT`. Null omits the flag: mainnet and testnet
-        keep the anchored script-skip default, and signet, testnet4, and
-        testnet5 check every script.
-        An explicit height is height-only.
+        Pass `--milestone HEIGHT`. Null omits the flag: every script is
+        checked.
       '';
     };
 
@@ -623,10 +609,6 @@ in
     network = mkOption {
       type = types.enum [
         "mainnet"
-        "testnet"
-        "testnet4"
-        "testnet5"
-        "signet"
         "regtest"
       ];
       default = "mainnet";
@@ -760,28 +742,6 @@ in
         Pass `--sp-tweaks-dust SATS`. Null keeps the node default (1000).
         0 serves every P2TR output. 545 matches Cake electrs at its 546 floor.
       '';
-    };
-
-    signet = {
-      challenge = mkOption {
-        type = types.nullOr types.str;
-        default = null;
-        example = "51";
-        description = ''
-          Pass `--signet-challenge HEX` for a custom signet. Requires `network = "signet"`.
-          Null keeps the default global signet challenge.
-        '';
-      };
-
-      blockTime = mkOption {
-        type = types.nullOr types.ints.positive;
-        default = null;
-        example = 600;
-        description = ''
-          Pass `--signet-block-time SECS`. Requires `signet.challenge`.
-          Null keeps the node default (600) once a custom challenge is set.
-        '';
-      };
     };
 
     mempool = {
@@ -964,7 +924,7 @@ in
       example = "0x0000000000000000000000000000000000000000000000000000000100000000";
       description = ''
         Pass `--min-chain-work HEX` (optional `0x`, at most 64 hex digits).
-        Null keeps Core's minimum on mainnet, testnet3, and testnet4, and leaves signet, testnet5, and regtest unset.
+        Null leaves it unset.
       '';
     };
 
@@ -1726,18 +1686,6 @@ in
           cfg.sv2.tp.authoritySecretFile == null
           || !lib.hasPrefix "${builtins.storeDir}/" cfg.sv2.tp.authoritySecretFile;
         message = "services.rbitcoin.sv2.tp.authoritySecretFile must not be a store path (the store is world-readable)";
-      }
-      {
-        assertion = cfg.signet.challenge == null || cfg.network == "signet";
-        message = "services.rbitcoin.signet.challenge requires network = \"signet\"";
-      }
-      {
-        assertion = cfg.signet.blockTime == null || cfg.network == "signet";
-        message = "services.rbitcoin.signet.blockTime requires network = \"signet\"";
-      }
-      {
-        assertion = cfg.signet.blockTime == null || cfg.signet.challenge != null;
-        message = "services.rbitcoin.signet.blockTime requires signet.challenge";
       }
       {
         assertion = cfg.trustPeer == null || cfg.p2p.seedNodes == [ ];

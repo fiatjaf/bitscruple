@@ -258,7 +258,7 @@ fn rpc_addr_default_ports_and_usage_surface() {
     for needle in [
         "--datadir PATH",
         "--network NET",
-        "mainnet|testnet|testnet4|testnet5|signet|regtest",
+        "mainnet|regtest",
         "--rpc-url ADDR",
         "--rpc-token-file PATH",
         "-h, --help",
@@ -1291,4 +1291,236 @@ fn getinfo_prints_a_core_style_summary() {
         ]
     );
     let _ = h.join();
+}
+
+/// A node with one wallet-less chain, answering what `pegout` asks. A block is the outputs of
+/// its only transaction, which pays the script asked for in `decodescript`.
+#[cfg(unix)]
+#[derive(Default)]
+struct PegoutNode {
+    /// The script of the one-time address.
+    script: Option<String>,
+    /// What each block pays to it, in sat. The first is genesis.
+    blocks: Vec<Option<u64>>,
+    coinbase: bool,
+    sent: Vec<bitcoin::Transaction>,
+}
+
+#[cfg(unix)]
+const PEGOUT_SCRIPT: &str =
+    "6a2873637275706c65011111111111111111111111111111111111111111111111111111111111111111";
+#[cfg(unix)]
+const PEGOUT_ADDRESS: &str = "bsrt1onetime";
+
+#[cfg(unix)]
+impl PegoutNode {
+    fn txid(height: usize) -> String {
+        format!("{height:064x}")
+    }
+
+    fn answer(&mut self, method: &str, params: &serde_json::Value) -> serde_json::Value {
+        use serde_json::json;
+        match method {
+            "getpegoutscript" => {
+                assert_eq!(params[0], "a scruple address");
+                json!({ "script": PEGOUT_SCRIPT, "min_sat": 5_000 })
+            }
+            "decodescript" => {
+                self.script = Some(params[0].as_str().unwrap().to_string());
+                json!({ "address": PEGOUT_ADDRESS })
+            }
+            "getblockcount" => json!(self.blocks.len() - 1),
+            "getbestblockhash" => json!(Self::txid(self.blocks.len() - 1)),
+            "getblockhash" => json!(Self::txid(params[0].as_u64().unwrap() as usize)),
+            "getblock" => {
+                let height = usize::from_str_radix(params[0].as_str().unwrap(), 16).unwrap();
+                let vout = match self.blocks[height] {
+                    Some(_) => json!([
+                        { "n": 0, "scriptPubKey": { "hex": "51" } },
+                        { "n": 1, "scriptPubKey": { "hex": self.script } },
+                    ]),
+                    None => json!([]),
+                };
+                json!({ "tx": [{ "txid": Self::txid(height), "vout": vout }] })
+            }
+            "gettxout" => {
+                assert_eq!((&params[1], &params[2]), (&json!(1), &json!(true)));
+                let txid = params[0].as_str().unwrap();
+                let height = usize::from_str_radix(txid, 16).unwrap();
+                let spent = self.sent.iter().flat_map(|tx| &tx.input);
+                match self.blocks[height] {
+                    Some(sat)
+                        if !spent
+                            .into_iter()
+                            .any(|i| i.previous_output.txid.to_string() == txid) =>
+                    {
+                        json!({
+                            "value": sat as f64 / 1e8,
+                            "confirmations": self.blocks.len() - height,
+                            "coinbase": self.coinbase,
+                        })
+                    }
+                    _ => serde_json::Value::Null,
+                }
+            }
+            "estimatesmartfee" => json!({ "feerate": 0.00002 }),
+            "sendrawtransaction" => {
+                let tx: bitcoin::Transaction =
+                    bitcoin::consensus::encode::deserialize_hex(params[0].as_str().unwrap())
+                        .unwrap();
+                let txid = tx.compute_txid().to_string();
+                self.sent.push(tx);
+                json!(txid)
+            }
+            other => panic!("unexpected call: {other}"),
+        }
+    }
+
+    fn serve(self, dir: &TmpDir) -> Arc<Mutex<Self>> {
+        let listener = std::os::unix::net::UnixListener::bind(dir.join("rpc.sock")).unwrap();
+        let node = Arc::new(Mutex::new(self));
+        let served = node.clone();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let request = read_http_json_request(&mut stream);
+                let method = request["method"].as_str().unwrap();
+                let reply = served.lock().unwrap().answer(method, &request["params"]);
+                write_json_rpc_ok(&mut stream, &reply.to_string());
+            }
+        });
+        node
+    }
+}
+
+#[cfg(unix)]
+fn pegout_cfg(dir: &TmpDir, args: &[&str]) -> CliConfig {
+    call_cfg(&[&["rbitcoin-cli", "--datadir", dir.str(), "pegout"], args].concat())
+}
+
+/// `tx` spends `inputs` payments, all to the peg-out script, with valid signatures, for a fee of
+/// 2,000 sat per 1,000 vbytes.
+#[cfg(unix)]
+fn assert_pegs_out(tx: &bitcoin::Transaction, script: &str, paid: &[u64]) {
+    use bitcoin::hashes::Hash;
+    use bitcoin::sighash::{EcdsaSighashType, SighashCache};
+    let spent = bitcoin::ScriptBuf::from_hex(script).unwrap();
+    assert_eq!(tx.input.len(), paid.len());
+    assert_eq!(tx.output.len(), 1);
+    assert_eq!(tx.output[0].script_pubkey.to_hex_string(), PEGOUT_SCRIPT);
+    let fee = paid.iter().sum::<u64>() - tx.output[0].value.to_sat();
+    let exact = tx.vsize() as u64 * 2;
+    assert!((exact..=exact + 4).contains(&fee), "{fee} for {exact}");
+    let mut cache = SighashCache::new(tx);
+    for (index, sat) in paid.iter().enumerate() {
+        let witness = &tx.input[index].witness;
+        let key = bitcoin::CompressedPublicKey::from_slice(&witness[1]).unwrap();
+        assert_eq!(bitcoin::ScriptBuf::new_p2wpkh(&key.wpubkey_hash()), spent);
+        let signature = bitcoin::ecdsa::Signature::from_slice(&witness[0]).unwrap();
+        let hash = cache
+            .p2wpkh_signature_hash(
+                index,
+                &spent,
+                bitcoin::Amount::from_sat(*sat),
+                EcdsaSighashType::All,
+            )
+            .unwrap();
+        bitcoin::secp256k1::Secp256k1::verification_only()
+            .verify_ecdsa(
+                &bitcoin::secp256k1::Message::from_digest(hash.to_byte_array()),
+                &signature.signature,
+                &key.0,
+            )
+            .unwrap();
+    }
+}
+
+/// `pegout ADDRESS` shows an address, saves its key first, and moves what gets paid there to the
+/// peg-out script. `pegout` moves what comes later.
+#[cfg(unix)]
+#[test]
+fn pegout_moves_what_its_address_gets() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TmpDir::new();
+    let node = PegoutNode {
+        blocks: vec![None, None],
+        ..Default::default()
+    }
+    .serve(&dir);
+    let cfg = pegout_cfg(&dir, &["a scruple address"]);
+    let waiting = thread::spawn(move || dispatch_call(&cfg));
+
+    let saved = dir.join(&format!("pegouts/{PEGOUT_ADDRESS}.json"));
+    while !saved.exists() {
+        assert!(!waiting.is_finished(), "it didn't wait for a payment");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // Too little on its own, so it takes both.
+    node.lock().unwrap().blocks.push(Some(4_000));
+    thread::sleep(Duration::from_millis(100));
+    node.lock().unwrap().blocks.push(Some(6_000));
+    let txid = waiting.join().unwrap().unwrap();
+    let script = {
+        let node = node.lock().unwrap();
+        let script = node.script.clone().unwrap();
+        assert_eq!(node.sent.len(), 1);
+        assert_eq!(node.sent[0].compute_txid().to_string(), txid);
+        assert_pegs_out(&node.sent[0], &script, &[4_000, 6_000]);
+        script
+    };
+
+    let resume = pegout_cfg(&dir, &[]);
+    assert_eq!(dispatch_call(&resume).unwrap(), "", "nothing new was paid");
+    node.lock().unwrap().blocks.push(Some(4_900));
+    assert_eq!(dispatch_call(&resume).unwrap(), "", "not enough was paid");
+    node.lock().unwrap().blocks.push(Some(100_000));
+    let txid = dispatch_call(&resume).unwrap();
+    let node = node.lock().unwrap();
+    assert_eq!(node.sent.len(), 2);
+    assert_eq!(node.sent[1].compute_txid().to_string(), txid);
+    assert_pegs_out(&node.sent[1], &script, &[4_900, 100_000]);
+}
+
+/// A deposit from scruple can be paid to the one-time address. Such a coinbase output has to
+/// mature before it can be spent.
+#[cfg(unix)]
+#[test]
+fn pegout_waits_for_a_deposit_to_mature() {
+    let dir = TmpDir::new();
+    let node = PegoutNode {
+        blocks: vec![None],
+        coinbase: true,
+        ..Default::default()
+    }
+    .serve(&dir);
+    let cfg = pegout_cfg(&dir, &["a scruple address"]);
+    let waiting = thread::spawn(move || dispatch_call(&cfg));
+    let saved = dir.join(&format!("pegouts/{PEGOUT_ADDRESS}.json"));
+    while !saved.exists() {
+        assert!(!waiting.is_finished(), "it didn't wait for a payment");
+        thread::sleep(Duration::from_millis(10));
+    }
+    {
+        let mut node = node.lock().unwrap();
+        node.blocks.push(Some(50_000));
+        node.blocks.resize(1 + 99, None);
+    }
+    let resume = pegout_cfg(&dir, &[]);
+    assert_eq!(dispatch_call(&resume).unwrap(), "", "99 confirmations");
+    assert!(node.lock().unwrap().sent.is_empty());
+    node.lock().unwrap().blocks.push(None);
+    let txid = waiting.join().unwrap().unwrap();
+    assert_eq!(
+        node.lock().unwrap().sent[0].compute_txid().to_string(),
+        txid
+    );
+}
+
+#[test]
+fn pegout_refuses_more_than_one_address() {
+    let cfg = call_cfg(&["rbitcoin-cli", "pegout", "one", "two"]);
+    let err = dispatch_call(&cfg).unwrap_err();
+    assert_eq!(err, "usage: pegout [SCRUPLE_ADDRESS]");
 }

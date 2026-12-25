@@ -148,7 +148,7 @@ Do not copy that matrix here.
 | Inbound discourage (`misbehavior_disconnect_*`, `overlay_misbehavior_*`, `overlay_refusal_ignores_the_port`, `threshold_exit_*`, `second_rate_limit_disconnect_from_an_address_discourages_it`, `exempt_peer_rate_limit_leaves_no_strike_on_its_address` in `peer/mod.rs`) | Permutation. The default-CI owner of the 24 h reconnect refusal: every default harness peer dials from loopback, which `ip_skips_discourage` exempts, so no default journey can be refused at accept. The labeled overlay harness can: `cjdns_tun_two_node` binds fc00::/8 TUN addresses, which are not exempt (follow-up beat there). The misbehavior disconnect itself is pinned by `peer_header_dos_and_self_announce` and the live `filterload` disconnect in `integration_multinode` |
 
 Optional leftovers (more HTTP methods on `cross_surface`, a tiny
-legacy-head `Store::open` fixture, testnet 20-minute min-diff header walk)
+legacy-head `Store::open` fixture)
 are not a backlog.
 
 ### Parallel cargo test (same binary)
@@ -681,7 +681,7 @@ If no peer, client, or operator can cause those lines, delete the production bra
 | `confirm_load_ahead_of_write_does_not_badprev` | Consensus+query | Pipelined load 11..=20 while 1..=10 is still unwritten; then load 21..=32 after tip-GC (store MTP for confirmed parents) |
 | `wire_prep_parent_layout_and_load_ahead` | Consensus+query | One mature pad: load-ahead fill of parent denserels after commit (plan stamps the head parent's fk, spend edges; write notes the spent slot), already-archived plan=None spend annotate, cold Class A denserels for sequential spends of one create |
 | `resume_tx_head_resolves_external_prev` | Query+consensus | Reopen `tx.head` create_fk spend: the parent TipOnly-heads through the leftover probe and through two BQ waves (skeleton needs no probe); once archived, lookup stamps plan=None with the block's create pairs and refuses a tampered tx list; leftover TipOnly stamp matches the one connected fk; RAM leftover map clobber stays one slot |
-| `buried_rules_and_a_lying_header_path` | Query (crate) | Regtest and signet BIP30 overwrite, mainnet BIP30 only when the BIP34 ancestor matches, and the anchored milestone, in `structure_rule_tests`. |
+| `buried_rules_and_a_lying_header_path` | Query (crate) | BIP30 overwrite on both networks and the anchored milestone, in `structure_rule_tests`. |
 | `consensus_rules` (test binary) | Consensus | `consensus_rules`. Details follow. |
 | `core_analogs::analog_milestone_and_mempool_persist` | Consensus | `core_analogs::analog_milestone_and_mempool_persist`. Details follow. |
 | `core_analogs::analog_reconstruct_after_lost_head` | Store+query | `core_analogs::analog_reconstruct_after_lost_head`. Details follow. |
@@ -752,7 +752,7 @@ Networks, `run_node`, config errors, CLI flags (incl. `--conf`, `--peer-timeout=
 Usage errors exit 2 before a datadir is touched: unknown flags, missing or bad values, and every concatenated, one-dash, or Core spelling of a native kebab flag.
 
 A missing conf, a bad line, a bad `log_level`, conf `rpcuser`/`rpcpassword`, and `max_outbound=0` exit 2 and open no store.
-Non-hex `--min-chain-work`, a signet challenge off a custom signet, `--metrics` without `--health-listen`, and a signet block time without a challenge exit 1.
+Non-hex `--min-chain-work` and `--metrics` without `--health-listen` exit 1.
 Fresh `--smoke --sp-tweaks --prune-seqsigwit` exits 0.
 
 A pruned datadir at taproot still starts tweaks while the origin through the dropped range is sealed or still in the last 288 blocks, and refuses when the tweak index does not cover the prune height.
@@ -760,8 +760,6 @@ One smoke takes the native flag set together.
 Bare network conf lines parse and CLI `--datadir` wins over conf `datadir`.
 
 `--datadir-cold` puts seqsigwit, txstat, and input on the cold store.
-A custom signet smokes.
-Signet: genesis header plus height-1 BIP325 connect.
 
 The assembled `NodeConfig` values and help text no surface reports are the node-crate `operator_conf_and_argv` (`--bytes-per-sigop`, `--block-reserved-sigops`, conf `sp_tweaks` together with `prune_seqsigwit`, conf `sp_tweaks=1` at the default dust and `sp_tweaks_dust` of 546, 0, or a non-numeric value, and Electrum or Esplora with and without `--sh-index` plus `--sh-index` alone).
 
@@ -1486,7 +1484,7 @@ Do not treat `fuzz/` as a second public API.
 | `store_reorg` | Tiny-hub `{extend, sibling, rewind}` connect churn (ASan, no Core). Sibling ops no-op once `held_body_count` hits 16 so one input cannot walk 320 bodies under the ASan timeout. Extend stops at height 32. After the op list the hub is dropped and the same datadir is reopened; the tip hash must match. The previous `Query` is dropped first, so this is not the two-live-`Query` RSS growth. A separate test rejects a second spend on a reopened hub. Store `Corrupt` / probe-exhausted **panics** | none, `-timeout=30` |
 | `script_kernel_differential` | In-process script verify vs `bitcoinconsensus` (ASan, **fuzz workspace only**). Every executed input is `0xFE`, a Core flag word, a shape, and a payload. Shape 0 is opcode soup: tx version, sequence, locktime, amount, then length-prefixed scriptSig, scriptPubKey, and witness. Shapes 1–8 stay the fixed discriminators (empty-sig CHECKMULTISIG, non-canonical DER, typed P2PKH/P2WPKH, flag schedule, BIP16 exception, empty signet solution). Any other prefix skips. Aborting flag combinations are skips. Disagreement panics. The runner plants at most 32 shape-0 seeds from Core `script_tests.json` when that file is present, otherwise from `scripts/testdata/script-kernel-seed-rows.json` (`OP_TOALTSTACK`, `OP_TUCK`, and `CHECKMULTISIG` first). Our verifier has a 100ms thread-CPU budget (`SCRIPT_KERNEL_VERIFY_BUDGET`); a second sample must also exceed it. libFuzzer `-timeout=1` is the hang backstop | Core interpreter via `bitcoinconsensus` crate |
 | `p2p_sequence_differential` | Up to 8 steps vs live Core v2. Bytes that do not start with `0xA5` stay `{ping, headers, block, skip}`. `0xA5` steps are `tag || u16le len || payload`: ping, headers, block, tx (consensus-class only, hub mempool attached), getheaders, cmpct, blocktxn, feefilter, and inv. Inv and feefilter payloads stay inside that `u16` length. A feefilter or inv is sent to the local `P2PNode`; a drop fails the input. It is not a Core comparison, because Core is whitelisted and the payload is re-encoded. An empty getheaders answer is not a comparison. A non-empty list of known hashes is. A dropped Core session is reconnected; a failed reconnect skips that step. A ping match, a consensus-class tx agree, a header-sequence agree, or a compact-index agree is a comparison | same tarball, `-listen=1` |
-| `chain_review_differential` | Fresh `ChainHub` per shape: height-only milestone spend, genesis coinbase spend, unspendable BIP30 replay, same-batch immature coinbase, height-0 BIP68 lock, mutated-then-honest body, reorg respend. Injected or live `submitblock` reply. No skip. `"duplicate"` is an accept only when that block is active or `valid-fork`; the rule is `core_fate` in `fuzz/src/chain_review.rs`. Harness failure exits 2 | same tarball, `--sanitizer none`, `-testactivationheight=bip34@100000000` |
+| `chain_review_differential` | Fresh `ChainHub` per shape: height-only milestone spend, genesis coinbase spend, same-batch immature coinbase, height-0 BIP68 lock, mutated-then-honest body, reorg respend. Injected or live `submitblock` reply. No skip. `"duplicate"` is an accept only when that block is active or `valid-fork`; the rule is `core_fate` in `fuzz/src/chain_review.rs`. Harness failure exits 2 | same tarball, `--sanitizer none`, `-testactivationheight=bip34@100000000` |
 
 ```bash
 ./scripts/fuzz-run.sh                           # block_wire (ASan)

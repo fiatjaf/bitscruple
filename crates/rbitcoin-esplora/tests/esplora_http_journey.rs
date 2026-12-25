@@ -1547,8 +1547,9 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
     let expect = |path: String, st: u16, body: &'static str| (path, st, body);
     let mut cases = Vec::new();
     let mainnet = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
-    // BIP173's testnet P2WPKH: valid on testnet, not on regtest (`bcrt`).
-    let testnet = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+    // The same script on Bitcoin's regtest and on our mainnet.
+    let bitcoin = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    let segwit = "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u";
     for suffix in [
         "",
         "/utxo",
@@ -1564,7 +1565,7 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
             400,
             "Invalid Bitcoin address",
         ));
-        for other in [mainnet, testnet] {
+        for other in [mainnet, bitcoin, segwit] {
             cases.push(expect(
                 format!("/address/{other}{suffix}"),
                 400,
@@ -1607,7 +1608,7 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
     let coinbase_txid = block_hash_hex(&q.block_txids(Height(1)).unwrap()[0]);
     let real_prefixed = format!("0x{coinbase_txid}");
     let sh = "cd".repeat(32);
-    let regtest = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    let regtest = "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr";
     for cursor in ["zz", short.as_str(), real_prefixed.as_str()] {
         for owner in [format!("/address/{regtest}"), format!("/scripthash/{sh}")] {
             for list in ["chain", "summary"] {

@@ -11,7 +11,7 @@ mod script;
 mod script_edge_fixtures;
 mod script_pool;
 mod shrincs;
-mod signet;
+mod sidechain;
 mod silent_payments;
 mod tx_precompute;
 mod versionbits;

@@ -22,6 +22,8 @@ test = false
 mutants = []
 
 [dependencies]
+bitcoin = { workspace = true }
+getrandom = "0.4"
 rbitcoin-primitives = { workspace = true }
 mimalloc = { workspace = true }
 serde_json = { workspace = true }

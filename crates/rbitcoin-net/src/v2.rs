@@ -17,7 +17,6 @@ use crate::net_totals::{CountRead, CountWrite, CountersHandle, SocketCounters};
 use bip324::futures::{Protocol, ProtocolReader, ProtocolSessionReader, ProtocolWriter};
 use bip324::io::{Payload, ProtocolError, ProtocolFailureSuggestion};
 use bip324::{Error as Bip324Error, InboundCipher, PacketType, Role};
-use bitcoin::consensus::serialize;
 use bitcoin::p2p::message::NetworkMessage;
 use bitcoin::p2p::Magic;
 use std::pin::Pin;
@@ -482,7 +481,7 @@ pub fn encode_v2_contents(payload: NetworkMessage) -> Result<Vec<u8>, NetError> 
         NetworkMessage::Unknown { command, .. } => command.to_string(),
         _ => payload.cmd().to_string(),
     };
-    let body = serialize(&payload);
+    let body = crate::codec::encode_payload(&payload);
     if body.len() > MAX_PROTOCOL_MESSAGE_LENGTH {
         return Err(NetError::MessageTooLarge(body.len()));
     }

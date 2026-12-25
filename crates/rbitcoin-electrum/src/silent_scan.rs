@@ -4,7 +4,7 @@ use bitcoin::bech32::{Bech32m, ByteIterExt, Fe32, Fe32IterExt, Hrp};
 use bitcoin::secp256k1::{PublicKey, SecretKey};
 use bitcoin::Network;
 use rbitcoin_consensus::silent_payments::labeled_spend_key;
-use rbitcoin_consensus::{taproot_matches_scan, ChainParams};
+use rbitcoin_consensus::taproot_matches_scan;
 use rbitcoin_primitives::Height;
 use rbitcoin_query::tweaks_at_height;
 use rbitcoin_query::Query;
@@ -173,16 +173,10 @@ pub fn subscribe_result(sub: &SpSub) -> Value {
     })
 }
 
-pub fn scan_hits(
-    query: &Query,
-    chain: &ChainParams,
-    sub: &SpSub,
-    from: u32,
-    to: u32,
-) -> Result<Vec<Value>, String> {
+pub fn scan_hits(query: &Query, sub: &SpSub, from: u32, to: u32) -> Result<Vec<Value>, String> {
     let mut hits = Vec::new();
     for h in from..=to {
-        let map = tweaks_at_height(query, chain, Height(h)).map_err(|e| e.to_string())?;
+        let map = tweaks_at_height(query, Height(h)).map_err(|e| e.to_string())?;
         for (txid, tw) in map {
             if tx_matches(sub, &tw) {
                 hits.push(json!({
@@ -207,7 +201,7 @@ pub fn encode_sp_address(network: Network, scan_sk: &SecretKey, spend: &PublicKe
     let scan_pk = PublicKey::from_secret_key(&secp, scan_sk);
     let hrp = match network {
         Network::Bitcoin => "sp",
-        Network::Regtest | Network::Signet | Network::Testnet | Network::Testnet4 => "tsp",
+        _ => "tsp",
     };
     let mut data = Vec::with_capacity(66);
     data.extend_from_slice(&scan_pk.serialize());

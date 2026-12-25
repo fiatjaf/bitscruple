@@ -31,9 +31,7 @@ pub use p2p_seq::{
     parse_p2p_sequence, P2pSeqKind, P2pSeqStep, P2P_SEQ_IR,
 };
 pub use script_kernel::{compare_script_kernel, kernel_forks, parse_kernel_input, KernelCmp};
-pub use script_review::{
-    compare_kernel_bytes, compare_signet_empty, compare_spend, core_block_script_flags,
-};
+pub use script_review::{compare_kernel_bytes, compare_spend, CORE_BLOCK_SCRIPT_FLAGS};
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

@@ -1535,7 +1535,6 @@ fn structural_scratch_second_block_does_not_replay_first_slots() {
             &run,
             &mut scratch,
             &abs_jobs,
-            None,
             &block
                 .txdata
                 .iter()

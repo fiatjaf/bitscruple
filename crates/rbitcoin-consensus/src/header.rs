@@ -16,20 +16,15 @@ pub struct ParentHeader {
 }
 
 /// The header that opens a difficulty period, at
-/// [`ChainParams::period_first_height`]. A retarget reads its time, and with
-/// BIP94 its `nBits`. BIP 54 reads its time for the period's last header.
+/// [`ChainParams::period_first_height`]. A retarget reads its time. BIP 54 reads its time for the period's last header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeriodFirst {
     pub time: u32,
-    pub bits: CompactTarget,
 }
 
 impl PeriodFirst {
     pub fn of(header: &Header) -> Self {
-        Self {
-            time: header.time,
-            bits: header.bits,
-        }
+        Self { time: header.time }
     }
 }
 
@@ -37,7 +32,7 @@ impl PeriodFirst {
 ///
 /// `mtp_times` ends at the parent (up to 11 timestamps). `period_first` is the
 /// header at [`ChainParams::period_first_height`]. `bits_at` supplies earlier
-/// `nBits` for the testnet min-difficulty walk.
+/// `nBits` for the regtest min-difficulty walk.
 ///
 /// On success the value is that parent median, sorted once. Genesis has no
 /// parent window and returns `0`.
@@ -61,7 +56,10 @@ pub fn check_header(
         if header.bits != expected {
             return Err(ConsensusError::BadHeader("incorrect proof of work bits"));
         }
-        pow_hash_meets_target(hash, header.bits, params.pow_limit)?;
+        // Bitcoin's own genesis block, also on a sidechain.
+        if !Target::from_compact(header.bits).is_met_by(hash_bh) {
+            return Err(ConsensusError::InvalidPow);
+        }
         return Ok(0);
     }
 
@@ -87,7 +85,7 @@ pub fn check_header(
         )?;
     }
     check_period_times(params, height, parent.time, period_first, header)?;
-    if let Err(e) = check_header_version_and_future_time(params, height, header) {
+    if let Err(e) = check_header_version_and_future_time(header) {
         crate::trust::soften_at(Some(height.0), e)?;
     }
 
@@ -138,7 +136,7 @@ pub fn validate_header_on_parent(
         )?;
     }
     check_period_times(params, height, parent_time, period_first, header)?;
-    if let Err(e) = check_header_version_and_future_time(params, height, header) {
+    if let Err(e) = check_header_version_and_future_time(header) {
         crate::trust::soften_at(Some(height.0), e)?;
     }
     if header.bits != expected_bits {
@@ -148,16 +146,17 @@ pub fn validate_header_on_parent(
     Ok(())
 }
 
-/// Core `MAX_TIMEWARP_TESTNET4`: with BIP94, how far before its parent a
-/// period's first header may be. Block templates keep to it on every network.
+/// Core `MAX_TIMEWARP_TESTNET4`: how far before its parent a block template
+/// puts a period's first header at most.
 pub const MAX_TIMEWARP_BIP94: u32 = 600;
 
-/// Core `MAX_TIMEWARP_BIP54`: the same bound with BIP 54.
+/// Core `MAX_TIMEWARP_BIP54`: how far before its parent a period's first
+/// header may be with BIP 54.
 pub const MAX_TIMEWARP_BIP54: u32 = 2 * 60 * 60;
 
-/// Core `ContextualCheckBlockHeader` at the two ends of a difficulty period.
-/// The first header is at most [`ChainParams::max_timewarp`] seconds before
-/// its parent (`time-timewarp-attack`). With BIP 54 the last header is not
+/// BIP 54 at the two ends of a difficulty period. The first header is at most
+/// [`MAX_TIMEWARP_BIP54`] seconds before its parent
+/// (`time-timewarp-attack`). The last header is not
 /// before `period_first`, the period's first header
 /// (`time-negative-interval`).
 pub fn check_period_times(
@@ -175,13 +174,10 @@ pub fn check_period_times(
         }
     }
     let interval = params.difficulty_adjustment_interval();
-    if interval == 0 || !height.0.is_multiple_of(interval) {
+    if !params.enforce_bip54 || interval == 0 || !height.0.is_multiple_of(interval) {
         return Ok(());
     }
-    let Some(max_timewarp) = params.max_timewarp() else {
-        return Ok(());
-    };
-    if header.time < parent_time.saturating_sub(max_timewarp) {
+    if header.time < parent_time.saturating_sub(MAX_TIMEWARP_BIP54) {
         crate::trust::soften_at(
             Some(height.0),
             ConsensusError::BadHeader("time-timewarp-attack"),
@@ -190,7 +186,8 @@ pub fn check_period_times(
     Ok(())
 }
 
-/// POW vs a **caller-computed** header hash (no second SHA256d).
+/// POW vs a **caller-computed** header hash (no second SHA256d). On a sidechain
+/// the hash has to be backed by a merge-mining proof instead.
 pub fn pow_hash_meets_target(
     hash: [u8; 32],
     bits: CompactTarget,
@@ -200,7 +197,7 @@ pub fn pow_hash_meets_target(
     if target > pow_limit {
         return Err(ConsensusError::BadHeader("target above pow limit"));
     }
-    if !target.is_met_by(bitcoin::BlockHash::from_byte_array(hash)) {
+    if !crate::sidechain::hash_pow_ok(bitcoin::BlockHash::from_byte_array(hash), bits) {
         return Err(ConsensusError::InvalidPow);
     }
     Ok(())
@@ -214,23 +211,19 @@ pub fn time_too_new(time: u32, now: u64) -> bool {
     u64::from(time) > now.saturating_add(MAX_FUTURE_BLOCK_TIME)
 }
 
-/// BIP34/66/65 `nVersion` floors and the 2-hour future-time cap (wall clock).
+/// The lowest `nVersion` that BIP34, BIP66 and BIP65 leave.
+pub const MIN_BLOCK_VERSION: i32 = 4;
+
+/// The `nVersion` floor and the 2-hour future-time cap (wall clock).
 ///
 /// Core `ContextualCheckBlockHeader`. Assemble uses this instead of a second
 /// `validate_header` (MTP walk + header rehash).
-pub fn check_header_version_and_future_time(
-    params: &ChainParams,
-    height: Height,
-    header: &Header,
-) -> Result<(), ConsensusError> {
+pub fn check_header_version_and_future_time(header: &Header) -> Result<(), ConsensusError> {
     if time_too_new(header.time, crate::clock::current_now()) {
         return Err(ConsensusError::BadHeader("timestamp too far in future"));
     }
     let ver = header.version.to_consensus();
-    if (params.bip34_active_at(height.0) && ver < 2)
-        || (params.bip66_active_at(height.0) && ver < 3)
-        || (params.bip65_active_at(height.0) && ver < 4)
-    {
+    if ver < MIN_BLOCK_VERSION {
         return Err(ConsensusError::BadVersion(ver));
     }
     Ok(())
@@ -239,7 +232,7 @@ pub fn check_header_version_and_future_time(
 /// Expected `nBits` for the header at `height`, from the parent and the period start.
 ///
 /// `period_first` is the header `interval` blocks earlier when `height` is a
-/// retarget boundary. `bits_at` supplies earlier `nBits` for the testnet
+/// retarget boundary. `bits_at` supplies earlier `nBits` for the regtest
 /// min-difficulty walk. `None` means an ancestor is missing. Median time is
 /// [`median_time_past_times`], not this function.
 pub fn next_work_bits(
@@ -251,6 +244,18 @@ pub fn next_work_bits(
     period_first: Option<PeriodFirst>,
     bits_at: impl FnMut(u32) -> Option<CompactTarget>,
 ) -> Option<CompactTarget> {
+    if let Some(sidechain) = &params.sidechain {
+        return match height {
+            0 => None,
+            1 | 2 => Some(sidechain.initial_bits),
+            _ => {
+                let solve_time = i64::from(prev_time) - i64::from(period_first?.time);
+                Some(crate::sidechain::next_bits(
+                    sidechain, prev_bits, solve_time,
+                ))
+            }
+        };
+    }
     let bits = next_work_bits_base(
         params,
         height,
@@ -299,21 +304,15 @@ fn next_work_bits_base(
 }
 
 /// Core `CalculateNextWorkRequired` at a retarget height, from the parent and
-/// the period's first header. With BIP94 the target scales the first header's
-/// `nBits`, so a min-difficulty parent cannot lower the next period.
+/// the period's first header.
 pub fn retarget_bits(
     params: &ChainParams,
     prev_bits: CompactTarget,
     prev_time: u32,
     first: PeriodFirst,
 ) -> CompactTarget {
-    let base = if params.enforce_bip94 {
-        first.bits
-    } else {
-        prev_bits
-    };
     let timespan = u64::from(prev_time.saturating_sub(first.time));
-    let bits = CompactTarget::from_next_work_required(base, timespan, &params.btc);
+    let bits = CompactTarget::from_next_work_required(prev_bits, timespan, &params.btc);
     // Integer division rounds a tiny target to zero, which no hash meets.
     match params.regtest_retarget {
         Some(r) if Target::from_compact(bits) <= r.floor => r.floor.to_compact_lossy(),
