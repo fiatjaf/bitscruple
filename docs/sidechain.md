@@ -103,7 +103,8 @@ bitscruple-miner --address <gets the fees> --rpc-token-file datadir/rpc.token \
 ```
 
 With `--pool`, a scruple pool that speaks
-`scruple-mm-hook-v1` does the work. Without it, one thread of this
+`scruple-mm-hook-v1` does the work. It may skip the blocks that neither pay fees nor credit
+deposits, and then the chain only grows when there is something to do. Without `--pool`, one thread of this
 computer does, which is enough for a devnet. `bitscruple-miner --help` has the rest.
 
 Other mining software can use `createauxblock <address>` and `submitauxblock <block_hash> <proof>`.

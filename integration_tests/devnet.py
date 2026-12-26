@@ -345,6 +345,23 @@ def announce(scruple, output, swept):
     wait_for("scruple's miners know it", try_announce)
 
 
+def make_treasury(scruple, wallet):
+    wait_for("treasury is paid", lambda: scruple.send(
+        wallet, scruple.bootstrap_address(), COIN // 10))  # fmt: skip
+    wait_for("treasury exists", lambda: not scruple.bootstrap_address())
+
+
+def make_deposit(scruple, node, wallet, address, value, balance):
+    """`balance` is what the slot has after it"""
+    dest = node.cli("getdepositaddress", address)["dest"]
+    out = scruple.cli("drivechain", "deposit", "--slot", str(SLOT),
+                      "--dest", dest, "--wallet", wallet)  # fmt: skip
+    to = re.search(r"d?xsl\d?1[0-9a-z]{30,}|xsl2:[0-9a-f]{64}", out)[0]
+    wait_for("deposit is sent",
+             lambda: scruple.send(wallet, to, value))  # fmt: skip
+    announce(scruple, out, lambda: scruple.slot_balance() == balance)
+
+
 def test_pool(dir):
     """A pool finds the proofs, and knows nothing about Bitcoin blocks"""
     scruple = Scruple("scruple", dir)
@@ -370,8 +387,11 @@ def test_pool(dir):
     spawn("pool-miner", [
         SCRUPLE, "mine", "--network", "devnet", "--pool", f"ws://{listen}/ws",
         "--to", address, "--threads", "1"], dir)  # fmt: skip
-    wait_for("the pool mines for alice, and bob follows",
-             lambda: alice.cli("getblockcount") >= 5
+    make_treasury(scruple, wallet)
+    # The pool skips blocks without deposits or fees
+    make_deposit(scruple, alice, wallet, fees_address, COIN, COIN)
+    wait_for("the pool mines the deposit for alice, and bob follows",
+             lambda: alice.cli("getblockcount") >= 1
              and alice.tip() == bob.tip())  # fmt: skip
 
 
@@ -400,23 +420,14 @@ def test_chain(dir):
     wait_for("alice merge-mines, and bob follows",
              lambda: alice.cli("getblockcount") >= 5
              and alice.tip() == bob.tip())  # fmt: skip
-    wait_for("treasury is paid", lambda: scruple.send(
-        miner_wallet, scruple.bootstrap_address(), COIN // 10))  # fmt: skip
-    wait_for("treasury exists", lambda: not scruple.bootstrap_address())
+    make_treasury(scruple, miner_wallet)
 
     deposited = 0
 
     def deposit(address, value):
         nonlocal deposited
-        dest = alice.cli("getdepositaddress", address)["dest"]
-        out = scruple.cli("drivechain", "deposit", "--slot", str(SLOT),
-                          "--dest", dest,
-                          "--wallet", miner_wallet)  # fmt: skip
-        to = re.search(r"d?xsl\d?1[0-9a-z]{30,}|xsl2:[0-9a-f]{64}", out)[0]
-        wait_for("deposit is sent",
-                 lambda: scruple.send(miner_wallet, to, value))  # fmt: skip
         deposited += value
-        announce(scruple, out, lambda: scruple.slot_balance() == deposited)
+        make_deposit(scruple, alice, miner_wallet, address, value, deposited)
 
     # Deposits to each kind of address. One is enough to spend.
     addresses = {

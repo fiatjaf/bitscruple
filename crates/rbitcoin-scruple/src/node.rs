@@ -48,6 +48,9 @@ struct Template {
     block: Block,
     height: u32,
     main_ref: MainRef,
+    deposits: usize,
+    /// What the block pays for mining it.
+    fees: u64,
     mempool: u64,
     created: Instant,
     last_used: Instant,
@@ -246,6 +249,7 @@ impl Node {
                     script_pubkey: deposit_script(destination),
                 })
                 .collect();
+            let deposits = output.len();
             let deposits_weight = output.iter().map(|o| o.weight().to_wu()).sum::<u64>();
             let deposits_sigops = output
                 .iter()
@@ -311,6 +315,8 @@ impl Node {
                 block,
                 height,
                 main_ref,
+                deposits,
+                fees,
                 mempool: generation,
                 created: now,
                 last_used: now,
@@ -345,12 +351,6 @@ impl Node {
         template.last_used = Instant::now();
         let block = &template.block;
         let hash = block.block_hash();
-        let fees = block.txdata[0]
-            .output
-            .iter()
-            .filter(|o| o.script_pubkey == template.script)
-            .map(|o| o.value.to_sat())
-            .sum::<u64>();
         Ok(json!({
             // As in the aux leaf, unlike `hash`.
             "block_hash": hex_encode(hash.to_byte_array()),
@@ -361,7 +361,8 @@ impl Node {
             "previousblockhash": block.header.prev_blockhash.to_string(),
             "target_bits": block.header.bits.to_consensus(),
             "tx": block.txdata.len(),
-            "coinbasevalue": fees,
+            "coinbasevalue": template.fees,
+            "deposits": template.deposits,
             "main_ref": {
                 "height": template.main_ref.height,
                 "hash": scruple_hex(&template.main_ref.hash),

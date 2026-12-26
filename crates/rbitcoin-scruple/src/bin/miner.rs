@@ -152,6 +152,8 @@ impl Node {
                 chain_id: array(&reply["chain_id"])?,
                 target_bits: u32::try_from(reply["target_bits"].as_u64()?).ok()?,
                 height: reply["height"].as_u64()?,
+                reward: reply["coinbasevalue"].as_u64()?,
+                deposits: reply["deposits"].as_u64()?,
             })
         };
         work().ok_or_else(|| "node: bad reply to createauxblock".into())
@@ -186,6 +188,8 @@ struct Work {
     chain_id: [u8; 32],
     target_bits: u32,
     height: u64,
+    reward: u64,
+    deposits: u64,
 }
 
 fn array<const N: usize>(value: &Value) -> Option<[u8; N]> {
@@ -358,6 +362,8 @@ impl Pool {
                     "name": "bitscruple",
                     "block_hash": hex_encode(work.hash),
                     "target_bits": work.target_bits,
+                    "reward": work.reward,
+                    "deposits": work.deposits,
                     "votes": self.node.votes()?,
                 });
                 let same = |(old, at): &(Value, Instant)| *old == body && at.elapsed() < HEARTBEAT;

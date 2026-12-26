@@ -151,10 +151,16 @@ async fn deposits_reorgs_and_pegouts_against_a_scruple_node() {
     let deposit = node.call("getdepositaddress", json!([address])).await;
     scruple.deposit(SLOT, deposit["dest"].as_str().unwrap(), 5 * COIN);
     node.follow(&scruple).await;
+    let block = node.call("createauxblock", json!([address])).await;
+    assert_eq!(block["deposits"], 0);
     let empty = node.mine(&scruple, &address).await;
     assert_eq!(node.coinbase(&empty).await.output.len(), 1, "too early");
     scruple.mine(2);
     node.follow(&scruple).await;
+    // Pools may skip blocks that neither pay fees nor credit deposits.
+    let block = node.call("createauxblock", json!([address])).await;
+    assert_eq!(block["deposits"], 1);
+    assert_eq!(block["coinbasevalue"], 0, "a deposit is no fee");
     let hash = node.mine(&scruple, &address).await;
     let coinbase = node.coinbase(&hash).await;
     let paid = TxOut {
