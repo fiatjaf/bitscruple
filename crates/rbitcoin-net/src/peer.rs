@@ -6,6 +6,7 @@ use crate::chain::{
     received_getdata_wtx_log, received_tx_log, synchronizing_blockheaders_log, AcceptOutcome,
     BlockAsk, ChainHub,
 };
+use crate::codec::Wire;
 use crate::codec::{
     FramedMessage, MAX_HEADERS_RESULTS, MAX_INV_SIZE, MAX_LOCATOR_SZ, TX_INV_BATCH,
 };
@@ -16,7 +17,9 @@ use crate::peer_dos::{PeerRateLimiter, OVERSIZE_BAN_SCORE, RATE_LIMIT_BAN_SCORE}
 use crate::peers::{CappedSet, PeerOut};
 use crate::send_queue::{PeerOutRx, PeerOutTx, Queued};
 use crate::v1::{open_inbound, FrameRead, FrameWrite, PeerReader, PeerWriter};
-use crate::v2::{open_v2, read_v2_contents, write_v2_contents, write_v2_msg, V2Reader, V2Writer};
+use crate::v2::{open_v2, write_v2_msg, V2Reader, V2Writer};
+#[cfg(feature = "testutil")]
+use crate::v2::{read_v2_contents, write_v2_contents};
 use bitcoin::bip152::{BlockTransactions, BlockTransactionsRequest, HeaderAndShortIds};
 use bitcoin::hashes::Hash;
 use bitcoin::p2p::address::{AddrV2Message, Address};
@@ -24,7 +27,7 @@ use bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::message_blockdata::{GetBlocksMessage, GetHeadersMessage, Inventory};
 use bitcoin::p2p::message_compact_blocks::{BlockTxn, CmpctBlock, GetBlockTxn, SendCmpct};
 use bitcoin::p2p::message_network::VersionMessage;
-use bitcoin::p2p::{Magic, ServiceFlags, PROTOCOL_VERSION};
+use bitcoin::p2p::{ServiceFlags, PROTOCOL_VERSION};
 use bitcoin::{Block, BlockHash, Transaction};
 use rbitcoin_primitives::Height;
 use rbitcoin_query::Query;
@@ -1043,7 +1046,7 @@ pub fn local_service_flags(pruned: bool, peers: Option<&crate::peers::PeerHub>) 
         flags.add(ServiceFlags::P2P_V2);
         flags
     } else {
-        crate::seeds::required_seed_services()
+        ServiceFlags::NETWORK | ServiceFlags::WITNESS | ServiceFlags::P2P_V2
     };
     if peers.is_some_and(|p| p.compact_filters_advertised()) {
         base.add(ServiceFlags::COMPACT_FILTERS);
@@ -1277,12 +1280,16 @@ pub fn non_version_before_handshake_log(cmd: &str, peer: u64) -> String {
     format!("non-version message before version handshake. Message \"{cmd}\" from peer={peer}")
 }
 
+/// Core's block download timeout is a multiple of the block time. Here it is always as with Bitcoin's
+/// 10 minutes: how fast a peer can send doesn't depend on the chain.
+pub const BLOCK_DOWNLOAD_INTERVAL_SECS: u64 = 600;
+
 /// Tip age in blocks: `(now - tip_time) / pow_target_spacing`.
 pub fn approximate_best_block_depth(hub: &ChainHub) -> i64 {
     let Some(h) = hub.tip_header() else {
         return i64::MAX;
     };
-    let spacing = hub.params.btc.pow_target_spacing.max(1) as i64;
+    let spacing = i64::from(hub.params.block_time);
     let age = hub.clock.now_secs().saturating_sub(u64::from(h.time)) as i64;
     age / spacing
 }
@@ -1370,6 +1377,7 @@ fn private_broadcast_version(nonce: u64) -> VersionMessage {
     }
 }
 
+#[cfg(feature = "testutil")]
 /// Outbound BIP324 session. [`Self::outbound_regtest`] completes VERSION/VERACK;
 /// [`Self::outbound_bip324`] stops after transport so the caller can send a
 /// custom first application message.
@@ -1379,12 +1387,13 @@ pub struct V2PlainSession {
     pub tcp_shutdown: std::net::TcpStream,
 }
 
+#[cfg(feature = "testutil")]
 impl V2PlainSession {
     /// Dial-side BIP324 only (no VERSION). Caller sends the first application message.
     pub async fn outbound_bip324(stream: TcpStream) -> Result<Self, NetError> {
-        let magic = Magic::REGTEST;
+        let wire = &Wire::fake();
         let (reader, writer, _counters, tcp_shutdown) =
-            open_v2(stream, magic, false, CountersHandle::detached()).await?;
+            open_v2(stream, wire, false, CountersHandle::detached()).await?;
         Ok(Self {
             reader,
             writer,
@@ -1400,11 +1409,11 @@ impl V2PlainSession {
     ) -> Result<Self, NetError> {
         let our_addr = stream.local_addr()?;
         let their_addr = stream.peer_addr()?;
-        let magic = Magic::REGTEST;
+        let wire = &Wire::fake();
         let (_ver, reader, writer, _counters, tcp_shutdown) = connect_and_handshake_timed(
             limit,
             stream,
-            magic,
+            wire,
             our_addr,
             their_addr,
             0,
@@ -1446,7 +1455,7 @@ impl V2PlainSession {
 /// ([`inbound_connect_and_handshake`]).
 pub async fn connect_and_handshake(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1465,11 +1474,11 @@ pub async fn connect_and_handshake(
     NetError,
 > {
     let (mut reader, mut writer, counters, tcp_shutdown) =
-        open_v2(stream, magic, inbound, counters_handle).await?;
+        open_v2(stream, wire, inbound, counters_handle).await?;
     let their_version = application_handshake(
         &mut reader,
         &mut writer,
-        magic,
+        wire,
         our_addr,
         their_addr,
         start_height,
@@ -1493,7 +1502,7 @@ pub fn inbound_handshake_limit(peer_timeout_secs: u64) -> Duration {
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 pub async fn inbound_connect_and_handshake(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     endpoint: crate::peers::PeerEndpoint,
     start_height: i32,
     user_agent: &str,
@@ -1531,7 +1540,7 @@ pub async fn inbound_connect_and_handshake(
     let opened = tokio::time::timeout(limit, async {
         let perms = sess.net_perm_flags();
         let (mut reader, mut writer, counters, tcp_shutdown) =
-            match open_inbound(stream, magic, counters_handle, perms).await {
+            match open_inbound(stream, wire, counters_handle, perms).await {
                 Ok(x) => x,
                 Err(NetError::Protocol("magic-prefixed ellswift")) => {
                     while !sess.stop.load(Ordering::SeqCst) {
@@ -1557,7 +1566,7 @@ pub async fn inbound_connect_and_handshake(
         let their_version = application_handshake(
             &mut reader,
             &mut writer,
-            magic,
+            wire,
             our_addr,
             their_addr,
             start_height,
@@ -1600,7 +1609,7 @@ pub async fn inbound_connect_and_handshake(
 pub async fn connect_and_handshake_timed(
     limit: Duration,
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1622,7 +1631,7 @@ pub async fn connect_and_handshake_timed(
         limit,
         connect_and_handshake(
             stream,
-            magic,
+            wire,
             our_addr,
             their_addr,
             start_height,
@@ -1639,7 +1648,7 @@ pub async fn connect_and_handshake_timed(
 /// Feeler: send version (relay=0), read their version, close. No verack, no session.
 pub async fn run_feeler(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1649,7 +1658,7 @@ pub async fn run_feeler(
     run_feeler_timed(
         HANDSHAKE_TIMEOUT,
         stream,
-        magic,
+        wire,
         our_addr,
         their_addr,
         start_height,
@@ -1664,7 +1673,7 @@ pub async fn run_feeler(
 pub async fn run_feeler_timed(
     limit: Duration,
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1675,7 +1684,7 @@ pub async fn run_feeler_timed(
         limit,
         run_feeler_inner(
             stream,
-            magic,
+            wire,
             our_addr,
             their_addr,
             start_height,
@@ -1689,7 +1698,7 @@ pub async fn run_feeler_timed(
 
 pub async fn run_feeler_inner(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1697,7 +1706,7 @@ pub async fn run_feeler_inner(
     peers: &crate::peers::PeerHub,
 ) -> Result<(), NetError> {
     let (mut reader, mut writer, _counters, _tcp_shutdown) =
-        open_v2(stream, magic, false, peers.net_totals().open_socket()).await?;
+        open_v2(stream, wire, false, peers.net_totals().open_socket()).await?;
     let services = local_service_flags(peers.is_pruned(), Some(peers));
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1714,11 +1723,11 @@ pub async fn run_feeler_inner(
         start_height,
         relay: false,
     };
-    write_v2_msg(&mut writer, NetworkMessage::Version(version)).await?;
+    write_v2_msg(wire, &mut writer, NetworkMessage::Version(version)).await?;
     let policy = HandshakePolicy::plain();
     let mut rate = HandshakeRate::default_limits();
     loop {
-        let frame = read_handshake_frame(&mut reader, magic, &policy, &mut rate).await?;
+        let frame = read_handshake_frame(&mut reader, wire, &policy, &mut rate).await?;
         if command_str(&frame.command) != "version" {
             continue;
         }
@@ -1802,7 +1811,7 @@ impl HandshakeRate {
 
 pub async fn read_handshake_frame<R: FrameRead>(
     reader: &mut R,
-    magic: Magic,
+    wire: &Wire,
     policy: &HandshakePolicy<'_>,
     rate: &mut HandshakeRate,
 ) -> Result<FramedMessage, NetError> {
@@ -1815,7 +1824,7 @@ pub async fn read_handshake_frame<R: FrameRead>(
         }
         match tokio::time::timeout(
             Duration::from_millis(50),
-            reader.read_frame(magic, |n| rate.note_decoy(n, policy.session)),
+            reader.read_frame(wire, |n| rate.note_decoy(n, policy.session)),
         )
         .await
         {
@@ -1837,7 +1846,7 @@ pub async fn read_handshake_frame<R: FrameRead>(
 pub async fn application_handshake<R: FrameRead, W: FrameWrite>(
     reader: &mut R,
     writer: &mut W,
-    magic: Magic,
+    wire: &Wire,
     _our_addr: SocketAddr,
     their_addr: SocketAddr,
     start_height: i32,
@@ -1895,12 +1904,12 @@ pub async fn application_handshake<R: FrameRead, W: FrameWrite>(
             nonce_guard.clear = true;
         }
         writer
-            .write_msg(NetworkMessage::Version(version.clone()))
+            .write_msg(wire, NetworkMessage::Version(version.clone()))
             .await?;
     }
 
     let mut rate = HandshakeRate::default_limits();
-    let their_version = read_peer_version(reader, magic, &policy, &mut rate).await?;
+    let their_version = read_peer_version(reader, wire, &policy, &mut rate).await?;
 
     if inbound {
         if let Some(peers) = policy.peers {
@@ -1909,7 +1918,9 @@ pub async fn application_handshake<R: FrameRead, W: FrameWrite>(
                 return Err(NetError::Protocol("connected to self"));
             }
         }
-        writer.write_msg(NetworkMessage::Version(version)).await?;
+        writer
+            .write_msg(wire, NetworkMessage::Version(version))
+            .await?;
     } else if private && !their_version.relay {
         return Err(NetError::Protocol("peer does not relay transactions"));
     } else if expect_services_from_conn(policy.conn_type) {
@@ -1931,11 +1942,11 @@ pub async fn application_handshake<R: FrameRead, W: FrameWrite>(
 
     // BIP339 / BIP155 feature negotiation starts at 70016 (`p2p_leak` pre-wtxid).
     if !private && their_version.version >= WTXID_RELAY_VERSION {
-        writer.write_msg(NetworkMessage::WtxidRelay).await?;
-        writer.write_msg(NetworkMessage::SendAddrV2).await?;
+        writer.write_msg(wire, NetworkMessage::WtxidRelay).await?;
+        writer.write_msg(wire, NetworkMessage::SendAddrV2).await?;
     }
-    writer.write_msg(NetworkMessage::Verack).await?;
-    wait_peer_verack(reader, magic, &policy, their_version.version, &mut rate).await?;
+    writer.write_msg(wire, NetworkMessage::Verack).await?;
+    wait_peer_verack(reader, wire, &policy, their_version.version, &mut rate).await?;
 
     nonce_guard.clear = false;
     if let Some(peers) = policy.peers {
@@ -1970,12 +1981,12 @@ fn log_non_version_before_handshake(
 
 pub async fn read_peer_version<R: FrameRead>(
     reader: &mut R,
-    magic: Magic,
+    wire: &Wire,
     policy: &HandshakePolicy<'_>,
     rate: &mut HandshakeRate,
 ) -> Result<VersionMessage, NetError> {
     loop {
-        let frame = read_handshake_frame(reader, magic, policy, rate).await?;
+        let frame = read_handshake_frame(reader, wire, policy, rate).await?;
         let cmd12 = frame.command;
         if !matches!(command_str(&cmd12), "version" | "verack") {
             log_non_version_before_handshake(policy, &cmd12)?;
@@ -2027,13 +2038,13 @@ pub async fn read_peer_version<R: FrameRead>(
 /// `peer_version` is the version the peer's VERSION claimed.
 pub async fn wait_peer_verack<R: FrameRead>(
     reader: &mut R,
-    magic: Magic,
+    wire: &Wire,
     policy: &HandshakePolicy<'_>,
     peer_version: u32,
     rate: &mut HandshakeRate,
 ) -> Result<(), NetError> {
     loop {
-        let frame = read_handshake_frame(reader, magic, policy, rate).await?;
+        let frame = read_handshake_frame(reader, wire, policy, rate).await?;
         if frame.is_version() {
             on_redundant_version(policy.session);
             continue;
@@ -2197,16 +2208,18 @@ pub async fn write_counted(
 
 /// [`write_counted`] for a message the caller has not encoded.
 async fn write_msg_counted(
+    wire: &Wire,
     writer: &mut PeerWriter,
     session: Option<&crate::peers::LivePeer>,
     msg: NetworkMessage,
 ) -> Result<(), NetError> {
-    let contents = crate::v2::encode_v2_contents(msg)?;
+    let contents = crate::v2::encode_v2_contents(wire, msg)?;
     write_counted(writer, session, contents).await
 }
 
 /// Write one charged queue item through the shared encoding and accounting path.
 pub async fn write_queued_peer_out(
+    wire: &Wire,
     writer: &mut PeerWriter,
     session: Option<&crate::peers::LivePeer>,
     queued: Queued,
@@ -2218,7 +2231,7 @@ pub async fn write_queued_peer_out(
     };
     // Heavy payloads encode on the existing scripts pool.
     let contents = match out {
-        PeerOut::Msg(msg) | PeerOut::Served(msg) => crate::v2::encode_v2_payload(msg).await,
+        PeerOut::Msg(msg) | PeerOut::Served(msg) => crate::v2::encode_v2_payload(wire, msg).await,
         PeerOut::Encoded(bytes) => Ok(bytes),
     };
     let result = match contents {
@@ -2235,6 +2248,7 @@ pub async fn write_queued_peer_out(
 }
 
 pub async fn run_writer_task(
+    wire: Wire,
     mut writer: PeerWriter,
     mut out_rx: PeerOutRx,
     writer_session: Option<Arc<crate::peers::LivePeer>>,
@@ -2242,7 +2256,7 @@ pub async fn run_writer_task(
     while let Some(first) = out_rx.recv().await {
         // A newer ping stays behind replies already on the channel.
         for queued in take_outbound_write_batch(first, &mut out_rx) {
-            if write_queued_peer_out(&mut writer, writer_session.as_deref(), queued)
+            if write_queued_peer_out(&wire, &mut writer, writer_session.as_deref(), queued)
                 .await
                 .is_err()
             {
@@ -2299,7 +2313,7 @@ pub async fn on_heartbeat(
     let download_timed_out = if decode_waiting {
         None
     } else {
-        s.block_download_timed_out(now, hub.params.btc.pow_target_spacing)
+        s.block_download_timed_out(now, BLOCK_DOWNLOAD_INTERVAL_SECS)
     };
     if let Some(hash) = download_timed_out {
         rbitcoin_log::info!("{}", block_download_timeout_log(hash, s.id));
@@ -2697,10 +2711,12 @@ async fn open_peer_writer(
         .map(|p| p.to_string())
         .unwrap_or_else(|| "peer".into());
 
+    let wire = Wire::new(&hub.params);
     let session = meta.session.as_deref();
-    let _ = write_msg_counted(&mut writer, session, NetworkMessage::SendHeaders).await;
+    let _ = write_msg_counted(&wire, &mut writer, session, NetworkMessage::SendHeaders).await;
     // BIP152: compact v2 low-bandwidth. HB is selected later (max 3, prefer outbound).
     let _ = write_msg_counted(
+        &wire,
         &mut writer,
         session,
         NetworkMessage::SendCmpct(SendCmpct {
@@ -2717,12 +2733,17 @@ async fn open_peer_writer(
         Some(rand_nonce())
     };
     if let Some(n) = keepalive {
-        let _ = write_msg_counted(&mut writer, session, NetworkMessage::Ping(n)).await;
+        let _ = write_msg_counted(&wire, &mut writer, session, NetworkMessage::Ping(n)).await;
     }
     if let Some(fee_sat) = outbound_feefilter_sats(hub, session) {
-        if write_msg_counted(&mut writer, session, NetworkMessage::FeeFilter(fee_sat))
-            .await
-            .is_ok()
+        if write_msg_counted(
+            &wire,
+            &mut writer,
+            session,
+            NetworkMessage::FeeFilter(fee_sat),
+        )
+        .await
+        .is_ok()
         {
             if let Some(s) = session {
                 s.note_sent_feefilter(fee_sat);
@@ -2740,6 +2761,7 @@ async fn open_peer_writer(
 
     let writer_session = meta.session.clone();
     let writer_task = AbortOnDrop(tokio::spawn(run_writer_task(
+        wire.clone(),
         writer,
         out_rx,
         writer_session,
@@ -2765,7 +2787,7 @@ async fn open_peer_writer(
 pub async fn peer_session_with(
     mut reader: PeerReader,
     writer: PeerWriter,
-    magic: Magic,
+    wire: &Wire,
     hub: Arc<ChainHub>,
     mut tip_rx: broadcast::Receiver<crate::chain::TipEvent>,
     meta: FollowSessionMeta,
@@ -2929,7 +2951,7 @@ pub async fn peer_session_with(
                 }
                 // Inbound before local tip announce so GetData during a
                 // generate burst is not queued behind hundreds of cmpctblocks.
-                frame = reader.read_frame_with_progress(magic, |_, len| frame_contents_len = Some(len), |n| {
+                frame = reader.read_frame_with_progress(wire, |_, len| frame_contents_len = Some(len), |n| {
                     let mut score = decoy_score.load(Ordering::Relaxed);
                     let keep = crate::peer_dos::decoy_stays(
                         &mut rate,
@@ -5751,13 +5773,14 @@ pub async fn serve_getdata_full_block(
         BodyGate::Withheld => FullBlockServe::Withheld,
         BodyGate::Absent => FullBlockServe::Missing,
         BodyGate::Read => {
+            let wire = Wire::new(&hub.params);
             let query = Arc::clone(&hub.query);
             let cache = Arc::clone(&hub.cache);
             let permit = block_reconstruct_permit().await?;
             tokio::task::spawn_blocking(move || -> Result<FullBlockServe, NetError> {
                 let _g = crate::reactor::BlockingRegion::enter();
                 let _permit = permit;
-                match encode_served_block(cache.as_ref(), query.as_ref(), &hash, witness)? {
+                match encode_served_block(&wire, cache.as_ref(), query.as_ref(), &hash, witness)? {
                     Some(bytes) => Ok(FullBlockServe::Bytes(bytes)),
                     None => Ok(FullBlockServe::Missing),
                 }
@@ -11190,6 +11213,7 @@ pub fn payload_tx_count(payload: &[u8]) -> u32 {
 /// and witness stacks with a wire walk, so no `Block` is decoded for it.
 #[doc(hidden)]
 pub fn encode_served_block(
+    wire: &Wire,
     cache: &BlockCache,
     query: &Query,
     hash: &BlockHash,
@@ -11199,36 +11223,29 @@ pub fn encode_served_block(
     cache.note_body_load();
     crate::reactor::assert_not_reactor("getdata reconstruct");
     let t0 = std::time::Instant::now();
-    let (tx_count, contents) =
+    let (tx_count, body) =
         if let Some(block) = cache.get_block(hash).or_else(|| cache.servable(hash)) {
             let tx_count = block.txdata.len() as u32;
-            (
-                tx_count,
-                crate::v2::encode_v2_contents(NetworkMessage::Block(block))?,
-            )
+            (tx_count, bitcoin::consensus::serialize(&block))
         } else {
             match query.witness_block_bytes_by_hash(&hash.to_byte_array()) {
-                Ok(Some(payload)) => {
-                    let mut contents = Vec::with_capacity(1 + payload.len());
-                    contents.push(2);
-                    contents.extend_from_slice(&payload);
-                    (payload_tx_count(&payload), contents)
-                }
+                Ok(Some(payload)) => (payload_tx_count(&payload), payload),
                 Ok(None) => return Ok(None),
                 Err(rbitcoin_store::StoreError::Pruned { .. }) => return Ok(None),
                 Err(e) => return Err(NetError::Consensus(e.to_string())),
             }
         };
-    let contents = if witness {
-        contents
+    let body = if witness {
+        body
     } else {
-        let stripped = rbitcoin_store::block_wire::block_wire_strip_witness(&contents[1..])
-            .ok_or_else(|| NetError::Consensus(format!("served block {hash} does not walk")))?;
-        let mut plain = Vec::with_capacity(1 + stripped.len());
-        plain.push(2);
-        plain.extend_from_slice(&stripped);
-        plain
+        rbitcoin_store::block_wire::block_wire_strip_witness(&body)
+            .ok_or_else(|| NetError::Consensus(format!("served block {hash} does not walk")))?
     };
+    // `block` short id, the block, and its merge-mining proof.
+    let mut contents = Vec::with_capacity(1 + body.len() + 1_000);
+    contents.push(2);
+    contents.extend_from_slice(&body);
+    crate::codec::write_proof(wire, &mut contents, *hash);
     let payload_len = contents.len().saturating_sub(1);
     crate::serve_perf::note_serve(tx_count, payload_len, t0.elapsed().as_nanos());
     Ok(Some(contents))

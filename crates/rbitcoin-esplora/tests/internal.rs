@@ -61,7 +61,7 @@ struct Pad {
 
 fn pad_hub(label: &str, n_cb: u32) -> Pad {
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (_tip, _time, cbs) = rbitcoin_query::pad_empty_from(
@@ -150,8 +150,7 @@ async fn run_unix(
     mp: Option<Arc<MempoolHub>>,
 ) -> (rbitcoin_esplora::server::EsploraHandle, std::path::PathBuf) {
     let sock = dir.join("esplora.sock");
-    let cfg =
-        EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()), bitcoin::Network::Regtest);
+    let cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()));
     let handle = run_esplora(cfg, q, mp).await.unwrap();
     (handle, sock)
 }
@@ -449,7 +448,7 @@ fn mine_txs(pad: &Pad, txs: Vec<Transaction>) -> u32 {
     use bitcoin::hashes::Hash;
     use rbitcoin_consensus::mine_regtest_paying_bits;
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = pad.q.tip_height().unwrap().0;
     let rec = pad
         .q
@@ -457,7 +456,7 @@ fn mine_txs(pad: &Pad, txs: Vec<Transaction>) -> u32 {
         .unwrap();
     let time = rec.timestamp + 600;
     let h = tip_h + 1;
-    let bits = rbitcoin_query::expected_next_bits(&pad.q, &params, Height(h), time).unwrap();
+    let bits = rbitcoin_query::expected_next_bits(&pad.q, &params, Height(h)).unwrap();
     let b = mine_regtest_paying_bits(
         bitcoin::BlockHash::from_byte_array(rec.hash),
         time,
@@ -1044,14 +1043,14 @@ async fn http_get_tcp(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
 
 /// Mine `n` blocks on the tip whose coinbase pays `spk`.
 fn mine_paying(q: &Query, spk: &ScriptBuf, n: u32, mut extra: Vec<Transaction>) {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip = q.tip_height().unwrap().0;
     let (_, rec) = q.header_at_height(Height(tip)).unwrap().unwrap();
     let mut prev = <bitcoin::BlockHash as bitcoin::hashes::Hash>::from_byte_array(rec.hash);
     let mut time = rec.timestamp;
     for h in tip + 1..=tip + n {
         time += 600;
-        let bits = rbitcoin_query::expected_next_bits(q, &params, Height(h), time).unwrap();
+        let bits = rbitcoin_query::expected_next_bits(q, &params, Height(h)).unwrap();
         let b = rbitcoin_consensus::mine_regtest_paying_bits(
             prev,
             time,
@@ -1208,7 +1207,7 @@ async fn internal_history_lifts_the_cap(
         p2wsh.clone(),
     );
     mine_paying(q, p2wsh, 1, vec![spend]);
-    let addr = rbitcoin_consensus::address::encode(p2wsh, bitcoin::Network::Regtest).unwrap();
+    let addr = rbitcoin_consensus::address::encode(p2wsh).unwrap();
     let view = q.pin_sh_chain_view().unwrap().expect("sh view");
     let tip_hash = rbitcoin_primitives::display_hash_hex(view.hash);
     let pin = format!("?asof={tip_hash}");
@@ -1270,13 +1269,12 @@ async fn internal_totals_lift_the_cap(sock: &std::path::Path, pad: &Pad) {
     let q = &pad.q;
     let p2wsh = ScriptBuf::new_p2wsh(&op_true_script().wscript_hash());
     mine_paying(q, &p2wsh, 3, Vec::new());
-    let addr = rbitcoin_consensus::address::encode(&p2wsh, bitcoin::Network::Regtest).unwrap();
+    let addr = rbitcoin_consensus::address::encode(&p2wsh).unwrap();
     let h51 = rbitcoin_primitives::hex_encode(rbitcoin_store::script_hash(&[0x51]));
     let tip = q.tip_height().unwrap().0;
     let (_, at50) = q.header_at_height(Height(50)).unwrap().unwrap();
     let asof50 = rbitcoin_primitives::display_hash_hex(at50.hash);
-    let tcp_cfg =
-        EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), bitcoin::Network::Regtest);
+    let tcp_cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let tcp = run_esplora(tcp_cfg, Arc::clone(q), Some(Arc::clone(&pad.hub)))
         .await
         .unwrap();

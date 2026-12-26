@@ -368,7 +368,6 @@ pub(crate) fn raw_tx_prevouts(
     if edges.len() != tx.input.len() {
         return Err(undo_unreadable());
     }
-    let net = rpc_btc_network(ctx.network);
     let mut in_sum = 0u64;
     let mut rows = Vec::new();
     for (create_fk, vout) in edges {
@@ -395,7 +394,7 @@ pub(crate) fn raw_tx_prevouts(
             "generated": generated,
             "height": height,
             "value": sat_btc_json(value),
-            "scriptPubKey": script_pubkey_json(&ScriptBuf::from_bytes(out.script), net),
+            "scriptPubKey": script_pubkey_json(&ScriptBuf::from_bytes(out.script)),
         }));
     }
     let fee = rbitcoin_net::tx_output_sum_sat(tx)
@@ -495,17 +494,10 @@ fn finish_verbose_tx(
     verbosity: u32,
     mut extra: serde_json::Map<String, Value>,
 ) -> Result<Value, Value> {
-    let net = rpc_btc_network(ctx.network);
     if verbosity >= 2 {
         if let Some((fee, prevouts)) = raw_tx_prevouts(ctx, tx, fk, block, UndoRead::Prevouts)? {
             extra.insert("fee".into(), sat_btc_json(fee));
-            let mut obj = tx_to_json(
-                tx,
-                Some(txid),
-                Some(Value::Object(extra)),
-                net,
-                TxHex::Print,
-            );
+            let mut obj = tx_to_json(tx, Some(txid), Some(Value::Object(extra)), TxHex::Print);
             insert_vin_prevouts(&mut obj, &prevouts);
             return Ok(obj);
         }
@@ -514,7 +506,6 @@ fn finish_verbose_tx(
         tx,
         Some(txid),
         Some(Value::Object(extra)),
-        net,
         TxHex::Print,
     ))
 }
@@ -638,13 +629,7 @@ pub fn getrawtransaction(ctx: &RpcContext, params: &RpcParams) -> Result<Value, 
             {
                 extra["vsize_adjusted"] = json!(rbitcoin_consensus::policy::vbytes_ceil(weight));
             }
-            Ok(tx_to_json(
-                &tx,
-                Some(&want),
-                Some(extra),
-                rpc_btc_network(ctx.network),
-                TxHex::Print,
-            ))
+            Ok(tx_to_json(&tx, Some(&want), Some(extra), TxHex::Print))
         }
         RawTxHit::Chain { tx, fk } => {
             if verbosity == 0 {
@@ -860,7 +845,7 @@ fn reject_burn_over_max(tx: &Transaction, max_burn_sat: u64) -> Result<(), Value
     use rbitcoin_consensus::sidechain;
     let over = tx.output.iter().any(|o| {
         let spk = o.script_pubkey.as_script();
-        let pegout = sidechain::get().is_some() && sidechain::withdrawal(spk.as_bytes()).is_some();
+        let pegout = sidechain::withdrawal(spk.as_bytes()).is_some();
         (rbitcoin_consensus::policy::is_unspendable(spk.as_bytes())
             || !rbitcoin_consensus::wire::has_valid_ops(spk))
             && !pegout

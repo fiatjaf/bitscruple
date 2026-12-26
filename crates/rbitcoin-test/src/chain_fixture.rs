@@ -78,7 +78,7 @@ fn shared_regtest_pad() -> &'static SharedRegtestPad {
         let root = crate::TempDir::labeled("shared-regtest-pad").expect("shared pad dir");
         let live = root.path().join("h102_spend");
         std::fs::create_dir_all(&live).unwrap();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let ms = Milestone::NONE;
         let maturity = params.coinbase_maturity();
         assert_eq!(maturity, 100);
@@ -188,17 +188,6 @@ fn shared_regtest_pad() -> &'static SharedRegtestPad {
     })
 }
 
-fn plain_regtest(params: &ChainParams) -> bool {
-    let base = ChainParams::regtest();
-    params.network == base.network
-        && params.genesis_hash == base.genesis_hash
-        && params.pow_limit == base.pow_limit
-        && params.subsidy_halving_interval() == base.subsidy_halving_interval()
-        && params.no_pow_retargeting() == base.no_pow_retargeting()
-        && params.allow_min_difficulty_blocks() == base.allow_min_difficulty_blocks()
-        && params.difficulty_adjustment_interval() == base.difficulty_adjustment_interval()
-}
-
 fn dir_occupied(path: &Path) -> bool {
     std::fs::read_dir(path)
         .ok()
@@ -252,17 +241,13 @@ pub fn open_padded_regtest_with_filters1(store: impl AsRef<Path>) -> (Query, Vec
 
 /// Copy the process-lifetime plain-regtest mature chain into `store` and open it.
 ///
-/// A non-empty directory, or params that are not plain regtest, is mined into
-/// that store and does not read or write the shared pad. The copy path keeps
+/// A non-empty directory is mined into and does not read or write the shared pad. The copy path keeps
 /// the pad's header timestamps.
-pub fn open_mature_regtest_with_spend(
-    store: impl AsRef<Path>,
-    params: &ChainParams,
-) -> (Query, MatureRegtestChain) {
+pub fn open_mature_regtest_with_spend(store: impl AsRef<Path>) -> (Query, MatureRegtestChain) {
     let store = store.as_ref();
-    if !plain_regtest(params) || dir_occupied(store) {
+    if dir_occupied(store) {
         let q = Query::open_or_create_tiny(store).unwrap();
-        let chain = mine_mature_regtest_with_spend(&q, params);
+        let chain = mine_mature_regtest_with_spend(&q);
         return (q, chain);
     }
     let pad = shared_regtest_pad();
@@ -280,7 +265,8 @@ pub fn open_mature_regtest_with_spend(
     (q, chain)
 }
 
-fn mine_mature_regtest_with_spend(query: &Query, params: &ChainParams) -> MatureRegtestChain {
+fn mine_mature_regtest_with_spend(query: &Query) -> MatureRegtestChain {
+    let params = &ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
 

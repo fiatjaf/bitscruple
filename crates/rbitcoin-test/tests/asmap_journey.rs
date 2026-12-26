@@ -43,9 +43,12 @@ async fn handshake(bind_ip: Ipv4Addr, to: SocketAddr, agent: &str) -> V2PlainSes
         relay: true,
     };
     for msg in [NetworkMessage::Version(ver), NetworkMessage::Verack] {
-        raw.write_contents(&rbitcoin_net::encode_v2_contents(msg).expect("encode"))
-            .await
-            .expect("write handshake");
+        raw.write_contents(
+            &rbitcoin_net::encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), msg)
+                .expect("encode"),
+        )
+        .await
+        .expect("write handshake");
     }
     raw
 }
@@ -125,9 +128,6 @@ fn spawn_node(dir: &Path, extra: &[&str]) -> JourneyNode {
     let mut cmd = Command::new(node_bin());
     cmd.arg("--datadir")
         .arg(dir)
-        .arg("--network")
-        .arg("regtest")
-        .arg("--no-seeds")
         .arg("--listen")
         .arg("127.0.0.1:0")
         .arg("--rpc-listen")

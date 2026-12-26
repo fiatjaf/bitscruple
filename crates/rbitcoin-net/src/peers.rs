@@ -28,27 +28,22 @@ pub const PEER_SEND_BUDGET: usize = 4 * 1024 * 1024;
 /// getheaders may go out to the same peer.
 pub const HEADERS_RESPONSE_TIME_SECS: u64 = 120;
 
-/// Queued-byte estimate. Headers are 81 wire bytes, inv-like rows are 36,
+/// About what a merge-mining proof takes.
+const PROOF: usize = 1_000;
+
+/// Queued-byte estimate. Headers are 80 wire bytes and a proof, inv-like rows are 36,
 /// legacy addr rows are 30. Filter replies and compact blocks are counted
 /// from the fields they already hold. Encoded block bodies use their buffer.
 /// A kind whose payload never changes size is charged 64.
 #[deny(clippy::wildcard_enum_match_arm)]
 pub fn outbound_msg_bytes(msg: &NetworkMessage) -> usize {
     match msg {
-        NetworkMessage::Headers(h) => {
-            // A merge-mining proof is about 1 kB.
-            let proof = rbitcoin_consensus::sidechain::get().map_or(0, |_| 1_000);
-            h.len().saturating_mul(81 + proof)
-        }
+        NetworkMessage::Headers(h) => h.len().saturating_mul(80 + PROOF),
         NetworkMessage::Inv(v) | NetworkMessage::NotFound(v) | NetworkMessage::GetData(v) => {
             v.len().saturating_mul(36)
         }
         NetworkMessage::Tx(tx) => tx.total_size(),
-        NetworkMessage::Block(b) => {
-            // A merge-mining proof rides with the block on a sidechain.
-            let proof = rbitcoin_consensus::sidechain::get().map_or(0, |_| 1_000);
-            b.total_size() + proof
-        }
+        NetworkMessage::Block(b) => b.total_size() + PROOF,
         NetworkMessage::BlockTxn(bt) => {
             // BlockTransactions: hash, compact count, then each transaction.
             let txs = &bt.transactions.transactions;
@@ -2560,7 +2555,6 @@ pub struct PeerHub {
     /// Refill and stale-tip passes. The wait, not the peer-row contract.
     pass_skipped_pinned: AtomicU64,
     pass_not_stagnant: AtomicU64,
-    pass_skipped_seeds_off: AtomicU64,
     pass_rotated: AtomicU64,
     pass_no_spare: AtomicU64,
     /// Count of sessions currently in headers-sync.
@@ -2666,7 +2660,6 @@ pub struct PeerHub {
 pub enum OutboundPass {
     SkippedPinned,
     NotStagnant,
-    SkippedSeedsOff,
     Rotated,
     NoSpare,
 }
@@ -2677,7 +2670,6 @@ pub enum OutboundPass {
 pub struct OutboundPassCounts {
     pub skipped_pinned: u64,
     pub not_stagnant: u64,
-    pub skipped_seeds_off: u64,
     pub rotated: u64,
     pub no_spare: u64,
 }
@@ -2941,7 +2933,6 @@ impl PeerHub {
             outbound_attempts: AtomicU64::new(0),
             pass_skipped_pinned: AtomicU64::new(0),
             pass_not_stagnant: AtomicU64::new(0),
-            pass_skipped_seeds_off: AtomicU64::new(0),
             pass_rotated: AtomicU64::new(0),
             pass_no_spare: AtomicU64::new(0),
             headers_sync_peers: AtomicU64::new(0),
@@ -3821,7 +3812,6 @@ impl PeerHub {
         let slot = match kind {
             OutboundPass::SkippedPinned => &self.pass_skipped_pinned,
             OutboundPass::NotStagnant => &self.pass_not_stagnant,
-            OutboundPass::SkippedSeedsOff => &self.pass_skipped_seeds_off,
             OutboundPass::Rotated => &self.pass_rotated,
             OutboundPass::NoSpare => &self.pass_no_spare,
         };
@@ -3834,7 +3824,6 @@ impl PeerHub {
         OutboundPassCounts {
             skipped_pinned: self.pass_skipped_pinned.load(Ordering::Acquire),
             not_stagnant: self.pass_not_stagnant.load(Ordering::Acquire),
-            skipped_seeds_off: self.pass_skipped_seeds_off.load(Ordering::Acquire),
             rotated: self.pass_rotated.load(Ordering::Acquire),
             no_spare: self.pass_no_spare.load(Ordering::Acquire),
         }
@@ -5982,19 +5971,6 @@ impl PeerHub {
 
     pub fn dial(&self, addr: SocketAddr, typ: PeerConnType) -> Result<(), String> {
         self.dial_net(crate::NetAddr::Ip(addr), typ)
-    }
-
-    pub fn dial_domain(
-        &self,
-        host: impl Into<String>,
-        port: u16,
-        typ: PeerConnType,
-    ) -> Result<(), String> {
-        let target = DialTarget::Domain {
-            host: host.into(),
-            port,
-        };
-        self.queue_dial(target, typ)
     }
 }
 

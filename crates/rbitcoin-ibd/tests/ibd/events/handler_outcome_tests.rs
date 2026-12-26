@@ -7,8 +7,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::script::ScriptBuf;
 use bitcoin::transaction::Version as TxVersion;
 use bitcoin::{
-    Block, BlockHash, CompactTarget, OutPoint, Sequence, Target, Transaction, TxIn, TxMerkleNode,
-    Witness,
+    Block, BlockHash, CompactTarget, OutPoint, Sequence, Transaction, TxIn, TxMerkleNode, Witness,
 };
 use rbitcoin_ibd::ibd::confirm::{ConfirmRejectClass, RejectParent};
 use rbitcoin_ibd::ibd::events::{
@@ -121,13 +120,7 @@ fn mine(prev: BlockHash, time: u32, height: u32) -> Block {
         txdata: vec![coinbase],
     };
     rbitcoin_consensus::testutil::seal_merkle(&mut block);
-    let target = Target::from_compact(bits);
-    for nonce in 0..u32::MAX {
-        block.header.nonce = nonce;
-        if block.header.validate_pow(target).is_ok() {
-            break;
-        }
-    }
+    rbitcoin_consensus::grind_regtest_pow(&mut block.header);
     block
 }
 

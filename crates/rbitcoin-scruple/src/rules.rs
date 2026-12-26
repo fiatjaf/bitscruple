@@ -7,14 +7,13 @@ use std::time::Duration;
 use bitcoin::hashes::Hash;
 use bitcoin::{Block, BlockHash, CompactTarget};
 use rbitcoin_consensus::sidechain::{
-    deposit_script, withdrawal, MainRef, Sidechain, MAIN_REF_INACTIVE, MAIN_REF_UNKNOWN,
-    MAX_PROOF_BYTES,
+    deposit_script, MainRef, Sidechain, MAIN_REF_INACTIVE, MAIN_REF_UNKNOWN, MAX_PROOF_BYTES,
 };
 use rbitcoin_consensus::ConsensusError;
 use rbitcoin_log::warn;
 use redb::{Database, ReadableTable, TableDefinition};
 use scruple::mergemine::AuxProof;
-use scruple::params::{is_supported_addr_version, NetworkParams, DUST_FLOOR};
+use scruple::params::NetworkParams;
 use scruple::pow::{genesis_randomx_seed, hash_meets_target, randomx_seed_height, SharedVerifier};
 
 use crate::mirror::{Mirror, Status};
@@ -85,11 +84,6 @@ pub struct Rules {
 
 fn invalid(reason: &'static str) -> ConsensusError {
     ConsensusError::BadBlock(reason)
-}
-
-/// Whether scruple can pay an output that pegs out.
-pub fn withdrawal_ok(version: u8, amount: u64) -> bool {
-    is_supported_addr_version(version) && amount >= DUST_FLOOR
 }
 
 impl Rules {
@@ -325,22 +319,7 @@ impl Sidechain for Rules {
         })
     }
 
-    fn withdrawal_ok(&self, version: u8, sat: u64) -> bool {
-        withdrawal_ok(version, sat)
-    }
-
     fn check_block(&self, block: &Block, fees: i64) -> Result<(), ConsensusError> {
-        for (index, tx) in block.txdata.iter().enumerate() {
-            for output in &tx.output {
-                let Some((version, _)) = withdrawal(output.script_pubkey.as_bytes()) else {
-                    continue;
-                };
-                if index == 0 || !withdrawal_ok(version, output.value.to_sat()) {
-                    return Err(invalid("bad-txns-pegout"));
-                }
-            }
-        }
-
         let main_ref = MainRef::of(block).ok_or_else(|| invalid("bad-cb-main-ref"))?;
         let parent = self
             .main_ref(block.header.prev_blockhash)
@@ -384,14 +363,16 @@ impl Sidechain for Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_node::mine_proof;
     use crate::mirror::tests::{hash, with_events};
     use crate::mirror::Events;
     use bitcoin::blockdata::constants::genesis_block;
     use bitcoin::{Amount, ScriptBuf, TxOut};
-    use rbitcoin_consensus::sidechain::withdrawal_script;
-    use scruple::crypto::merkle_root;
-    use scruple::mergemine::{aux_leaf, aux_root, commitment_address};
-    use scruple::types::{Block as ScrupleBlock, BlockHeader, Output, Transaction};
+    use rbitcoin_consensus::block::check_coinbase_value;
+    use rbitcoin_consensus::sidechain::{withdrawal_script, MIN_WITHDRAWAL, WITHDRAWAL_VERSIONS};
+    use rbitcoin_consensus::{ChainParams, Milestone, ValidationContext};
+    use rbitcoin_primitives::Height;
+    use scruple::params::{is_supported_addr_version, DUST_FLOOR};
 
     const FEE: i64 = 1_000;
 
@@ -415,7 +396,7 @@ mod tests {
         let db = Database::builder()
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .unwrap();
-        let genesis = genesis_block(bitcoin::Network::Regtest).block_hash();
+        let genesis = genesis_block(bitcoin::Network::Bitcoin).block_hash();
         Rules::new(mirror, Arc::new(db), genesis).unwrap()
     }
 
@@ -431,7 +412,7 @@ mod tests {
     }
 
     fn block(parent: BlockHash, main_ref: MainRef, outputs: Vec<TxOut>) -> Block {
-        let mut block = genesis_block(bitcoin::Network::Regtest);
+        let mut block = genesis_block(bitcoin::Network::Bitcoin);
         block.header.prev_blockhash = parent;
         block.txdata[0].input[0].script_sig = main_ref.coinbase_script(1);
         block.txdata[0].output = outputs;
@@ -502,7 +483,7 @@ mod tests {
             "bad-cb-deposits"
         );
         assert_eq!(check(1, vec![]), "bad-cb-main-ref-order");
-        let no_ref = genesis_block(bitcoin::Network::Regtest);
+        let no_ref = genesis_block(bitcoin::Network::Bitcoin);
         assert_eq!(reason(rules.check_block(&no_ref, 0)), "bad-cb-main-ref");
     }
 
@@ -523,59 +504,35 @@ mod tests {
 
     #[test]
     fn withdrawals_that_scruple_cannot_pay_are_invalid() {
+        assert_eq!(MIN_WITHDRAWAL, DUST_FLOOR);
+        for version in 0..=u8::MAX {
+            let ours = WITHDRAWAL_VERSIONS.contains(&version);
+            assert_eq!(ours, is_supported_addr_version(version));
+        }
         let rules = rules();
-        let check = |version, value| {
-            let mut block = block(rules.genesis, at(0), vec![]);
+        let genesis = rules.genesis;
+        let bits = CompactTarget::from_consensus(0x207f_ffff);
+        let params = ChainParams::new([0; 4], bits, bits, 600, Arc::new(rules));
+        let ctx = ValidationContext::at(&params, Height(1), Milestone::NONE);
+        let check = |block, fees| reason(check_coinbase_value(&block, &ctx, fees));
+        let pay = |version, value| {
+            let mut block = block(genesis, at(0), vec![]);
             let mut tx = block.txdata[0].clone();
             tx.output = vec![output(value, withdrawal_script(version, &[1; 32]))];
             block.txdata.push(tx);
-            reason(rules.check_block(&block, 0))
+            block
         };
-        assert_eq!(check(1, 5_000), "ok");
-        assert_eq!(check(1, 4_999), "bad-txns-pegout");
-        assert_eq!(check(99, 5_000), "bad-txns-pegout");
+        assert_eq!(check(pay(1, 5_000), 0), "ok");
+        assert_eq!(check(pay(1, 4_999), 0), "bad-txns-pegout");
+        assert_eq!(check(pay(99, 5_000), 0), "bad-txns-pegout");
         let coinbase = vec![output(5_000, withdrawal_script(1, &[1; 32]))];
-        let coinbase = block(rules.genesis, at(0), coinbase);
-        assert_eq!(
-            reason(rules.check_block(&coinbase, 9_000)),
-            "bad-txns-pegout"
-        );
+        let coinbase = block(genesis, at(0), coinbase);
+        assert_eq!(check(coinbase, 9_000), "bad-txns-pegout");
     }
 
-    /// A scruple block that commits to `hash`, whose work meets `bits`.
     fn mine(rules: &Rules, chain_id: &[u8; 32], hash: BlockHash, bits: CompactTarget) -> Vec<u8> {
-        let miner_pk = [3; 83];
-        let leaves = [aux_leaf(chain_id, &hash.to_byte_array())];
-        let address = commitment_address(&miner_pk, &aux_root(&leaves));
-        let coinbase = Transaction {
-            coinbase_height: Some(1),
-            inputs: Vec::new(),
-            outputs: vec![Output::new(2, address, 1)],
-            auth: Vec::new(),
-        };
-        let transactions = vec![coinbase];
-        let mut combined = merkle_root(&[transactions[0].txid()]).to_vec();
-        combined.extend(merkle_root(&[transactions[0].wtxid()]));
-        let mut block = ScrupleBlock {
-            header: BlockHeader {
-                version: 1,
-                prev_hash: [0; 32],
-                merkle_root: scruple::crypto::blake3_domain(b"scruple-block-root-v1", &combined),
-                timestamp: 0,
-                target_bits: 0x207f_ffff,
-                nonce: 0,
-            },
-            transactions,
-        };
-        loop {
-            let pow = rules
-                .verifier
-                .hash_header(rules.genesis_seed, &block.header);
-            if hash_meets_target(&pow.unwrap(), bits.to_consensus()).unwrap() {
-                return AuxProof::build(&block, 1, miner_pk, &leaves, 0).to_bytes();
-            }
-            block.header.nonce += 1;
-        }
+        let hash = hash.to_byte_array();
+        mine_proof(&rules.verifier, chain_id, hash, bits.to_consensus())
     }
 
     #[test]

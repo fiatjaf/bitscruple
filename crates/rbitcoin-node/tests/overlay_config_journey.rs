@@ -11,31 +11,31 @@ fn assert_overlay_help() {
 
 #[test]
 fn native_tor_listener_port_follows_the_p2p_listen_mode() {
-    let mut cfg = NodeConfig::default().with_network(Network::Regtest);
-    assert_eq!(cfg.listen.implicit_onion_bind(cfg.network), None);
+    let mut cfg = NodeConfig::default();
+    assert_eq!(cfg.listen.implicit_onion_bind(), None);
     cfg.apply_kv("listen_onion", "1").unwrap();
     assert_eq!(
-        cfg.listen.implicit_onion_bind(cfg.network),
-        Some("127.0.0.1:18445".parse().unwrap())
+        cfg.listen.implicit_onion_bind(),
+        Some("127.0.0.1:8334".parse().unwrap())
     );
 
-    for listen in ["127.0.0.1:18444", "0"] {
+    for listen in ["127.0.0.1:8333", "0"] {
         let mut cfg = cfg.clone();
         cfg.apply_kv("listen", listen).unwrap();
         assert_eq!(
-            cfg.listen.implicit_onion_bind(cfg.network),
+            cfg.listen.implicit_onion_bind(),
             Some("127.0.0.1:0".parse().unwrap()),
             "listen={listen}"
         );
     }
 
-    cfg.apply_kv("listen", "127.0.0.1:18446=onion").unwrap();
-    assert_eq!(cfg.listen.implicit_onion_bind(cfg.network), None);
+    cfg.apply_kv("listen", "127.0.0.1:8336=onion").unwrap();
+    assert_eq!(cfg.listen.implicit_onion_bind(), None);
 }
 
 #[test]
 fn fixed_tor_backend_reports_configured_tcp_collisions() {
-    let mut cfg = NodeConfig::default().with_network(Network::Regtest);
+    let mut cfg = NodeConfig::default().with_test_chain(rbitcoin_consensus::ChainParams::fake());
     cfg.apply_kv("listen_onion", "1").unwrap();
     cfg.apply_kv("tor_control", "127.0.0.1:9051").unwrap();
     cfg.apply_kv("sv2_tp_authority_sec", &format!("{:064x}", 1))
@@ -48,30 +48,30 @@ fn fixed_tor_backend_reports_configured_tcp_collisions() {
         "sv2-tp-listen",
     ] {
         let mut cfg = cfg.clone();
-        for addr in ["127.0.0.1:18445", "0.0.0.0:18445"] {
+        for addr in ["127.0.0.1:8334", "0.0.0.0:8334"] {
             cfg.apply_kv(flag, addr).unwrap();
             let error = cfg.validate().expect_err(flag).to_string();
             assert!(error.contains(&format!("--{flag} {addr}")), "{error}");
             assert!(
-                error.contains("implicit Tor listener 127.0.0.1:18445"),
+                error.contains("implicit Tor listener 127.0.0.1:8334"),
                 "{error}"
             );
-            assert!(error.contains("--listen 127.0.0.1:18444"), "{error}");
+            assert!(error.contains("--listen 127.0.0.1:8333"), "{error}");
         }
 
-        for addr in ["127.0.0.2:18445", "[::1]:18445", "127.0.0.1:0"] {
+        for addr in ["127.0.0.2:8334", "[::1]:8334", "127.0.0.1:0"] {
             cfg.apply_kv(flag, addr).unwrap();
             cfg.validate().unwrap();
         }
 
-        cfg.apply_kv(flag, "127.0.0.1:18445").unwrap();
-        cfg.apply_kv("listen", "127.0.0.1:18444").unwrap();
+        cfg.apply_kv(flag, "127.0.0.1:8334").unwrap();
+        cfg.apply_kv("listen", "127.0.0.1:8333").unwrap();
         cfg.validate().unwrap();
     }
 
     #[cfg(unix)]
     {
-        cfg.apply_kv("esplora_listen", "./18445.sock").unwrap();
+        cfg.apply_kv("esplora_listen", "./8334.sock").unwrap();
         cfg.validate().unwrap();
     }
 }
@@ -83,16 +83,16 @@ fn fixed_tor_backend_ipv6_wildcard_follows_the_socket_policy() {
     }
     let dual_stack = rbitcoin_net::listen::ipv6_wildcard_accepts_ipv4().unwrap();
 
-    let mut cfg = NodeConfig::default().with_network(Network::Regtest);
+    let mut cfg = NodeConfig::default();
     cfg.apply_kv("listen_onion", "1").unwrap();
     cfg.apply_kv("tor_control", "127.0.0.1:9051").unwrap();
-    cfg.apply_kv("rpc_listen", "[::]:18445").unwrap();
+    cfg.apply_kv("rpc_listen", "[::]:8334").unwrap();
     let result = cfg.validate();
     if dual_stack {
         let error = result.unwrap_err().to_string();
-        assert!(error.contains("--rpc-listen [::]:18445"), "{error}");
+        assert!(error.contains("--rpc-listen [::]:8334"), "{error}");
         assert!(
-            error.contains("implicit Tor listener 127.0.0.1:18445"),
+            error.contains("implicit Tor listener 127.0.0.1:8334"),
             "{error}"
         );
     } else {
@@ -220,10 +220,10 @@ fn hidden_services_and_cjdns(c: &mut NodeConfig) {
     let mut quiet = c.clone();
     quiet.apply_kv("listen", "0").unwrap();
     quiet.validate().unwrap();
-    assert_eq!(quiet.listen.start_p2p_bind(Network::Regtest), None);
+    assert_eq!(quiet.listen.start_p2p_bind(), None);
     quiet.apply_kv("listen_onion", "1").unwrap();
     assert_eq!(
-        quiet.listen.start_p2p_bind(Network::Regtest),
+        quiet.listen.start_p2p_bind(),
         Some("127.0.0.1:0".parse().unwrap())
     );
 

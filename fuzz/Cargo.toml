@@ -10,8 +10,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-rbitcoin-consensus = { path = "../crates/rbitcoin-consensus", default-features = false }
-rbitcoin-net = { path = "../crates/rbitcoin-net" }
+rbitcoin-consensus = { path = "../crates/rbitcoin-consensus", default-features = false, features = ["testutil"] }
+rbitcoin-net = { path = "../crates/rbitcoin-net", features = ["testutil"] }
 rbitcoin-rpc = { path = "../crates/rbitcoin-rpc" }
 axum = "0.8"
 rbitcoin-electrum = { path = "../crates/rbitcoin-electrum" }

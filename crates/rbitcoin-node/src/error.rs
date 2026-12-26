@@ -1,4 +1,3 @@
-use rbitcoin_primitives::ParseNetworkError;
 use rbitcoin_store::StoreError;
 use std::fmt;
 use std::path::PathBuf;
@@ -7,7 +6,7 @@ use std::path::PathBuf;
 pub use rbitcoin_consensus::{time_too_new as tip_too_far_in_future, MAX_FUTURE_BLOCK_TIME};
 
 /// Startup abort when the store tip is more than [`MAX_FUTURE_BLOCK_TIME`] ahead.
-pub const FUTURE_BLOCK_DB_MSG: &str = "Store tip time is more than two hours ahead of the node clock. Check the clock (or --mock-time on regtest). Wipe the datadir and redo IBD only if you are sure the clock is correct.";
+pub const FUTURE_BLOCK_DB_MSG: &str = "Store tip time is more than two hours ahead of the node clock. Check the clock. Wipe the datadir and redo IBD only if you are sure the clock is correct.";
 
 #[derive(Debug)]
 pub enum NodeError {
@@ -16,7 +15,6 @@ pub enum NodeError {
     Init(String),
     /// Tip time is more than two hours ahead of the node clock.
     FutureTip,
-    Network(ParseNetworkError),
     Datadir {
         path: PathBuf,
         source: std::io::Error,
@@ -32,7 +30,6 @@ impl fmt::Display for NodeError {
             NodeError::Config(s) => write!(f, "configuration error: {s}"),
             NodeError::Init(s) => write!(f, "Error: {s}"),
             NodeError::FutureTip => write!(f, "{FUTURE_BLOCK_DB_MSG}"),
-            NodeError::Network(e) => write!(f, "{e}"),
             NodeError::Datadir { path, source } => {
                 write!(f, "datadir error at {}: {source}", path.display())
             }
@@ -45,7 +42,6 @@ impl fmt::Display for NodeError {
 impl std::error::Error for NodeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            NodeError::Network(e) => Some(e),
             NodeError::Datadir { source, .. } => Some(source),
             NodeError::Store(e) => Some(e),
             NodeError::Config(_)
@@ -53,12 +49,6 @@ impl std::error::Error for NodeError {
             | NodeError::FutureTip
             | NodeError::Locked(_) => None,
         }
-    }
-}
-
-impl From<ParseNetworkError> for NodeError {
-    fn from(e: ParseNetworkError) -> Self {
-        NodeError::Network(e)
     }
 }
 

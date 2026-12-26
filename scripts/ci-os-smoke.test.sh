@@ -138,7 +138,7 @@ for want in "rbitcoin-store filters" "rbitcoin-query query" "rbitcoin-primitives
   assert_ok "$crate runs every filter from its crate directory" \
     grep -qxF "$WORK/crates/$crate $(sed -n "s/^${want#* }=//p" <<<"$dry")" "$WORK/$crate.ran"
 done
-assert_ok "the built node runs --smoke" grep -q -- "^--smoke --network regtest" "$WORK/node-args"
+assert_ok "the built node runs --smoke" grep -q -- "^--smoke --datadir" "$WORK/node-args"
 assert_ok "a build without the node fails" \
   fails_with "$WORK/no-node.json" "no rbitcoin-node bin rbitcoin-node"
 assert_ok "a missing build file fails" fails_with "$WORK/absent.json" "absent.json"

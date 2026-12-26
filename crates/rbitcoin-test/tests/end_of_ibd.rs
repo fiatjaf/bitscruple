@@ -55,7 +55,7 @@ async fn start_miner(dir: &Path) -> P2PNode {
     P2PNode::start(
         any_port(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -96,7 +96,7 @@ async fn start_fixture_miner(dir: &Path) -> (P2PNode, BTreeSet<String>, BTreeSet
     let miner = P2PNode::start(
         any_port(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -237,7 +237,7 @@ async fn stop_ibd_below_tip(dir: &Path, miner: SocketAddr, miner_tip: u32) -> u3
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -469,7 +469,7 @@ async fn crash_with_class_a_above_tip(miner: &P2PNode, synced: &mut Synced) {
     let node = P2PNode::start(
         any_port(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -559,7 +559,6 @@ fn indexed_cfg(dir: &Path, follow: Option<SocketAddr>) -> NodeConfig {
 
 /// Accepts one follow dial, completes the handshake, and never sends `headers`.
 async fn silent_headers_peer() -> SocketAddr {
-    use bitcoin::p2p::Magic;
     use rbitcoin_net::peer::{connect_and_handshake_timed, HandshakePolicy};
 
     let (listener, addr) = rbitcoin_net::testutil::bind_loopback().await;
@@ -570,7 +569,7 @@ async fn silent_headers_peer() -> SocketAddr {
         let Ok((_ver, mut reader, _writer, _counters, _tcp)) = connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             addr,
             from,
             0,
@@ -815,7 +814,7 @@ async fn contaminate_writebehind(dir: &Path, miner: &P2PNode, height: u32) {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -940,33 +939,17 @@ async fn end_of_ibd_work_fork() {
 }
 
 fn fork_params() -> ChainParams {
-    let mut params = ChainParams::regtest();
-    let spacing = params.btc.pow_target_spacing;
-    params.btc.no_pow_retargeting = false;
-    params.btc.allow_min_difficulty_blocks = true;
-    params.btc.pow_target_timespan = spacing.saturating_mul(20);
+    let mut params = ChainParams::fake();
+    params.block_time = 600;
     params
 }
 
-fn expected_bits(
-    params: &ChainParams,
-    height: u32,
-    chain: &[bitcoin::Block],
-    time: u32,
-) -> CompactTarget {
-    let prev = &chain[(height - 1) as usize].header;
-    let interval = params.difficulty_adjustment_interval();
-    let first = if interval > 0 && height.is_multiple_of(interval) && !params.no_pow_retargeting() {
-        Some(rbitcoin_consensus::PeriodFirst::of(
-            &chain[(height - interval) as usize].header,
-        ))
-    } else {
-        None
-    };
-    next_work_bits(params, height, prev.bits, prev.time, time, first, |h| {
-        chain.get(h as usize).map(|block| block.header.bits)
-    })
-    .expect("next bits")
+fn expected_bits(params: &ChainParams, chain: &[bitcoin::Block]) -> CompactTarget {
+    let height = chain.len() as u32;
+    let prev = &chain[chain.len() - 1].header;
+    let grandparent = params.grandparent_height(height);
+    let grandparent_time = grandparent.map(|h| chain[h as usize].header.time);
+    next_work_bits(params, height, prev.bits, prev.time, grandparent_time).expect("next bits")
 }
 
 fn chain_work(blocks: &[bitcoin::Block]) -> Work {
@@ -979,21 +962,25 @@ fn chain_work(blocks: &[bitcoin::Block]) -> Work {
 
 fn push_block(params: &ChainParams, chain: &mut Vec<bitcoin::Block>, time: u32) {
     let height = chain.len() as u32;
-    let bits = expected_bits(params, height, chain, time);
+    let bits = expected_bits(params, chain);
     let prev = chain.last().unwrap().block_hash();
     chain.push(mine_regtest_block_at(prev, time, height, bits, vec![]));
 }
 
+/// So many fast blocks that the last ones are hundreds of times harder than the first. Their work
+/// is more than that of two full `headers` messages of easy ones.
+const HEAVY_BLOCKS: u32 = 300;
+
 fn build_forks(params: &ChainParams) -> (Vec<bitcoin::Block>, Vec<bitcoin::Block>) {
     let mut heavy = vec![regtest_genesis()];
     let mut time = heavy[0].header.time;
-    for _ in 1..=89 {
+    for _ in 1..=HEAVY_BLOCKS {
         time = time.saturating_add(1);
         push_block(params, &mut heavy, time);
     }
     let mut light = heavy[..=20].to_vec();
-    let step = (params.btc.pow_target_spacing as u32).saturating_mul(2) + 1;
-    for _ in 21..=90 {
+    let step = params.block_time.saturating_mul(2) + 1;
+    for _ in 21..=HEAVY_BLOCKS + 1 {
         let prev_time = light.last().unwrap().header.time;
         push_block(params, &mut light, prev_time.saturating_add(step));
     }
@@ -1046,14 +1033,14 @@ async fn replay_full_fork(
     height: u32,
     tip: BlockHash,
 ) {
-    use bitcoin::p2p::{message::NetworkMessage, Magic};
+    use bitcoin::p2p::message::NetworkMessage;
     use rbitcoin_net::peer::{connect_and_handshake, HandshakePolicy};
     use rbitcoin_net::v2::{read_v2_frame, write_v2_msg};
 
     let mut fork = light.to_vec();
     let window = rbitcoin_net::codec::MAX_HEADERS_RESULTS;
     let end = 20 + 2 * window;
-    let step = (params.btc.pow_target_spacing as u32) * 2 + 1;
+    let step = params.block_time * 2 + 1;
     while fork.len() <= end {
         let time = fork.last().unwrap().header.time + step;
         push_block(&params, &mut fork, time);
@@ -1075,7 +1062,7 @@ async fn replay_full_fork(
         let (stream, remote) = listener.accept().await.unwrap();
         let (_, mut reader, mut writer, _, _tcp) = connect_and_handshake(
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             addr,
             remote,
             100_000,
@@ -1087,7 +1074,7 @@ async fn replay_full_fork(
         .await
         .unwrap();
         let mut replies = 0;
-        while let Ok(frame) = read_v2_frame(&mut reader, Magic::REGTEST).await {
+        while let Ok(frame) = read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake()).await {
             let response = match frame.decode().payload() {
                 NetworkMessage::GetHeaders(request) => {
                     if replies == 0 {
@@ -1108,7 +1095,10 @@ async fn replay_full_fork(
                 NetworkMessage::GetData(items) => NetworkMessage::NotFound(items.clone()),
                 _ => continue,
             };
-            if write_v2_msg(&mut writer, response).await.is_err() {
+            if write_v2_msg(&rbitcoin_net::codec::Wire::fake(), &mut writer, response)
+                .await
+                .is_err()
+            {
                 break;
             }
         }
@@ -1191,7 +1181,7 @@ async fn work_fork_journey() {
     heavy
         .ingest_block(heavy_blocks.last().unwrap().clone())
         .unwrap();
-    let step = (params.btc.pow_target_spacing as u32).saturating_mul(2) + 1;
+    let step = params.block_time.saturating_mul(2) + 1;
     for _ in 0..3 {
         let prev_time = light_blocks.last().unwrap().header.time;
         push_block(&params, &mut light_blocks, prev_time.saturating_add(step));
@@ -1219,25 +1209,19 @@ async fn end_of_ibd_invalid_heavier_fork() {
         .expect("end_of_ibd_invalid_heavier_fork wall");
 }
 
-/// The subsidy halves at this height for the syncer and the honest miners.
-const SPLIT_HALVING: u32 = 20;
+/// From this height on, the syncer's scruple says that a block gets 25 coins.
+const SPLIT_HEIGHT: u32 = 20;
 
-fn split_params() -> ChainParams {
-    let mut params = ChainParams::regtest();
-    params.overlay_subsidy_halving_interval(SPLIT_HALVING);
-    params
-}
-
-/// Extend `chain` to `top`. Blocks at or past [`SPLIT_HALVING`] pay 25 BTC
-/// when `halved`; a miner that never halves pays 50 BTC there, which the
-/// syncer rejects as coinbase excess. `skew` keeps sibling hashes apart.
-fn extend_split(chain: &mut Vec<bitcoin::Block>, top: u32, halved: bool, skew: u32) {
+/// Extend `chain` to `top`. Blocks at or past [`SPLIT_HEIGHT`] pay 25 coins
+/// when `agreed`; one whose scruple says otherwise pays 50 there, which the
+/// syncer rejects. `skew` keeps sibling hashes apart.
+fn extend_split(chain: &mut Vec<bitcoin::Block>, top: u32, agreed: bool, skew: u32) {
     while (chain.len() as u32) <= top {
         let height = chain.len() as u32;
         let prev = chain.last().unwrap();
         let time = prev.header.time.saturating_add(1).saturating_add(skew);
         let mut block = mine_regtest_block(prev.block_hash(), time, height, vec![]);
-        if halved && height >= SPLIT_HALVING {
+        if agreed && height >= SPLIT_HEIGHT {
             block.txdata[0] = coinbase_tx(height, Amount::from_sat(25_0000_0000));
             rbitcoin_consensus::testutil::seal_merkle(&mut block);
             rbitcoin_consensus::grind_regtest_pow(&mut block.header);
@@ -1247,8 +1231,15 @@ fn extend_split(chain: &mut Vec<bitcoin::Block>, top: u32, halved: bool, skew: u
 }
 
 /// Sync `dir` from `peers`; IBD must return at `tip`.
-async fn sync_to(dir: &Path, peers: &[SocketAddr], tip: &bitcoin::Block, height: u32, beat: &str) {
-    let node = start_node(dir, split_params()).await;
+async fn sync_to(
+    params: &ChainParams,
+    dir: &Path,
+    peers: &[SocketAddr],
+    tip: &bitcoin::Block,
+    height: u32,
+    beat: &str,
+) {
+    let node = start_node(dir, params.clone()).await;
     let addrs: Vec<NetAddr> = peers.iter().copied().map(NetAddr::Ip).collect();
     tokio::time::timeout(
         llvm_cov_wall(20, 60),
@@ -1272,22 +1263,33 @@ async fn sync_to(dir: &Path, peers: &[SocketAddr], tip: &bitcoin::Block, height:
 }
 
 async fn invalid_heavier_fork_journey() {
-    // `split` never halves, so from SPLIT_HALVING on its chain is invalid to
-    // the syncer while it carries the most header work. `honest` forks below
-    // the halving; `at_fork` forks at the first invalid block.
+    // From SPLIT_HEIGHT on the chain of `split` is invalid to the syncer
+    // while it carries the most header work. `honest` forks below that
+    // height; `at_fork` forks at the first invalid block.
     let mut split_blocks = vec![regtest_genesis()];
     extend_split(&mut split_blocks, 40, false, 0);
     let mut honest_blocks = split_blocks[..=14].to_vec();
     extend_split(&mut honest_blocks, 17, true, 1_000);
-    let mut at_fork_blocks = split_blocks[..SPLIT_HALVING as usize].to_vec();
+    let mut at_fork_blocks = split_blocks[..SPLIT_HEIGHT as usize].to_vec();
     extend_split(&mut at_fork_blocks, 30, true, 2_000);
+
+    let scruple = std::sync::Arc::new(rbitcoin_consensus::fake_scruple::FakeScruple::default());
+    let deposit_after = |chain: &[bitcoin::Block]| {
+        for block in chain.iter().skip(SPLIT_HEIGHT as usize - 1) {
+            let output = coinbase_tx(1, Amount::from_sat(25_0000_0000)).output;
+            scruple.deposit(block.block_hash(), output);
+        }
+    };
+    let params = ChainParams::on_fake(scruple.clone());
+    deposit_after(&split_blocks);
+    deposit_after(&at_fork_blocks);
 
     let split_dir = TestDatadir::new().unwrap();
     let honest_dir = TestDatadir::new().unwrap();
     let at_fork_dir = TestDatadir::new().unwrap();
-    let split = start_node(split_dir.path().as_path(), ChainParams::regtest()).await;
-    let honest = start_node(honest_dir.path().as_path(), split_params()).await;
-    let at_fork = start_node(at_fork_dir.path().as_path(), split_params()).await;
+    let split = start_node(split_dir.path().as_path(), ChainParams::fake()).await;
+    let honest = start_node(honest_dir.path().as_path(), params.clone()).await;
+    let at_fork = start_node(at_fork_dir.path().as_path(), params.clone()).await;
     load_chain(&split, &split_blocks);
     load_chain(&honest, &honest_blocks);
     load_chain(&at_fork, &at_fork_blocks);
@@ -1295,12 +1297,13 @@ async fn invalid_heavier_fork_journey() {
     // The split chain's valid prefix (to 19) has more work than honest (17).
     let syncer = TestDatadir::new().unwrap();
     let pair = [split.local_addr, honest.local_addr];
-    let valid_top = &split_blocks[SPLIT_HALVING as usize - 1];
+    let valid_top = &split_blocks[SPLIT_HEIGHT as usize - 1];
     sync_to(
+        &params,
         syncer.path().as_path(),
         &pair,
         valid_top,
-        SPLIT_HALVING - 1,
+        SPLIT_HEIGHT - 1,
         "valid prefix",
     )
     .await;
@@ -1309,11 +1312,13 @@ async fn invalid_heavier_fork_journey() {
     // leaves it for the honest chain.
     let from = honest_blocks.len() as u32;
     extend_split(&mut honest_blocks, 30, true, 1_000);
+    deposit_after(&honest_blocks);
     for block in honest_blocks.iter().skip(from as usize) {
         honest.ingest_block(block.clone()).unwrap();
     }
     let rewinds = TestDatadir::new().unwrap();
     sync_to(
+        &params,
         rewinds.path().as_path(),
         &pair,
         honest_blocks.last().unwrap(),
@@ -1325,8 +1330,17 @@ async fn invalid_heavier_fork_journey() {
     // The syncer that kept the prefix restarts. The invalid block stays
     // invalid, so the split headers stored above it are not a path.
     let honest_tip = honest_blocks.last().unwrap();
-    sync_to(syncer.path().as_path(), &pair, honest_tip, 30, "restart").await;
     sync_to(
+        &params,
+        syncer.path().as_path(),
+        &pair,
+        honest_tip,
+        30,
+        "restart",
+    )
+    .await;
+    sync_to(
+        &params,
         syncer.path().as_path(),
         &[honest.local_addr],
         honest_tip,
@@ -1338,6 +1352,7 @@ async fn invalid_heavier_fork_journey() {
     // A fork at the first invalid block: nothing on the split side to keep.
     let fresh = TestDatadir::new().unwrap();
     sync_to(
+        &params,
         fresh.path().as_path(),
         &[split.local_addr, at_fork.local_addr],
         at_fork_blocks.last().unwrap(),

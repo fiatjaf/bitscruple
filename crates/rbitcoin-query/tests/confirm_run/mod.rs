@@ -71,13 +71,7 @@ pub(super) fn mine(
         txdata,
     };
     rbitcoin_consensus::testutil::seal_merkle(&mut block);
-    let target = bitcoin::Target::from_compact(bits);
-    for nonce in 0..u32::MAX {
-        block.header.nonce = nonce;
-        if block.header.validate_pow(target).is_ok() {
-            break;
-        }
-    }
+    rbitcoin_consensus::grind_regtest_pow(&mut block.header);
     block
 }
 
@@ -141,13 +135,7 @@ fn mine_txs(prev: bitcoin::BlockHash, time: u32, txdata: Vec<Transaction>) -> Bl
         txdata,
     };
     rbitcoin_consensus::testutil::seal_merkle(&mut block);
-    let target = bitcoin::Target::from_compact(bits);
-    for nonce in 0..u32::MAX {
-        block.header.nonce = nonce;
-        if block.header.validate_pow(target).is_ok() {
-            break;
-        }
-    }
+    rbitcoin_consensus::grind_regtest_pow(&mut block.header);
     block
 }
 
@@ -162,7 +150,7 @@ fn tip_chain() -> (
     u32,
 ) {
     let (dir, q) = tiny_query_labeled("tip-pair");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();

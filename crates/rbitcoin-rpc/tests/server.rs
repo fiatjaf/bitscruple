@@ -3,7 +3,6 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::StatusCode;
 use rbitcoin_net::MempoolHub;
-use rbitcoin_primitives::Network;
 use rbitcoin_query::Query;
 use rbitcoin_rpc::auth::{RpcAuth, RpcCookiePerms};
 use rbitcoin_rpc::server::*;
@@ -20,7 +19,7 @@ async fn start_rpc(
     cfg: RpcConfig,
     query: Arc<Query>,
     mempool: Option<Arc<MempoolHub>>,
-    regtest: Option<Arc<dyn rbitcoin_rpc::RpcRegtest>>,
+    scruple: Option<Arc<rbitcoin_scruple::Node>>,
     peers: Option<Arc<rbitcoin_net::PeerHub>>,
     chain: Option<Arc<rbitcoin_net::ChainHub>>,
     addrman: Option<Arc<std::sync::Mutex<rbitcoin_net::AddrMan>>>,
@@ -30,7 +29,7 @@ async fn start_rpc(
             .unwrap_or_else(|_| panic!("start_rpc without chain needs unique Query"));
         Arc::new(rbitcoin_net::ChainHub::new(
             query,
-            rbitcoin_consensus::ChainParams::for_network(cfg.network),
+            rbitcoin_consensus::ChainParams::fake(),
             rbitcoin_consensus::Milestone::NONE,
         ))
     });
@@ -47,7 +46,7 @@ async fn start_rpc(
     let peers = peers.unwrap_or_else(rbitcoin_net::PeerHub::new);
     let addrman = addrman
         .unwrap_or_else(|| Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())));
-    run_rpc(cfg, mempool, regtest, peers, chain, addrman).await
+    run_rpc(cfg, mempool, scruple, peers, chain, addrman).await
 }
 
 fn open_regtest_hub(path: &std::path::Path) -> rbitcoin_net::ChainHub {
@@ -80,7 +79,6 @@ fn regtest_rpc(dir: &std::path::Path) -> RpcConfig {
         socket_path: None,
         socket_shared: false,
         datadir: dir.to_path_buf(),
-        network: Network::Regtest,
         token_path: None,
         cookie_path: None,
         cookie_perms: RpcCookiePerms::Owner,
@@ -295,7 +293,7 @@ async fn rpc_smoke_tcp_auth_and_rest_gates() {
             ),
             (
                 "getblockchaininfo",
-                Box::new(|v| assert_eq!(v["result"]["chain"], "regtest")),
+                Box::new(|v| assert_eq!(v["result"]["chain"], "main")),
             ),
         ] {
             let reply = post_rpc(addr, &handle.auth, method, serde_json::json!([]))
@@ -320,7 +318,7 @@ async fn rpc_smoke_tcp_auth_and_rest_gates() {
         )
         .await;
         assert!(
-            rest_text.contains("200") && rest_text.contains("regtest"),
+            rest_text.contains("200") && rest_text.contains("\"main\""),
             "{rest_text}"
         );
         handle.shutdown().await;
@@ -1021,14 +1019,13 @@ fn over_one_mebibyte_block(hub: &Arc<rbitcoin_net::ChainHub>) -> bitcoin::Block 
         Amount, CompactTarget, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode,
         TxOut, Witness,
     };
-    use rbitcoin_consensus::regtest_pad::{
+    use rbitcoin_consensus::fake_scruple::{
         grind_regtest_pow, mine_regtest_paying, regtest_coinbase, REGTEST_POW_BITS,
     };
 
     let script = witness_pad_script();
     let spk = ScriptBuf::new_p2wsh(&bitcoin::WScriptHash::hash(script.as_bytes()));
-    let subsidy =
-        rbitcoin_consensus::block_subsidy(1, &rbitcoin_consensus::ChainParams::regtest()) as u64;
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
     let n = 11u64;
     let each = subsidy / n;
     let outputs: Vec<TxOut> = (0..n)
@@ -2840,7 +2837,7 @@ async fn rest_reply_byte_budget_backpressure_and_last_frame_hold() {
             .unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap()["chain"],
-            "regtest"
+            "main"
         );
         drop(body);
         assert_eq!(rb.available(), BUDGET);
@@ -3354,11 +3351,10 @@ fn gbt_prev_ctx() -> (
     let ctx = Arc::new(rbitcoin_rpc::methods::RpcContext {
         query: Arc::clone(&hub.query),
         mempool: Arc::clone(&mp),
-        network: Network::Regtest,
         start: Instant::now(),
         stop: rbitcoin_rpc::methods::StopFlag::new(false),
         subversion: "/rbitcoin:test/".into(),
-        regtest: None,
+        scruple: None,
         peers: rbitcoin_net::PeerHub::new(),
         chain: hub,
         addrman: Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())),
@@ -4202,13 +4198,6 @@ pub(crate) async fn wait_for_active_call(
     .unwrap_or_else(|_| panic!("{method} listed={listed} in getrpcinfo"));
 }
 
-fn http_wait_ctx() -> (
-    Arc<rbitcoin_rpc::methods::RpcContext>,
-    rbitcoin_store::testutil::TempDir,
-) {
-    http_wait_ctx_on(Network::Regtest)
-}
-
 fn http_wait_readers() -> (
     Arc<rbitcoin_rpc::methods::RpcContext>,
     rbitcoin_store::testutil::TempDir,
@@ -4220,9 +4209,7 @@ fn http_wait_readers() -> (
     (ctx, dir, readers)
 }
 
-fn http_wait_ctx_on(
-    network: Network,
-) -> (
+fn http_wait_ctx() -> (
     Arc<rbitcoin_rpc::methods::RpcContext>,
     rbitcoin_store::testutil::TempDir,
 ) {
@@ -4236,11 +4223,10 @@ fn http_wait_ctx_on(
     let ctx = Arc::new(rbitcoin_rpc::methods::RpcContext {
         query: Arc::clone(&hub.query),
         mempool: mp,
-        network,
         start: Instant::now(),
         stop: rbitcoin_rpc::methods::StopFlag::new(false),
         subversion: "/rbitcoin:test/".into(),
-        regtest: None,
+        scruple: None,
         peers: rbitcoin_net::PeerHub::new(),
         chain: hub,
         addrman: Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())),
@@ -4386,96 +4372,6 @@ fn gbt_longpoll_outside_the_http_server_does_not_wait() {
         .expect("dispatch parked on a current longpollid")
         .unwrap();
     assert_eq!(template["longpollid"], current);
-}
-
-/// A mainnet longpoll that fails the peer check before its wait answers with
-/// that error. A peer that connects while the call waits for a work slot
-/// must not turn the reply into a template the client already has. The
-/// refusal still writes its `--api-log` line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn gbt_longpoll_answers_the_check_its_wait_failed() {
-    use bitcoin::p2p::address::Address;
-    use bitcoin::p2p::message_network::VersionMessage;
-    use bitcoin::p2p::ServiceFlags;
-    use rbitcoin_query::ApiSurface;
-
-    let (ctx, dir) = http_wait_ctx_on(Network::Mainnet);
-    let api_log = dir.join("api.jsonl");
-    rbitcoin_log::init_api_log(&api_log).unwrap();
-    ctx.chain
-        .mine(1, bitcoin::ScriptBuf::from_bytes(vec![0x51]), vec![])
-        .unwrap();
-    assert!(
-        !ctx.chain.in_ibd(),
-        "a fresh tip leaves only the peer check"
-    );
-    ctx.query.set_api_read_budget(1);
-    let budget = ctx.query.api_read_budget();
-    let store = budget.acquire(ApiSurface::Rpc).await;
-    let mut state = gbt_app(Arc::clone(&ctx));
-    state.work_queue = Arc::new(Semaphore::new(1));
-    let work = Arc::clone(&state.work_queue);
-    let longpollid = format!("{}4242", "ab".repeat(32));
-    let body = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "getblocktemplate",
-        "params": [{ "rules": ["segwit"], "longpollid": longpollid }],
-    });
-    let waiter = tokio::spawn(rpc_post(
-        State(state),
-        axum::extract::Request::new(Body::from(body.to_string())),
-    ));
-    // The prep's check waits on the store budget with the work slot dropped.
-    wait_for_store_budget(&ctx).await;
-    let slot = work.try_acquire_owned().expect("the prep dropped its slot");
-    drop(store);
-    timeout(Duration::from_secs(2), async {
-        while budget.waiting(ApiSurface::Rpc) > 0 || budget.held(ApiSurface::Rpc) > 0 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the prep ran its check");
-    let addr: SocketAddr = "10.0.0.1:8333".parse().unwrap();
-    let _peer = ctx.peers.register(
-        addr,
-        addr,
-        &VersionMessage {
-            version: 70016,
-            services: ServiceFlags::NETWORK,
-            timestamp: 0,
-            receiver: Address::new(&addr, ServiceFlags::NONE),
-            sender: Address::new(&addr, ServiceFlags::NONE),
-            nonce: 1,
-            user_agent: "/rbitcoin:test/".into(),
-            start_height: 0,
-            relay: true,
-        },
-        false,
-        rbitcoin_net::PeerConnType::OutboundFullRelay,
-    );
-    drop(slot);
-    let response = timeout(Duration::from_secs(5), waiter)
-        .await
-        .expect("the longpoll answered")
-        .unwrap();
-    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
-        .await
-        .unwrap();
-    let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(
-        reply["error"]["code"],
-        rbitcoin_rpc::methods::ERR_CLIENT_NOT_CONNECTED,
-        "{reply}"
-    );
-    rbitcoin_log::close_api_log();
-    let logged = std::fs::read_to_string(&api_log).unwrap();
-    assert!(
-        logged.lines().any(|line| line.contains(&longpollid)
-            && line.contains("\"err\":\"Bitcoin Core is not connected!\"")),
-        "no api log line for the refused longpoll: {logged}"
-    );
 }
 
 /// `mining_getblocktemplate_longpoll.py` sees the request line while the
@@ -4641,27 +4537,6 @@ async fn accept_loop_shutdown_signal_and_cap_reject_logging() {
             (1..N).contains(&rejects),
             "reject lines {rejects} for {N} connections past the cap: {lines:?}"
         );
-    }
-
-    // 3. A waited sibling does not mark a batch getblocktemplate satisfied (mainnet no-peers -> -9).
-    {
-        let (ctx, _dir) = http_wait_ctx_on(Network::Mainnet);
-        let body = serde_json::json!([
-            { "method": "waitfornewblock", "params": [0], "id": 1 },
-            {
-                "method": "getblocktemplate",
-                "params": [{ "rules": ["segwit"] }],
-                "id": 2
-            }
-        ]);
-        let flags = satisfy_http_wait(&ctx, &body).await;
-        assert_eq!(flags, vec![true, false]);
-        let HttpRpcOut::Json(_, value) = exec_http_rpc(&ctx, body, &flags) else {
-            panic!("expected a json body");
-        };
-        let err = &value.as_array().expect("batch")[1]["error"];
-        assert_eq!(err["code"], -9, "{err}");
-        assert_eq!(err["message"], "Bitcoin Core is not connected!");
     }
 }
 

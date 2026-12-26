@@ -17,7 +17,6 @@ use axum::Router;
 use rbitcoin_electrum::{LISTEN_DOWN, LISTEN_OFF};
 use rbitcoin_log::{info, progress, warn};
 use rbitcoin_net::{BlockingRegion, ChainHub, MempoolHub, PeerHub};
-use rbitcoin_primitives::Network;
 use rbitcoin_rpc::http::{serve_http1_connection, DEFAULT_MIN_DRAIN_RATE};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -100,7 +99,6 @@ impl Phase {
 /// transition; every read is an atomic load or a `OnceLock` get.
 pub struct NodeStatus {
     pub phase: AtomicU8,
-    pub network: Network,
     pub sh_index: bool,
     pub started: SystemTime,
     pub chain: OnceLock<Arc<ChainHub>>,
@@ -112,10 +110,9 @@ pub struct NodeStatus {
 }
 
 impl NodeStatus {
-    pub fn new(network: Network, sh_index: bool) -> Arc<Self> {
+    pub fn new(sh_index: bool) -> Arc<Self> {
         Arc::new(Self {
             phase: AtomicU8::new(Phase::Opening as u8),
-            network,
             sh_index,
             started: SystemTime::now(),
             chain: OnceLock::new(),

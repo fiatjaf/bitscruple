@@ -155,7 +155,7 @@ fn class_a_header_and_txids(
     let ctx = ValidationContext::archive_structure(params);
     let txids = validate_block_structure_hashed(block, &ctx)?;
     let hash = block.header.block_hash().to_byte_array();
-    rbitcoin_consensus::header::pow_hash_meets_target(hash, block.header.bits, params.pow_limit)?;
+    rbitcoin_consensus::header::pow_hash_meets_target(hash, block.header.bits, params)?;
     let prev = block.header.prev_blockhash;
     let prev_fk = if prev.to_byte_array() == [0u8; 32] {
         Fk::NULL

@@ -39,7 +39,6 @@ fn spend_block(prev: [u8; 32]) -> Block {
 fn archived_stamp_matches_shared_helper_on_skeleton() {
     use rbitcoin_query::BatchParentIds;
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
     let parent_txid = {
         let mut t = [0u8; 32];
         t[0] = 0x81;
@@ -63,7 +62,7 @@ fn archived_stamp_matches_shared_helper_on_skeleton() {
     .expect("shared helper");
 
     let meta = BodyMeta {
-        height: Height(params.btc.bip34_height),
+        height: Height(1),
         hash: [0u8; 32],
         header_fk: rbitcoin_primitives::Fk::NULL,
         header_rec: HeaderRecord {
@@ -122,7 +121,7 @@ fn stamp_uses_caller_pres() {
     use rbitcoin_query::TxPrecompute;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -172,7 +171,7 @@ fn stamp_skips_header_ensure_when_pipeline_carries_fk() {
     use std::sync::atomic::Ordering;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -238,7 +237,7 @@ fn wire_lookup_uses_carried_header_hash() {
     use rbitcoin_query::accept_and_connect_block;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -300,7 +299,7 @@ fn stamp_does_not_bind_carried_fk_when_store_hash_differs() {
     use std::sync::atomic::Ordering;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let genesis_fk = q
@@ -345,7 +344,7 @@ fn stamp_rejects_carried_header_length_mismatch() {
     use rbitcoin_query::accept_and_connect_block;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);

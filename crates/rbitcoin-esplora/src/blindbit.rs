@@ -366,7 +366,7 @@ pub async fn info(State(st): State<AppState>, Extension(p): Extension<BlindbitPe
         };
         json_reply_here(json!({
             // `spdk` parses this with `Network::from_core_arg`.
-            "network": st.network.to_core_arg(),
+            "network": "main",
             "height": height,
             "tweaks_only": false,
             "tweaks_full_basic": true,

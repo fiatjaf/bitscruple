@@ -19,11 +19,10 @@ fn rpc_ctx(
         query: std::sync::Arc::clone(&hub.query),
         chain: std::sync::Arc::clone(hub),
         mempool: mp,
-        network: rbitcoin_primitives::Network::Regtest,
         start: std::time::Instant::now(),
         stop: rbitcoin_rpc::methods::StopFlag::new(false),
         subversion: String::new(),
-        regtest: None,
+        scruple: None,
         peers: rbitcoin_net::PeerHub::new(),
         addrman: std::sync::Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())),
         logpath: String::new(),
@@ -62,7 +61,6 @@ async fn ibd_header_height_survives_resume() {
     use rbitcoin_ibd::ibd::{apply_headers_event, header_walk, IbdWorkState};
 
     use rbitcoin_node::health::{router, NodeStatus, Phase};
-    use rbitcoin_primitives::Network;
     use rbitcoin_query::Query;
     use std::sync::Arc;
 
@@ -84,7 +82,7 @@ async fn ibd_header_height_survives_resume() {
     })
     .await
     .unwrap();
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     status.chain.set(Arc::clone(&hub)).ok().unwrap();
     status.enter(Phase::CatchUp);
     let (listener, addr) = rbitcoin_net::testutil::bind_loopback().await;
@@ -104,7 +102,7 @@ async fn ibd_header_height_survives_resume() {
             let mut next = parent;
             next.prev_blockhash = parent.block_hash();
             next.merkle_root = bitcoin::TxMerkleNode::from_byte_array([n; 32]);
-            next.time += 1;
+            next.time += 600;
             rbitcoin_consensus::grind_regtest_pow(&mut next);
             headers.push(next);
             parent = next;
@@ -147,7 +145,7 @@ async fn ibd_header_height_survives_resume() {
     .await
     .unwrap();
     let (hub, mut st) = resumed;
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     status.chain.set(Arc::clone(&hub)).ok().unwrap();
     status.enter(Phase::CatchUp);
     let addr = super::serve(router(status, true)).await;
@@ -164,7 +162,7 @@ async fn ibd_header_height_survives_resume() {
             let mut next = parent;
             next.prev_blockhash = parent.block_hash();
             next.merkle_root = bitcoin::TxMerkleNode::from_byte_array([n; 32]);
-            next.time += 1;
+            next.time += 600;
             rbitcoin_consensus::grind_regtest_pow(&mut next);
             headers.push(next);
             parent = next;
@@ -303,7 +301,7 @@ fn byte_metrics_equal_getnettotals_across_a_disconnect() {
     let (_dir, hub) = rbitcoin_net::chain::tiny_regtest_hub_labeled("byte-metrics");
     let hub = Arc::new(hub);
     let peers = rbitcoin_net::PeerHub::new();
-    let status = NodeStatus::new(rbitcoin_primitives::Network::Regtest, false);
+    let status = NodeStatus::new(false);
     status.peers.set(Arc::clone(&peers)).ok().unwrap();
     let (_mp_dir, mut ctx) = rpc_ctx(&hub);
     ctx.peers = Arc::clone(&peers);

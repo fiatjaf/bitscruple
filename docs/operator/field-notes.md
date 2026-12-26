@@ -17,7 +17,7 @@ worker-count option, and `RAYON_NUM_THREADS` does not configure this pool.
 # Use --milestone 0 for full historical script validation.
 nice -n 10 ionice -c 3 ./target/release/rbitcoin-node \
   --datadir /mnt/dedicated/datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --max-outbound 12 \
   --mempool-size-mb 200 \
   --log-level info

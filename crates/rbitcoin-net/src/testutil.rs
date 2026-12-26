@@ -7,7 +7,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 /// Regtest [`ChainHub`] with no milestone over `query`.
 pub fn regtest_hub(query: Query) -> ChainHub {
-    ChainHub::new(query, ChainParams::regtest(), Milestone::NONE)
+    ChainHub::new(query, ChainParams::fake(), Milestone::NONE)
 }
 
 /// Tiny-head regtest [`ChainHub`] for tests. Not an operator API.

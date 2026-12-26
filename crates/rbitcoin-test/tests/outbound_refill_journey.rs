@@ -132,7 +132,7 @@ async fn listen_shared(
     let node = P2PNode::start(
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -386,30 +386,19 @@ async fn wait_learned_relay(
 }
 
 /// At `--max-outbound`, a short stale-tip wait rotates one outbound
-/// full-relay peer when seeds are on, and does not rotate when they are off.
-async fn stale_rotation(root: &Path, addrs: &[SocketAddr], seeds: bool) {
-    let dir = root.join(if seeds { "stale-on" } else { "stale-off" });
+/// full-relay peer.
+async fn stale_rotation(root: &Path, addrs: &[SocketAddr]) {
+    let dir = root.join("stale");
     assert_eq!(addrs.len(), 6, "one spare address past --max-outbound");
     write_book(&dir, addrs);
     let mut cfg = base_cfg(&dir);
-    cfg.listen.use_seeds = seeds;
-    // Seeds on: once the quota is full the next stale poll may rotate.
-    // Seeds off stays at 1s so the decline is a stagnant pass, not the
-    // first poll of the run.
-    cfg.stale_tip = if seeds {
-        Duration::from_millis(1)
-    } else {
-        Duration::from_secs(1)
-    };
+    // Once the quota is full the next stale poll may rotate.
+    cfg.stale_tip = Duration::from_millis(1);
     cfg.stale_poll = Duration::from_millis(200);
     let mut join = spawn_run(cfg);
     let rpc = published_listener(&dir, "rpc", Duration::from_secs(40), &mut join).await;
     let _ = wait_full_relay(rpc, MAX_OUT as usize, MAX_OUT as usize).await;
-    let pass_key = if seeds {
-        "rotated"
-    } else {
-        "skipped_seeds_off"
-    };
+    let pass_key = "rotated";
     // A rotation drops one row before the replacement connects. Only a full
     // quota is a snapshot. The next full quota is the pass under test.
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -427,17 +416,9 @@ async fn stale_rotation(root: &Path, addrs: &[SocketAddr], seeds: bool) {
         if live.len() == MAX_OUT as usize {
             if let Some((seen, before)) = &prev {
                 if pass > *seen {
-                    if seeds {
-                        let replaced = before.difference(&ids).count() == 1
-                            && ids.difference(before).count() == 1;
-                        if replaced {
-                            break;
-                        }
-                    } else {
-                        assert_eq!(
-                            ids, *before,
-                            "seeds off must not rotate an outbound-full-relay"
-                        );
+                    let replaced =
+                        before.difference(&ids).count() == 1 && ids.difference(before).count() == 1;
+                    if replaced {
                         break;
                     }
                 }
@@ -615,8 +596,7 @@ async fn journey() {
     pinned_connect(&root, pinned, book).await;
     unresolved_connect(&root, book).await;
     pinned_trust(&root, pinned, book).await;
-    stale_rotation(&root, &addrs[..6], true).await;
-    stale_rotation(&root, &addrs[..6], false).await;
+    stale_rotation(&root, &addrs[..6]).await;
     listener.shutdown().await;
     genesis_book_peer(&root, ips[LEARNED_PEERS + 1]).await;
     // A seed caches its `getaddr` answer, so the one-row answer needs a

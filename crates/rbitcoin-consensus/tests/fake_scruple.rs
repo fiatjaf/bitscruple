@@ -1,6 +1,10 @@
 use bitcoin::block::Version;
-use bitcoin::{Amount, Block, CompactTarget, ScriptBuf, Target};
-use rbitcoin_consensus::regtest_pad::*;
+use bitcoin::{Block, CompactTarget, ScriptBuf, Target};
+use rbitcoin_consensus::block::{check_coinbase_value, ValidationContext};
+use rbitcoin_consensus::fake_scruple::*;
+use rbitcoin_consensus::{block_reject_reason, ChainParams, Milestone};
+use rbitcoin_primitives::Height;
+use std::sync::Arc;
 
 #[test]
 fn mine_regtest_paying_sets_coinbase_script() {
@@ -17,23 +21,6 @@ fn mine_regtest_paying_sets_coinbase_script() {
     assert_eq!(b.header.prev_blockhash, genesis.block_hash());
     let target = Target::from_compact(b.header.bits);
     assert!(b.header.validate_pow(target).is_ok());
-}
-
-#[test]
-fn mine_empty_regtest_uses_regtest_halving_subsidy() {
-    let genesis = rbitcoin_consensus::testutil::regtest_genesis();
-    let prev = genesis.block_hash();
-    let t = genesis.header.time + 1;
-    let b149 = mine_empty_regtest(prev, t, 149);
-    let b150 = mine_empty_regtest(prev, t, 150);
-    assert_eq!(
-        b149.txdata[0].output[0].value,
-        Amount::from_sat(50_0000_0000)
-    );
-    assert_eq!(
-        b150.txdata[0].output[0].value,
-        Amount::from_sat(25_0000_0000)
-    );
 }
 
 /// `0x1b7fffff` is about 2^40 times the regtest pow limit, past one nonce span.
@@ -151,6 +138,8 @@ fn prepare_regtest_candidate_keeps_version_and_txids() {
     assert!(block.header.validate_pow(target).is_ok());
 }
 
+/// The fuzzer compares with Bitcoin Core on this block, so it is on Core's
+/// regtest genesis.
 #[test]
 fn regtest_height1_fixture_matches_mine_empty() {
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
@@ -175,4 +164,32 @@ fn regtest_height1_fixture_matches_mine_empty() {
         raw,
         "regtest_height1.bin must match mine_empty_regtest(genesis, t+600, 1)"
     );
+}
+
+/// A miner gets a deposit in every block, unless the test says what is
+/// deposited there.
+#[test]
+fn deposits_on_demand() {
+    let scruple = Arc::new(FakeScruple::default());
+    let params = ChainParams::on_fake(Arc::clone(&scruple));
+    let genesis = rbitcoin_consensus::testutil::regtest_genesis();
+    let ctx = ValidationContext::at(&params, Height(1), Milestone::NONE);
+    let check = |outputs: &[u64], fees| {
+        let mut block = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
+        block.txdata[0].output = outputs
+            .iter()
+            .map(|sat| rbitcoin_consensus::testutil::op_true_out(*sat))
+            .collect();
+        check_coinbase_value(&block, &ctx, fees).map_err(|e| block_reject_reason(&e).to_string())
+    };
+    let too_much = Err("bad-cb-amount".to_string());
+    assert_eq!(check(&[FAKE_DEPOSIT + 7], 7), Ok(()));
+    assert_eq!(check(&[FAKE_DEPOSIT + 8], 7), too_much);
+
+    let deposit = rbitcoin_consensus::testutil::op_true_out(1_000);
+    scruple.deposit(genesis.block_hash(), vec![deposit]);
+    assert_eq!(check(&[1_000, 7], 7), Ok(()));
+    assert_eq!(check(&[1_000, 8], 7), too_much);
+    let missing = Err("bad-cb-deposits".to_string());
+    assert_eq!(check(&[999, 7], 7), missing);
 }

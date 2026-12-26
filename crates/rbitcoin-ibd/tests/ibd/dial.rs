@@ -1,5 +1,4 @@
 use bitcoin::hashes::Hash;
-use bitcoin::p2p::Magic;
 use bitcoin::BlockHash;
 use rbitcoin_ibd::ibd::dial::*;
 use rbitcoin_ibd::ibd::peer_io::solicit_track;
@@ -978,7 +977,7 @@ fn dials_to(connect: &[rbitcoin_net::NetAddr], perms: Option<Arc<PeerHub>>) -> D
     let (body, _) = tokio::sync::mpsc::unbounded_channel();
     let (ctrl, _) = tokio::sync::mpsc::unbounded_channel();
     Dials::new(DialEnv {
-        magic: Magic::REGTEST,
+        wire: rbitcoin_net::codec::Wire::fake(),
         local_addr: addr(1),
         sinks: PeerEventSinks {
             rpc_id: None,
@@ -1253,7 +1252,7 @@ async fn ibd_dial_refuses_discouraged_and_banned_onion_on_any_port() {
             rbitcoin_ibd::ibd::peer_io::spawn_peer(
                 1,
                 target,
-                Magic::REGTEST,
+                rbitcoin_net::codec::Wire::fake(),
                 addr(1),
                 Some(0),
                 sinks,
@@ -1286,7 +1285,7 @@ async fn ibd_dial_over_ip_counts_bytes_in_net_totals() {
         let (_ver, mut reader, _writer, _counters, _tcp) = connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             peer_addr,
             from,
             0,
@@ -1297,7 +1296,7 @@ async fn ibd_dial_over_ip_counts_bytes_in_net_totals() {
         )
         .await
         .unwrap();
-        while rbitcoin_net::v2::read_v2_frame(&mut reader, Magic::REGTEST)
+        while rbitcoin_net::v2::read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake())
             .await
             .is_ok()
         {}
@@ -1314,7 +1313,7 @@ async fn ibd_dial_over_ip_counts_bytes_in_net_totals() {
     let slot = rbitcoin_ibd::ibd::peer_io::spawn_peer(
         1,
         rbitcoin_net::NetAddr::Ip(peer_addr),
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake(),
         addr(1),
         Some(0),
         sinks,

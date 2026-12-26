@@ -19,7 +19,7 @@ use bitcoin::consensus::encode::VarInt;
 
 use rbitcoin_consensus::block::{
     apply_witness_commitment, bip34_height_script, block_has_witness, block_has_witness_from_pres,
-    block_subsidy, check_tx_local, last_script_push, merkle_root_bytes, script_sigop_count,
+    check_tx_local, last_script_push, merkle_root_bytes, script_sigop_count,
     validate_block_structure, validate_block_structure_with_pres, witness_commitment_script,
     PendingCreates, ScriptCheckJob, ScriptVerifyFlags, ValidationContext, MAX_BLOCK_STRIPPED_SIZE,
     MAX_BLOCK_TX_COUNT, MAX_BLOCK_WEIGHT, MIN_TX_WEIGHT,
@@ -27,7 +27,7 @@ use rbitcoin_consensus::block::{
 use rbitcoin_consensus::{ChainParams, ConsensusError, Milestone};
 
 fn params() -> ChainParams {
-    ChainParams::regtest()
+    ChainParams::fake()
 }
 
 fn ctx_h(height: u32) -> ValidationContext<'static> {
@@ -392,7 +392,7 @@ fn rejects_unspent_overwrite(q: &rbitcoin_query::Query, first: &Transaction) {
     use rbitcoin_primitives::Fk;
     use rbitcoin_query::{BatchParents, U32Map};
     let dup = block_with(vec![first.clone()]);
-    let mainnet = Box::leak(Box::new(ChainParams::mainnet()));
+    let mainnet = Box::leak(Box::new(ChainParams::fake()));
     for ctx in [
         ctx_h(10),
         ValidationContext::at(mainnet, Height(2), Milestone::NONE),
@@ -636,7 +636,7 @@ fn structure_merkle_mutation_duplicate_and_many_outpoints() {
 
 #[test]
 fn s7_s9_bip34_push_and_coinbase_length() {
-    for params in [ChainParams::mainnet(), ChainParams::regtest()] {
+    for params in [ChainParams::fake()] {
         for height in [1, 227_931] {
             let ctx = ValidationContext::at(&params, Height(height), Milestone::NONE);
             validate_block_structure(&block_with(vec![coinbase(height)]), &ctx)
@@ -667,7 +667,7 @@ fn s7_s9_bip34_push_and_coinbase_length() {
 fn s8_witness_commitment_gates_and_helpers() {
     let mut zero_commit = vec![0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed];
     zero_commit.extend([0u8; 32]);
-    let mainnet = Box::leak(Box::new(ChainParams::mainnet()));
+    let mainnet = Box::leak(Box::new(ChainParams::fake()));
     let arch_ctx = ValidationContext::archive_structure(mainnet);
     assert!(!arch_ctx.enforce_height_gates);
     let mut spend = non_coinbase_spend(10);
@@ -834,7 +834,7 @@ fn s8_witness_commitment_reserved_selection_and_nonce_rules() {
     check_witness_last_output_missing_and_non32_reserved();
 }
 
-fn check_subsidy_and_merkle() {
+fn check_coinbase_value_and_merkle() {
     let a = [1u8; 32];
     assert_eq!(merkle_root_bytes(&[a]), a);
     assert_ne!(
@@ -843,29 +843,18 @@ fn check_subsidy_and_merkle() {
     );
     assert_eq!(merkle_root_bytes(&[]), [0u8; 32]);
 
-    let main = ChainParams::mainnet();
-    assert_eq!(block_subsidy(0, &main), 50_0000_0000);
-    assert_eq!(block_subsidy(209_999, &main), 50_0000_0000);
-    assert_eq!(block_subsidy(210_000, &main), 25_0000_0000);
-    assert_eq!(block_subsidy(419_999, &main), 25_0000_0000);
-    assert_eq!(block_subsidy(420_000, &main), 12_5000_0000);
-    assert_eq!(block_subsidy(210_000 * 64, &main), 0);
-    let rt = ChainParams::regtest();
-    assert_eq!(block_subsidy(149, &rt), 50_0000_0000);
-    assert_eq!(block_subsidy(150, &rt), 25_0000_0000);
-
     let mut cb = coinbase(1);
     cb.output[0].value = Amount::from_sat(50_0000_0000 + 1);
     assert_bad_block(
-        rbitcoin_consensus::block::check_coinbase_subsidy(&block_with(vec![cb]), &ctx_h(1), 0)
+        rbitcoin_consensus::block::check_coinbase_value(&block_with(vec![cb]), &ctx_h(1), 0)
             .unwrap_err(),
-        "coinbase excess value",
+        "bad-cb-amount",
     );
 }
 
 #[test]
-fn consensus_subsidy_merkle_and_value_limits() {
-    check_subsidy_and_merkle();
+fn coinbase_value_merkle_and_value_limits() {
+    check_coinbase_value_and_merkle();
 
     use rbitcoin_consensus::block::{
         assemble_tx_value_out, exceeds_max_money, money_range_out_sum,
@@ -1328,7 +1317,7 @@ fn optimistic_assemble_unstamped_parent_is_invariant() {
     use rbitcoin_query::accept_and_connect_block;
     use rbitcoin_query::{BatchParents, OutPointSet, SpendEdges};
     let (_path, q) = rbitcoin_query::testutil::tiny_query_labeled("assemble-unstamped");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -1403,7 +1392,7 @@ fn preverified_connect_row_reaches_the_spend_rule() {
     use std::sync::Arc;
 
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("preverified-connect");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     rbitcoin_query::accept_and_connect_block(
         &q,
@@ -1523,7 +1512,7 @@ fn genesis_coinbase_is_never_a_coin() {
     use rbitcoin_consensus::{mine_empty_regtest, prepare_regtest_candidate};
     use rbitcoin_query::{accept_and_connect_block, pad_empty_from};
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("genesis-cb-spend");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let op = OutPoint {
@@ -1581,7 +1570,7 @@ fn anchored_milestone_skips_a_failing_p2pkh_script() {
     use rbitcoin_query::{accept_and_connect_block, pad_empty_from};
 
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("anchor-skip-p2pkh");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
 
@@ -1678,7 +1667,7 @@ fn spending_an_unspendable_output_is_missing_prevout() {
     use rbitcoin_consensus::{mine_empty_regtest, prepare_regtest_candidate};
     use rbitcoin_query::{accept_and_connect_block, pad_empty_from};
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("unspendable-not-a-coin");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
 
@@ -1708,7 +1697,7 @@ fn spending_an_unspendable_output_is_missing_prevout() {
         )
     }
 
-    let subsidy = block_subsidy(1, &params) as u64;
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
     let op_return = vec![0x6a];
     let coin = spendable_10k();
     let mut oversize = coin.clone();
@@ -1831,7 +1820,7 @@ fn accept_rejects_a_child_before_its_parent_in_one_block() {
     use rbitcoin_consensus::{mine_empty_regtest, prepare_regtest_candidate};
     use rbitcoin_query::accept_and_connect_block;
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("child-before-parent");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -1916,7 +1905,7 @@ fn assemble_milestone_pin_still_rejects_bad_blk_sigops() {
         )],
     };
     let b = block_with(vec![coinbase(1), spend]);
-    let params = Box::leak(Box::new(ChainParams::regtest()));
+    let params = Box::leak(Box::new(ChainParams::fake()));
     let ctx = ValidationContext::at(params, Height(1), Milestone::height(100));
     assert!(ctx.milestone.skips_scripts_at(ctx.height.0));
     let spend_fk = Fk(100);
@@ -2005,7 +1994,7 @@ fn low_work_fork_runs_scripts(q: &rbitcoin_query::Query) {
         )],
     };
     let b = block_with(vec![coinbase(1), spend]);
-    let params = Box::leak(Box::new(ChainParams::mainnet()));
+    let params = Box::leak(Box::new(ChainParams::fake()));
     let anchor_hash = [0xabu8; 32];
     let mut min = [0u8; 32];
     min[1] = 1;
@@ -2298,7 +2287,7 @@ fn n1_assemble_cold_why_reasons() {
     use rbitcoin_query::BatchParents;
     use rbitcoin_store::OutputRecord;
     let (_path, q) = rbitcoin_query::testutil::tiny_query_labeled("n1-cold-why");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, ms).unwrap();
@@ -2320,13 +2309,7 @@ fn n1_assemble_cold_why_reasons() {
             txdata: vec![coinbase(h)],
         };
         rbitcoin_consensus::testutil::seal_merkle(&mut block);
-        let target = bitcoin::Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         last_cb = block.txdata[0].compute_txid();
         accept_and_connect_block(&q, &params, Height(h), &block, ms).unwrap();
         last_cb_fk = q
@@ -2517,7 +2500,7 @@ fn already_archived_schema13_pin_identity_tip_follow() {
     use std::sync::Arc;
     let (_path, q) = rbitcoin_query::testutil::tiny_query_labeled("plan-none-pin-id");
     q.set_spend_index(true);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
 
@@ -2535,13 +2518,7 @@ fn already_archived_schema13_pin_identity_tip_follow() {
             txdata: vec![coinbase(h)],
         };
         rbitcoin_consensus::testutil::seal_merkle(&mut block);
-        let target = bitcoin::Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         block
     }
     fn mine_with(prev: BlockHash, time: u32, h: u32, extra: Vec<Transaction>) -> Block {
@@ -2560,13 +2537,7 @@ fn already_archived_schema13_pin_identity_tip_follow() {
             txdata: txs,
         };
         rbitcoin_consensus::testutil::seal_merkle(&mut block);
-        let target = bitcoin::Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         block
     }
     fn spend_acs(prev: bitcoin::Txid, vout: u32, val: Amount) -> Transaction {

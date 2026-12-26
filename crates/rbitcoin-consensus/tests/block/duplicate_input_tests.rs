@@ -9,7 +9,7 @@ use rbitcoin_consensus::block::{validate_block_structure, JobPrevouts};
 use rbitcoin_consensus::{ChainParams, ConsensusError, ValidationContext, REGTEST_POW_BITS};
 
 fn ctx() -> ValidationContext<'static> {
-    let params = Box::leak(Box::new(ChainParams::regtest()));
+    let params = Box::leak(Box::new(ChainParams::fake()));
     ValidationContext::archive_structure(params)
 }
 

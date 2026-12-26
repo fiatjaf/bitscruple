@@ -16,7 +16,7 @@ use rbitcoin_test::{pad_empty_from, TestDatadir};
 fn regtest_q() -> (TestDatadir, Query, ChainParams) {
     let td = TestDatadir::new().unwrap();
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     (td, q, params)
 }
 
@@ -36,7 +36,8 @@ fn open_empty_snap(which: EmptySnap) -> (TestDatadir, Query) {
 fn pin_h6_pow_limit(q: &Query, params: &ChainParams, genesis: &bitcoin::Block) {
     let near = mine_regtest_block(genesis.block_hash(), genesis.header.time + 1, 1, vec![]);
     let mut tight = params.clone();
-    tight.pow_limit = ChainParams::mainnet().pow_limit;
+    tight.pow_limit =
+        bitcoin::Target::from_compact(bitcoin::CompactTarget::from_consensus(0x1d00_ffff));
     let err = validate_header(q, &tight, Height(1), &near.header).unwrap_err();
     assert!(
         matches!(err, ConfirmError::Rules(ConsensusError::BadHeader(s)) if s.contains("pow limit")),
@@ -107,15 +108,9 @@ fn h8_rejects_timestamp_too_far_in_future() {
         .unwrap_or(1_700_000_000)
         .saturating_add(3 * 60 * 60);
     let mut bad = mine_regtest_block(g.block_hash(), far, 1, vec![]);
-    let expected = expected_next_bits(&q, &params, Height(1), far).unwrap();
+    let expected = expected_next_bits(&q, &params, Height(1)).unwrap();
     bad.header.bits = expected;
-    let target = bitcoin::Target::from_compact(expected);
-    for nonce in 0..u32::MAX {
-        bad.header.nonce = nonce;
-        if bad.header.validate_pow(target).is_ok() {
-            break;
-        }
-    }
+    rbitcoin_consensus::grind_regtest_pow(&mut bad.header);
     let err = validate_header(&q, &params, Height(1), &bad.header).unwrap_err();
     assert!(
         matches!(err, ConfirmError::Rules(ConsensusError::BadHeader(s)) if s.contains("future")),
@@ -134,40 +129,38 @@ fn grind_pow(block: &mut bitcoin::Block) {
     panic!("failed to grind regtest pow");
 }
 
-fn pin_subsidy_interval_two_overlay() {
-    let (_td, q, mut params) = regtest_q();
-    params.overlay_subsidy_halving_interval(2);
+/// Scruple says who gets the deposits of a block, and its coinbase pays exactly them.
+fn pin_chosen_deposits() {
+    let scruple = std::sync::Arc::new(rbitcoin_consensus::fake_scruple::FakeScruple::default());
+    let params = ChainParams::on_fake(scruple.clone());
+    let td = TestDatadir::new().unwrap();
+    let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     let g = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &g, Milestone::NONE).unwrap();
-    let h1 = mine_regtest_block(g.block_hash(), g.header.time + 600, 1, vec![]);
-    accept_and_connect_block(&q, &params, Height(1), &h1, Milestone::NONE)
-        .expect("interval-1 empty still 50 BTC");
+    let block = |sat: u64| {
+        let mut b = mine_regtest_block(g.block_hash(), g.header.time + 600, 1, vec![]);
+        b.txdata[0].output[0].value = Amount::from_sat(sat);
+        rbitcoin_consensus::testutil::seal_merkle(&mut b);
+        grind_pow(&mut b);
+        b
+    };
+    let deposit = block(25_0000_0000);
+    scruple.deposit(g.block_hash(), deposit.txdata[0].output.clone());
+    for wrong in [25_0000_0000 + 1, 25_0000_0000 - 1, 50_0000_0000] {
+        let err = accept_and_connect_block(&q, &params, Height(1), &block(wrong), Milestone::NONE);
+        assert!(
+            matches!(
+                err,
+                Err(ConfirmError::Rules(ConsensusError::BadBlock(
+                    "bad-cb-deposits"
+                )))
+            ),
+            "{wrong}: {err:?}"
+        );
+    }
+    accept_and_connect_block(&q, &params, Height(1), &deposit, Milestone::NONE)
+        .expect("a block that pays the deposits");
     assert_eq!(q.tip_height(), Some(Height(1)));
-
-    let old_floor = mine_regtest_block(h1.block_hash(), h1.header.time + 599, 2, vec![]);
-    let err = accept_and_connect_block(&q, &params, Height(2), &old_floor, Milestone::NONE);
-    assert!(
-        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadBlock(s))) if s.contains("coinbase excess")),
-        "50 BTC at interval must exceed the new 25 BTC floor: {err:?}"
-    );
-
-    let mut excess = mine_regtest_block(h1.block_hash(), h1.header.time + 601, 2, vec![]);
-    excess.txdata[0].output[0].value = Amount::from_sat(25_0000_0000 + 1);
-    rbitcoin_consensus::testutil::seal_merkle(&mut excess);
-    grind_pow(&mut excess);
-    let err = accept_and_connect_block(&q, &params, Height(2), &excess, Milestone::NONE);
-    assert!(
-        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadBlock(s))) if s.contains("coinbase excess")),
-        "subsidy+1 at new floor: {err:?}"
-    );
-
-    let mut h2 = mine_regtest_block(h1.block_hash(), h1.header.time + 600, 2, vec![]);
-    h2.txdata[0].output[0].value = Amount::from_sat(25_0000_0000);
-    rbitcoin_consensus::testutil::seal_merkle(&mut h2);
-    grind_pow(&mut h2);
-    accept_and_connect_block(&q, &params, Height(2), &h2, Milestone::NONE)
-        .expect("first halving empty is 25 BTC");
-    assert_eq!(q.tip_height(), Some(Height(2)));
 }
 
 #[test]
@@ -175,7 +168,10 @@ fn h7_rejects_header_hash_above_target() {
     let (_td, q, params) = {
         let td = TestDatadir::new().unwrap();
         let q = Query::open_or_create_tiny(td.store_path()).unwrap();
-        let params = ChainParams::mainnet();
+        // So hard that no nonce in this test meets it.
+        let hard = bitcoin::CompactTarget::from_consensus(0x1d00_ffff);
+        let scruple = ChainParams::fake().sidechain;
+        let params = ChainParams::new([0; 4], hard, hard, 600, scruple);
         (td, q, params)
     };
     let g = genesis_block(&params);
@@ -185,7 +181,7 @@ fn h7_rejects_header_hash_above_target() {
     h.time = g.header.time + 600;
     h.version = bitcoin::block::Version::from_consensus(4);
     h.nonce = 0;
-    let expected = expected_next_bits(&q, &params, Height(1), h.time).unwrap();
+    let expected = expected_next_bits(&q, &params, Height(1)).unwrap();
     h.bits = expected;
     if h.validate_pow(bitcoin::Target::from_compact(h.bits))
         .is_ok()
@@ -228,7 +224,7 @@ fn run_spending_first_coinbase_at(spend_h: u32) -> Vec<(Height, bitcoin::Block)>
 
 #[test]
 fn coinbase_maturity_holds_inside_one_confirm_batch() {
-    let maturity = ChainParams::regtest().coinbase_maturity();
+    let maturity = ChainParams::fake().coinbase_maturity();
     for (spend_h, mature) in [(maturity, false), (maturity + 1, true)] {
         let (_td, q, params) = regtest_q();
         connect_genesis(&q, &params);
@@ -254,7 +250,7 @@ fn coinbase_maturity_holds_inside_one_confirm_batch() {
 #[test]
 fn archived_retry_after_a_rejected_write_still_rejects_the_forward_spend() {
     let (_td, q) = open_empty_snap(EmptySnap::H100);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_blk = q.reconstruct_block_at_height(Height(100)).unwrap();
     let (tip, time) = (tip_blk.block_hash(), tip_blk.header.time);
     let b1 = q.reconstruct_block_at_height(Height(1)).unwrap();
@@ -317,7 +313,7 @@ fn archived_retry_after_a_rejected_write_still_rejects_the_forward_spend() {
 #[test]
 fn same_batch_spend_of_a_later_block_is_missing() {
     let (_td, q) = open_empty_snap(EmptySnap::H100);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     assert_eq!(q.tip_height(), Some(Height(100)));
     let tip_blk = q.reconstruct_block_at_height(Height(100)).unwrap();
     let (tip, time) = (tip_blk.block_hash(), tip_blk.header.time);
@@ -441,7 +437,7 @@ fn header_and_spending_boundaries() {
     let tip = tip11.block_hash();
     let mtp = median_time_past(&q11, Height(11)).unwrap();
     let mut eq = mine_regtest_block(tip, mtp, 12, vec![]);
-    let expected = expected_next_bits(&q11, &params, Height(12), eq.header.time).unwrap();
+    let expected = expected_next_bits(&q11, &params, Height(12)).unwrap();
     eq.header.bits = expected;
     grind_pow(&mut eq);
     let err = validate_header(&q11, &params, Height(12), &eq.header).unwrap_err();
@@ -451,7 +447,7 @@ fn header_and_spending_boundaries() {
     );
 
     let mut after = mine_regtest_block(tip, mtp + 1, 12, vec![]);
-    after.header.bits = expected_next_bits(&q11, &params, Height(12), after.header.time).unwrap();
+    after.header.bits = expected_next_bits(&q11, &params, Height(12)).unwrap();
     grind_pow(&mut after);
     validate_header(&q11, &params, Height(12), &after.header).expect("time==mtp+1");
 
@@ -592,7 +588,7 @@ fn header_and_spending_boundaries() {
     grind_pow(&mut excess);
     let err = accept_and_connect_block(&q, &params, Height(101), &excess, Milestone::NONE);
     assert!(
-        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadBlock(s))) if s.contains("coinbase excess")),
+        matches!(err, Err(ConfirmError::Rules(ConsensusError::BadBlock(s))) if s == "bad-cb-amount"),
         "subsidy+1: {err:?}"
     );
 
@@ -653,7 +649,7 @@ fn header_and_spending_boundaries() {
         "already spent: {err:?}"
     );
     pin_bip68_time_lock(&q, &params, child_txid, good.block_hash(), time);
-    pin_subsidy_interval_two_overlay();
+    pin_chosen_deposits();
 }
 
 type Chain = Vec<(Height, bitcoin::Block)>;

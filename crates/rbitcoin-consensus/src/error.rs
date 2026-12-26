@@ -81,7 +81,6 @@ pub fn block_reject_reason(err: &ConsensusError) -> String {
         ConsensusError::BadBlock("first tx not coinbase" | "merkle mutated by a 64-byte tx") => {
             "bad-cb-missing".into()
         }
-        ConsensusError::BadBlock("coinbase excess value") => "bad-cb-amount".into(),
         ConsensusError::BadBlock("coinbase not first") => "bad-cb-multiple".into(),
         // Core has no such CheckBlock rule: the second copy spends a spent
         // input at connect. bad-txns-duplicate is the mutated-merkle reason.

@@ -1,5 +1,4 @@
 use axum::http::{header, StatusCode};
-use bitcoin::Network;
 use rbitcoin_esplora::handlers::{
     block_summary_json, fee_estimates_from, fee_estimates_response, outspend_json,
     sort_txs_newest_first, summaries_json,
@@ -76,42 +75,14 @@ fn cache_control(resp: &axum::response::Response) -> Option<&str> {
 #[test]
 fn fee_estimates_cache_control_follows_electrs() {
     let warm = [(1, 0.000_012_34), (6, 0.000_003_1)];
-    let all = [
-        Network::Bitcoin,
-        Network::Testnet,
-        Network::Testnet4,
-        Network::Signet,
-        Network::Regtest,
-    ];
-    // An estimate is a 200 with electrs' TTL_SHORT on every network.
-    for network in all {
-        let resp = fee_estimates_response(&warm, network);
-        assert_eq!(resp.status(), StatusCode::OK, "{network}");
-        assert_eq!(
-            cache_control(&resp),
-            Some("public, max-age=10"),
-            "{network}"
-        );
-    }
-    // No estimate: `{}` off mainnet keeps the 200's header, as electrs' empty map does.
+    // An estimate is a 200 with electrs' TTL_SHORT.
+    let resp = fee_estimates_response(&warm);
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(cache_control(&resp), Some("public, max-age=10"));
+    // No estimate is a 503 that sends no `Cache-Control`.
     let cold = [(1, -1.0), (6, -1.0)];
-    for network in [
-        Network::Testnet,
-        Network::Testnet4,
-        Network::Signet,
-        Network::Regtest,
-    ] {
-        let resp = fee_estimates_response(&cold, network);
-        assert_eq!(resp.status(), StatusCode::OK, "{network}");
-        assert_eq!(
-            cache_control(&resp),
-            Some("public, max-age=10"),
-            "{network}"
-        );
-    }
-    // Mainnet without an estimate is a 503 that sends no `Cache-Control`.
     for pairs in [&cold[..], &[]] {
-        let resp = fee_estimates_response(pairs, Network::Bitcoin);
+        let resp = fee_estimates_response(pairs);
         assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(cache_control(&resp), None);
     }

@@ -99,7 +99,7 @@ impl Asker {
     }
 
     async fn send(&mut self, chain: &ChainHub, msg: NetworkMessage) {
-        let raw = RawNetworkMessage::new(bitcoin::p2p::Magic::REGTEST, msg);
+        let raw = RawNetworkMessage::new(rbitcoin_net::codec::Wire::fake().magic, msg);
         handle_decoded_peer_msg(raw, chain, &self.out, &mut self.follow, Some(&self.peer))
             .await
             .unwrap();
@@ -317,7 +317,7 @@ async fn start_node() -> (
     let node = rbitcoin_net::P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

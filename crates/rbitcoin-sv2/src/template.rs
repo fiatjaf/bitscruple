@@ -7,7 +7,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::{Amount, ScriptBuf, Target, Transaction, TxOut};
 use rbitcoin_consensus::block::template_coinbase_timelock;
 use rbitcoin_consensus::{
-    bip34_height_script, block_subsidy, time_too_new, witness_commitment_script, MAX_BLOCK_WEIGHT,
+    bip34_height_script, time_too_new, witness_commitment_script, MAX_BLOCK_WEIGHT,
 };
 use rbitcoin_net::{ChainHub, SelectBudget};
 use rbitcoin_primitives::Height;
@@ -131,19 +131,14 @@ pub(crate) fn stamp_for(chain: &ChainHub, prev: [u8; 32]) -> io::Result<Option<T
         return Ok(None);
     }
     let now = chain.clock.now_secs();
-    let header_timestamp = next_block_mintime(&chain.query, &chain.params, tip)
+    let header_timestamp = next_block_mintime(&chain.query, tip)
         .map_err(|e| io::Error::other(format!("sv2: tip mintime: {e}")))?
         .max(now as u32);
     if time_too_new(header_timestamp, now) {
         return Ok(None);
     }
-    let bits = expected_next_bits(
-        &chain.query,
-        &chain.params,
-        Height(tip.0 + 1),
-        header_timestamp,
-    )
-    .map_err(|e| io::Error::other(format!("sv2: next bits: {e}")))?;
+    let bits = expected_next_bits(&chain.query, &chain.params, Height(tip.0 + 1))
+        .map_err(|e| io::Error::other(format!("sv2: next bits: {e}")))?;
     Ok(Some(TemplateStamp {
         header_timestamp,
         n_bits: bits.to_consensus(),
@@ -205,7 +200,7 @@ pub(crate) fn build_stamped(
         coinbase_prefix: bip34_height_script(height),
         coinbase_sequence: coinbase_sequence.to_consensus_u32(),
         coinbase_locktime: coinbase_locktime.to_consensus_u32(),
-        value_remaining: (block_subsidy(height, &chain.params) as u64).saturating_add(fees),
+        value_remaining: fees,
         coinbase_outputs: serialize(&commitment),
         merkle_path: rbitcoin_store::merkle_branch(&leaves, 0),
         prev_hash: header.block_hash().to_byte_array(),

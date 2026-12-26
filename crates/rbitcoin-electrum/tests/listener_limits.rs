@@ -1,7 +1,6 @@
 //! One accept error must not kill the Electrum listener.
 //! Own binary so a tight `RLIMIT_NOFILE` stays off the suite.
 
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_electrum::{run_electrum, ElectrumConfig};
 use rbitcoin_query::Query;
 use std::net::SocketAddr;
@@ -75,18 +74,11 @@ async fn listener_cap_electrum_retries_accept_error() {
     let _ = std::fs::remove_dir_all(&dir);
     let q = Query::open_or_create_tiny(&dir).unwrap();
     let (tip_tx, _) = tokio::sync::broadcast::channel(4);
-    let mut cfg =
-        ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let mut cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = 64;
-    let handle = run_electrum(
-        cfg,
-        std::sync::Arc::new(q),
-        ChainParams::regtest(),
-        tip_tx,
-        None,
-    )
-    .await
-    .expect("electrum");
+    let handle = run_electrum(cfg, std::sync::Arc::new(q), tip_tx, None)
+        .await
+        .expect("electrum");
     let addr = handle.local_addr;
     // Park `accept` before the table is full.
     tokio::task::yield_now().await;

@@ -74,7 +74,10 @@ fn served_block(q: Queued) -> bitcoin::Block {
     match q.into_out() {
         PeerOut::Encoded(bytes) => {
             assert_eq!(bytes.first().copied(), Some(2), "v2 block short id");
-            bitcoin::consensus::encode::deserialize(&bytes[1..]).expect("served block payload")
+            // The proof after the block is empty.
+            assert_eq!(bytes.last(), Some(&0));
+            bitcoin::consensus::encode::deserialize(&bytes[1..bytes.len() - 1])
+                .expect("served block payload")
         }
         PeerOut::Served(NetworkMessage::Block(b)) => b,
         other => panic!("expected served block, got {other:?}"),
@@ -82,14 +85,19 @@ fn served_block(q: Queued) -> bitcoin::Block {
 }
 
 pub(crate) fn frame_for(msg: NetworkMessage) -> FramedMessage {
-    let magic = Magic::from(Network::Regtest);
-    let raw = RawNetworkMessage::new(magic, msg);
-    let full = serialize(&raw);
-    let command: [u8; 12] = full[4..16].try_into().unwrap();
-    let payload = full[24..].to_vec();
+    let wire = rbitcoin_net::codec::Wire::fake();
+    let has_proof = matches!(
+        msg,
+        NetworkMessage::Block(_) | NetworkMessage::CmpctBlock(_)
+    );
+    let full = serialize(&RawNetworkMessage::new(wire.magic, msg));
+    let mut payload = full[24..].to_vec();
+    if has_proof {
+        payload.push(0);
+    }
     FramedMessage {
-        magic,
-        command,
+        wire,
+        command: full[4..16].try_into().unwrap(),
         payload,
     }
 }
@@ -122,9 +130,15 @@ fn p2p_serve_line_names_tx_bytes_wall() {
     let gen = hub.tip_hash().unwrap();
     let (served_n, served_bytes) = rbitcoin_net::serve_perf::serve_perf_totals();
     let _ = rbitcoin_net::serve_perf::sample_reset_serve_perf();
-    let encoded = encode_served_block(&hub.cache, &hub.query, &gen, true)
-        .unwrap()
-        .expect("genesis Class A body");
+    let encoded = encode_served_block(
+        &rbitcoin_net::codec::Wire::fake(),
+        &hub.cache,
+        &hub.query,
+        &gen,
+        true,
+    )
+    .unwrap()
+    .expect("genesis Class A body");
     assert_eq!(encoded.first().copied(), Some(2), "v2 block short id");
     let s = rbitcoin_net::serve_perf::sample_reset_serve_perf();
     assert!(s.n >= 1, "{s:?}");
@@ -146,6 +160,33 @@ fn p2p_serve_line_names_tx_bytes_wall() {
     assert!(!line.contains("ntx="), "{line}");
     assert!(line.contains("avg_us="), "{line}");
     assert!(line.contains("max_us="), "{line}");
+}
+
+/// A block that is read from the store goes out with its merge-mining proof, without which the
+/// peer could not check it.
+#[test]
+fn a_served_block_ends_with_its_proof() {
+    let (_dir, hub) = tiny_genesis_hub("serve-proof");
+    let genesis = hub.tip_hash().unwrap();
+    let scruple = std::sync::Arc::new(rbitcoin_consensus::fake_scruple::FakeScruple::default());
+    let wire = rbitcoin_net::codec::Wire {
+        sidechain: scruple.clone(),
+        ..rbitcoin_net::codec::Wire::fake()
+    };
+    for witness in [true, false] {
+        let serve = || {
+            encode_served_block(&wire, &hub.cache, &hub.query, &genesis, witness)
+                .unwrap()
+                .unwrap()
+        };
+        scruple.set_proof(genesis, Vec::new());
+        let bare = serve();
+        scruple.set_proof(genesis, b"proof".to_vec());
+        let served = serve();
+        let block = &bare[..bare.len() - 1];
+        assert_eq!(served[..block.len()], *block);
+        assert_eq!(served[block.len()..], *b"\x05proof");
+    }
 }
 
 /// Disconnect log wording, soft store-not-found classification, and
@@ -498,7 +539,7 @@ async fn session_start_tip_announcements_and_abort() {
     loop {
         let read = tokio::time::timeout_at(
             deadline,
-            read_v2_frame(&mut abort_sess.reader, abort_sess.magic),
+            read_v2_frame(&mut abort_sess.reader, &abort_sess.magic),
         )
         .await
         .expect("the socket closes within 5 s of the abort");
@@ -541,7 +582,7 @@ async fn inv_then_non_descendant_waits_out_the_batch() {
         "an inv is the tip we offered"
     );
     run_on_tip_accept(|| hub.invalidate_block_inner(offered)).unwrap();
-    let early = collect_block_invs(&mut sess.reader, sess.magic, Duration::from_millis(120)).await;
+    let early = collect_block_invs(&mut sess.reader, &sess.magic, Duration::from_millis(120)).await;
     assert!(
         early.is_empty(),
         "a non-descendant tip waits out the batch, got {early:?}"
@@ -586,7 +627,7 @@ async fn child_of_an_inv_is_not_held() {
     hub.mine(1, script, vec![]).unwrap();
     let child = hub.tip_hash().unwrap();
     assert_ne!(child, offered);
-    let early = collect_block_invs(&mut sess.reader, sess.magic, Duration::from_millis(150)).await;
+    let early = collect_block_invs(&mut sess.reader, &sess.magic, Duration::from_millis(150)).await;
     assert_eq!(
         early,
         vec![child],
@@ -608,24 +649,32 @@ async fn getheaders_of_a_reorg_tip_does_not_hold_its_child() {
     let peers = rbitcoin_net::peers::PeerHub::new();
     let mut sess = open_decode_session(Arc::clone(&hub), &peers, 18479, Some(genesis)).await;
     let _ = block_invs_before_pong(&mut sess, 7).await;
-    write_v2_msg(&mut sess.writer, NetworkMessage::SendHeaders)
-        .await
-        .unwrap();
-    write_v2_msg(&mut sess.writer, NetworkMessage::Ping(1))
-        .await
-        .unwrap();
-    wait_pong(&mut sess.reader, sess.magic, 1).await;
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut sess.writer,
+        NetworkMessage::SendHeaders,
+    )
+    .await
+    .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut sess.writer,
+        NetworkMessage::Ping(1),
+    )
+    .await
+    .unwrap();
+    wait_pong(&mut sess.reader, &sess.magic, 1).await;
     let script = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
     hub.mine(1, script.clone(), vec![]).unwrap();
     let parent = hub.tip_hash().unwrap();
-    let parent_hdrs = header_tips_until(&mut sess.reader, sess.magic, parent).await;
+    let parent_hdrs = header_tips_until(&mut sess.reader, &sess.magic, parent).await;
     assert!(
         parent_hdrs.contains(&parent),
         "the parent is announced, got {parent_hdrs:?}"
     );
     hub.mine(1, script.clone(), vec![]).unwrap();
     let offered = hub.tip_hash().unwrap();
-    let offered_hdrs = header_tips_until(&mut sess.reader, sess.magic, offered).await;
+    let offered_hdrs = header_tips_until(&mut sess.reader, &sess.magic, offered).await;
     assert!(
         offered_hdrs.contains(&offered),
         "the child is announced, got {offered_hdrs:?}"
@@ -634,6 +683,7 @@ async fn getheaders_of_a_reorg_tip_does_not_hold_its_child() {
     run_on_tip_accept(|| hub.invalidate_block_inner(offered)).unwrap();
     assert_eq!(hub.tip_hash(), Some(parent));
     write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
         &mut sess.writer,
         NetworkMessage::GetHeaders(GetHeadersMessage::new(
             vec![genesis],
@@ -649,7 +699,7 @@ async fn getheaders_of_a_reorg_tip_does_not_hold_its_child() {
             "getheaders should answer with the reorg tip"
         );
         let tips =
-            collect_header_tips(&mut sess.reader, sess.magic, Duration::from_millis(50)).await;
+            collect_header_tips(&mut sess.reader, &sess.magic, Duration::from_millis(50)).await;
         if sess.live.header_marks().0 == Some(parent) && tips.contains(&parent) {
             break;
         }
@@ -667,7 +717,7 @@ async fn getheaders_of_a_reorg_tip_does_not_hold_its_child() {
             "reorg headers kept arriving past the deadline"
         );
         let more =
-            collect_header_tips(&mut sess.reader, sess.magic, Duration::from_millis(20)).await;
+            collect_header_tips(&mut sess.reader, &sess.magic, Duration::from_millis(20)).await;
         if more.is_empty() && parent_at.elapsed() >= rbitcoin_net::peer::TIP_ANNOUNCE_BATCH {
             break;
         }
@@ -679,7 +729,8 @@ async fn getheaders_of_a_reorg_tip_does_not_hold_its_child() {
     let child = hub.tip_hash().unwrap();
     assert_ne!(child, offered);
     assert_ne!(child, parent);
-    let early = collect_header_tips(&mut sess.reader, sess.magic, Duration::from_millis(150)).await;
+    let early =
+        collect_header_tips(&mut sess.reader, &sess.magic, Duration::from_millis(150)).await;
     assert!(
         early.contains(&child),
         "a child of the headers we just sent goes out before another reorg batch, got {early:?}"
@@ -885,7 +936,7 @@ async fn getheaders_offer_tracking_and_empty_reply_marks() {
 
 async fn collect_header_tips(
     reader: &mut rbitcoin_net::v2::V2Reader,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     wait: Duration,
 ) -> Vec<BlockHash> {
     use rbitcoin_net::v2::read_v2_frame;
@@ -908,7 +959,7 @@ async fn collect_header_tips(
 
 async fn collect_block_invs(
     reader: &mut rbitcoin_net::v2::V2Reader,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     wait: Duration,
 ) -> Vec<BlockHash> {
     use rbitcoin_net::v2::read_v2_frame;
@@ -937,14 +988,18 @@ async fn collect_block_invs(
 /// "nothing else was sent" read without a fixed quiet window.
 async fn block_invs_before_pong(sess: &mut DecodeSession, nonce: u64) -> Vec<BlockHash> {
     use rbitcoin_net::v2::{read_v2_frame, write_v2_msg};
-    write_v2_msg(&mut sess.writer, NetworkMessage::Ping(nonce))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut sess.writer,
+        NetworkMessage::Ping(nonce),
+    )
+    .await
+    .unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     let mut hashes = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, sess.magic))
+        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, &sess.magic))
             .await
             .expect("pong within 2 s")
             .unwrap();
@@ -969,7 +1024,7 @@ async fn block_invs_until(sess: &mut DecodeSession, want: BlockHash) -> Vec<Bloc
     let mut hashes = Vec::new();
     while !hashes.contains(&want) {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, sess.magic))
+        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, &sess.magic))
             .await
             .unwrap_or_else(|_| panic!("block inv {want} within 2 s, got {hashes:?}"))
             .unwrap();
@@ -988,7 +1043,7 @@ async fn block_invs_until(sess: &mut DecodeSession, want: BlockHash) -> Vec<Bloc
 /// each headers message read.
 async fn header_tips_until(
     reader: &mut rbitcoin_net::v2::V2Reader,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     want: BlockHash,
 ) -> Vec<BlockHash> {
     use rbitcoin_net::v2::read_v2_frame;
@@ -1649,7 +1704,7 @@ async fn heartbeat_decode_front_and_download_window_holds() {
     assert!(f3.requested_blocks.contains(&h3));
     assert!(hub.already_have_or_asked_block(&h3));
     assert!(!p3.stop.load(Ordering::SeqCst));
-    let interval = hub.params.btc.pow_target_spacing;
+    let interval = rbitcoin_net::peer::BLOCK_DOWNLOAD_INTERVAL_SECS;
     p3_peers.set_mock_now(asked.saturating_add(interval).saturating_add(1));
     beat_with(&hub, &out_tx, &mut f3, &p3, &mut since3, false, false).await;
     assert!(p3.stop.load(Ordering::SeqCst));
@@ -1752,8 +1807,9 @@ async fn queued_decode_keeps_the_block_ahead_of_ping_and_disconnect() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18461, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
             &mut s.writer,
             NetworkMessage::SendCmpct(SendCmpct {
                 send_compact: true,
@@ -1765,9 +1821,13 @@ async fn queued_decode_keeps_the_block_ahead_of_ping_and_disconnect() {
         let mut block = regtest_genesis();
         block.header.prev_blockhash = BlockHash::from_byte_array([0x11; 32]);
         let hash = block.block_hash();
-        write_v2_msg(&mut s.writer, NetworkMessage::Block(block))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Block(block),
+        )
+        .await
+        .unwrap();
         wait_decode_enqueued(&s.live, 1).await;
         let tip_hash = hub.tip_hash().expect("genesis tip");
         let header = hub.tip_header().expect("genesis header");
@@ -1795,26 +1855,38 @@ async fn queued_decode_keeps_the_block_ahead_of_ping_and_disconnect() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18462, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         let nonce = 0x51a7_0001_u64;
-        write_v2_msg(&mut s.writer, NetworkMessage::Block(regtest_genesis()))
-            .await
-            .unwrap();
-        write_v2_msg(&mut s.writer, NetworkMessage::Ping(nonce))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Block(regtest_genesis()),
+        )
+        .await
+        .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Ping(nonce),
+        )
+        .await
+        .unwrap();
         wait_decode_enqueued(&s.live, 2).await;
-        assert_no_pong(&mut s.reader, s.magic, nonce).await;
+        assert_no_pong(&mut s.reader, &s.magic, nonce).await;
         drop(held);
-        wait_pong(&mut s.reader, s.magic, nonce).await;
+        wait_pong(&mut s.reader, &s.magic, nonce).await;
         held = hold_decode_permits().await;
 
         let blocks = DECODE_Q_MAX_FRAMES + 1;
         let genesis = regtest_genesis();
         for _ in 0..blocks {
-            write_v2_msg(&mut s.writer, NetworkMessage::Block(genesis.clone()))
-                .await
-                .unwrap();
+            write_v2_msg(
+                &rbitcoin_net::codec::Wire::fake(),
+                &mut s.writer,
+                NetworkMessage::Block(genesis.clone()),
+            )
+            .await
+            .unwrap();
         }
         wait_decode_enqueued(&s.live, 2 + blocks).await;
         drop(held);
@@ -1829,13 +1901,17 @@ async fn queued_decode_keeps_the_block_ahead_of_ping_and_disconnect() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18463, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         let block = regtest_genesis();
         let hash = block.block_hash();
         let before = s.live.decode_enqueued();
-        write_v2_msg(&mut s.writer, NetworkMessage::Block(block))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Block(block),
+        )
+        .await
+        .unwrap();
         wait_decode_enqueued(&s.live, before + 1).await;
         assert!(peers.disconnect_id(s.live.id), "the peer is registered");
         assert!(
@@ -1853,17 +1929,25 @@ async fn queued_decode_keeps_the_block_ahead_of_ping_and_disconnect() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18464, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         assert!(s.live.can_serve_blocks());
         let before = s.live.decode_enqueued();
         let block = regtest_genesis();
-        write_v2_msg(&mut s.writer, NetworkMessage::Block(block))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Block(block),
+        )
+        .await
+        .unwrap();
         wait_decode_enqueued(&s.live, before + 1).await;
-        write_v2_msg(&mut s.writer, NetworkMessage::Ping(1))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::Ping(1),
+        )
+        .await
+        .unwrap();
         wait_decode_enqueued(&s.live, before + 2).await;
         let slots = peers.headers_sync_peers.load(Ordering::Relaxed);
         let downloading = peers.peers_downloading_from.load(Ordering::Relaxed);
@@ -1928,7 +2012,7 @@ async fn wait_decode_enqueued(peer: &rbitcoin_net::peers::LivePeer, n: usize) {
     }
 }
 
-async fn drain_startup(reader: &mut rbitcoin_net::v2::V2Reader, magic: Magic) {
+async fn drain_startup(reader: &mut rbitcoin_net::v2::V2Reader, magic: &rbitcoin_net::codec::Wire) {
     use rbitcoin_net::v2::read_v2_frame;
     let drain = async {
         while let Ok(Ok(_)) =
@@ -1947,7 +2031,11 @@ fn frame_is_pong(frame: &FramedMessage, nonce: u64) -> bool {
         && u64::from_le_bytes(frame.payload[..8].try_into().unwrap()) == nonce
 }
 
-async fn assert_no_pong(reader: &mut rbitcoin_net::v2::V2Reader, magic: Magic, nonce: u64) {
+async fn assert_no_pong(
+    reader: &mut rbitcoin_net::v2::V2Reader,
+    magic: &rbitcoin_net::codec::Wire,
+    nonce: u64,
+) {
     use rbitcoin_net::v2::read_v2_frame;
     let deadline = std::time::Instant::now() + Duration::from_millis(20);
     while std::time::Instant::now() < deadline {
@@ -1964,7 +2052,7 @@ async fn assert_no_pong(reader: &mut rbitcoin_net::v2::V2Reader, magic: Magic, n
 
 async fn wait_getblocktxn(
     reader: &mut rbitcoin_net::v2::V2Reader,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     hash: BlockHash,
 ) -> Vec<u64> {
     use rbitcoin_net::v2::read_v2_frame;
@@ -1987,7 +2075,7 @@ async fn wait_getblocktxn(
 
 async fn assert_no_getdata_for(
     reader: &mut rbitcoin_net::v2::V2Reader,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     hash: BlockHash,
     wait: Duration,
 ) {
@@ -2011,7 +2099,11 @@ async fn assert_no_getdata_for(
     }
 }
 
-async fn wait_pong(reader: &mut rbitcoin_net::v2::V2Reader, magic: Magic, nonce: u64) {
+async fn wait_pong(
+    reader: &mut rbitcoin_net::v2::V2Reader,
+    magic: &rbitcoin_net::codec::Wire,
+    nonce: u64,
+) {
     use rbitcoin_net::v2::read_v2_frame;
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while std::time::Instant::now() < deadline {
@@ -2041,7 +2133,7 @@ struct DecodeSession {
     reader: rbitcoin_net::v2::V2Reader,
     writer: rbitcoin_net::v2::V2Writer,
     session: tokio::task::JoinHandle<Result<(), NetError>>,
-    magic: Magic,
+    magic: rbitcoin_net::codec::Wire,
 }
 
 async fn open_decode_session(
@@ -2063,14 +2155,14 @@ async fn open_decode_session_with(
     use rbitcoin_net::v2::open_v2;
 
     let live = outbound_test_peer(peers, port);
-    let magic = Magic::from(Network::Regtest);
+    let magic = rbitcoin_net::codec::Wire::fake();
     let (listener, addr) = rbitcoin_net::testutil::bind_loopback().await;
-    let client_magic = magic;
+    let client_magic = magic.clone();
     let client = tokio::spawn(async move {
         let stream = TcpStream::connect(addr).await.unwrap();
         open_v2(
             stream,
-            client_magic,
+            &client_magic,
             false,
             rbitcoin_net::CountersHandle::detached(),
         )
@@ -2080,7 +2172,7 @@ async fn open_decode_session_with(
     let (server_stream, _) = listener.accept().await.unwrap();
     let (reader, writer, _counters, _shutdown) = open_v2(
         server_stream,
-        magic,
+        &magic,
         true,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -2089,11 +2181,12 @@ async fn open_decode_session_with(
     let (c_reader, c_writer, _counters, _shutdown) = client.await.unwrap();
     let tip_rx = tip_rx.unwrap_or_else(|| hub.subscribe_tips());
     let session_peer = Arc::clone(&live);
+    let session_magic = magic.clone();
     let session = tokio::spawn(async move {
         peer_session_with(
             reader.into(),
             writer.into(),
-            magic,
+            &session_magic,
             hub,
             tip_rx,
             FollowSessionMeta {
@@ -3905,7 +3998,7 @@ fn resent_parked_tx_is_not_validated_again() {
     let tip = hub.tip_header().unwrap();
     let (_tip, time, cbs) = rbitcoin_query::pad_empty_from(
         &hub.query,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         hub.tip_hash().unwrap(),
         tip.time,
         1,
@@ -4029,7 +4122,7 @@ fn inv_of_a_pooled_tx_that_is_also_parked_is_not_requested() {
     let tip = hub.tip_header().unwrap();
     let (_tip, time, cbs) = rbitcoin_query::pad_empty_from(
         &hub.query,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         hub.tip_hash().unwrap(),
         tip.time,
         1,
@@ -4459,7 +4552,7 @@ fn p2p_side_chain_reorgs_via_held_bodies() {
     use bitcoin::block::{Header, Version as BlockVersion};
     use bitcoin::script::ScriptBuf;
     use bitcoin::transaction::Version as TxVersion;
-    use bitcoin::{CompactTarget, OutPoint, Sequence, Target, Transaction, TxIn, Witness};
+    use bitcoin::{CompactTarget, OutPoint, Sequence, Transaction, TxIn, Witness};
 
     let (_dir, hub) = tiny_genesis_hub("pending-reorg");
     let gen = hub.tip_hash().unwrap();
@@ -4495,13 +4588,7 @@ fn p2p_side_chain_reorgs_via_held_bodies() {
             txdata: vec![coinbase(height)],
         };
         seal_merkle(&mut block);
-        let target = Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         block
     };
 
@@ -4663,7 +4750,7 @@ async fn disallowed_and_malformed_frames_disconnect() {
         payload.extend_from_slice(&huge);
         payload.extend_from_slice(&[0u8; 64]);
         let frame = FramedMessage {
-            magic: Magic::from(Network::Regtest),
+            wire: rbitcoin_net::codec::Wire::fake(),
             command,
             payload,
         };
@@ -4804,17 +4891,9 @@ fn serve_session(label: &str, blocks: u32) -> ServeSession {
 }
 
 fn getdata_frame(hashes: &[BlockHash]) -> FramedMessage {
-    use bitcoin::consensus::encode::serialize;
-    use bitcoin::p2p::message::RawNetworkMessage;
     use bitcoin::p2p::message_blockdata::Inventory;
     let inv = hashes.iter().map(|h| Inventory::WitnessBlock(*h)).collect();
-    let magic = Magic::from(bitcoin::Network::Regtest);
-    let full = serialize(&RawNetworkMessage::new(magic, NetworkMessage::GetData(inv)));
-    FramedMessage {
-        magic,
-        command: full[4..16].try_into().unwrap(),
-        payload: full[24..].to_vec(),
-    }
+    frame_for(NetworkMessage::GetData(inv))
 }
 
 /// Stand-in for the session writer mid-batch: everything queued so far,
@@ -4934,21 +5013,13 @@ async fn empty_getdata_does_not_grow_a_full_serve_queue() {
 }
 
 fn getblocktxn_frame(hash: BlockHash, indexes: Vec<u64>) -> FramedMessage {
-    use bitcoin::consensus::encode::serialize;
-    use bitcoin::p2p::message::RawNetworkMessage;
     let msg = NetworkMessage::GetBlockTxn(GetBlockTxn {
         txs_request: BlockTransactionsRequest {
             block_hash: hash,
             indexes,
         },
     });
-    let magic = Magic::from(bitcoin::Network::Regtest);
-    let full = serialize(&RawNetworkMessage::new(magic, msg));
-    FramedMessage {
-        magic,
-        command: full[4..16].try_into().unwrap(),
-        payload: full[24..].to_vec(),
-    }
+    frame_for(msg)
 }
 
 /// A `getblocktxn` for a block we hold, while the writer is already past
@@ -5321,7 +5392,7 @@ struct PausedServe {
 }
 
 async fn paused_serve(label: &str, blocks: u32, agents: &[&str]) -> PausedServe {
-    paused_serve_params(label, blocks, agents, ChainParams::regtest()).await
+    paused_serve_params(label, blocks, agents, ChainParams::fake()).await
 }
 
 async fn paused_serve_params(
@@ -5385,14 +5456,16 @@ async fn paused_serve_inner(
 
 async fn next_peer_msg(raw: &mut V2PlainSession) -> Result<NetworkMessage, NetError> {
     let contents = raw.read_contents().await?;
-    let frame = rbitcoin_net::v2::parse_v2_contents(Magic::REGTEST, &contents)?;
+    let frame = rbitcoin_net::v2::parse_v2_contents(&rbitcoin_net::codec::Wire::fake(), &contents)?;
     Ok(frame.decode().payload().clone())
 }
 
 async fn write_peer_msg(raw: &mut V2PlainSession, msg: NetworkMessage) {
-    raw.write_contents(&rbitcoin_net::v2::encode_v2_contents(msg).unwrap())
-        .await
-        .unwrap();
+    raw.write_contents(
+        &rbitcoin_net::v2::encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), msg).unwrap(),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6358,7 +6431,7 @@ async fn handshake_timeout_after_silence() {
         connect_and_handshake_timed(
             limit,
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             addr,
             peer,
             0,
@@ -6379,7 +6452,7 @@ async fn handshake_timeout_after_silence() {
         connect_and_handshake_timed(
             limit,
             client,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             addr,
             addr,
             0,
@@ -6401,7 +6474,7 @@ async fn handshake_timeout_after_silence() {
         run_feeler_timed(
             limit,
             client,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             addr,
             addr,
             0,
@@ -6451,7 +6524,7 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
             tokio::spawn(async move {
                 inbound_connect_and_handshake(
                     server,
-                    Magic::REGTEST,
+                    &rbitcoin_net::codec::Wire::fake(),
                     rbitcoin_net::peers::PeerEndpoint {
                         addr: their,
                         net: rbitcoin_net::NetAddr::from_socket(their),
@@ -6471,16 +6544,24 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
     let server_task = spawn_inbound(Arc::clone(&peers), server_early, their_early);
     let (mut r_early, mut w_early, _, _) = open_v2(
         client_early,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
     .await
     .expect("client open_v2");
-    write_v2_msg(&mut w_early, NetworkMessage::Verack)
-        .await
-        .expect("write early verack");
-    assert!(read_v2_frame(&mut r_early, Magic::REGTEST).await.is_err());
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut w_early,
+        NetworkMessage::Verack,
+    )
+    .await
+    .expect("write early verack");
+    assert!(
+        read_v2_frame(&mut r_early, &rbitcoin_net::codec::Wire::fake())
+            .await
+            .is_err()
+    );
     match server_task.await.expect("server join") {
         Err(NetError::Protocol("verack before version")) => {}
         Ok(_) => panic!("verack before version must fail"),
@@ -6493,7 +6574,7 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
     let ok_task = spawn_inbound(Arc::clone(&peers), server, their);
     let (mut r, mut w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -6505,6 +6586,7 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
         ("ping", vec![1]),
     ] {
         write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
             &mut w,
             NetworkMessage::Unknown {
                 command: CommandString::try_from_static(cmd).expect(cmd),
@@ -6514,20 +6596,28 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
         .await
         .expect("write pre-version frame");
     }
-    write_v2_msg(&mut w, NetworkMessage::Version(version.clone()))
-        .await
-        .expect("write version");
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut w,
+        NetworkMessage::Version(version.clone()),
+    )
+    .await
+    .expect("write version");
     loop {
-        let frame = read_v2_frame(&mut r, Magic::REGTEST)
+        let frame = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake())
             .await
             .expect("server handshake frame");
         if framed_cmd(&frame) == "verack" {
             break;
         }
     }
-    write_v2_msg(&mut w, NetworkMessage::Verack)
-        .await
-        .expect("write verack");
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut w,
+        NetworkMessage::Verack,
+    )
+    .await
+    .expect("write verack");
     let (got_version, _, _, _, _) = ok_task
         .await
         .expect("server join")
@@ -6541,14 +6631,20 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
     let peer_counters = peer_counters_handle.counters();
     let ver_feeler = version.clone();
     let peer_task = tokio::spawn(async move {
-        let (mut r, mut w, _, _) = open_v2(server, Magic::REGTEST, true, peer_counters_handle)
-            .await
-            .expect("server open_v2");
-        let frame = read_v2_frame(&mut r, Magic::REGTEST)
+        let (mut r, mut w, _, _) = open_v2(
+            server,
+            &rbitcoin_net::codec::Wire::fake(),
+            true,
+            peer_counters_handle,
+        )
+        .await
+        .expect("server open_v2");
+        let frame = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake())
             .await
             .expect("feeler version");
         assert_eq!(framed_cmd(&frame), "version");
         write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
             &mut w,
             NetworkMessage::Unknown {
                 command: CommandString::try_from_static("block").expect("block"),
@@ -6557,15 +6653,22 @@ async fn v2_handshake_and_feeler_command_filtering_and_totals() {
         )
         .await
         .expect("write oversize-count block");
-        write_v2_msg(&mut w, NetworkMessage::Version(ver_feeler))
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut w,
+            NetworkMessage::Version(ver_feeler),
+        )
+        .await
+        .expect("write version");
+        while read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake())
             .await
-            .expect("write version");
-        while read_v2_frame(&mut r, Magic::REGTEST).await.is_ok() {}
+            .is_ok()
+        {}
     });
     let feeler_peers = rbitcoin_net::peers::PeerHub::new();
     run_feeler_inner(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         bind_addr,
         bind_addr,
         0,
@@ -6661,10 +6764,24 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     let bind_addr = listener.local_addr().expect("addr");
     let peers = rbitcoin_net::peers::PeerHub::new();
     let ver = handshake_test_version(bind_addr, 71);
-    let ver_bytes = encode_v2_contents(NetworkMessage::Version(ver)).expect("encode version");
-    let wtxid_bytes = encode_v2_contents(NetworkMessage::WtxidRelay).expect("encode wtxidrelay");
-    let addrv2_bytes = encode_v2_contents(NetworkMessage::SendAddrV2).expect("encode sendaddrv2");
-    let verack_bytes = encode_v2_contents(NetworkMessage::Verack).expect("encode verack");
+    let ver_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Version(ver),
+    )
+    .expect("encode version");
+    let wtxid_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::WtxidRelay,
+    )
+    .expect("encode wtxidrelay");
+    let addrv2_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::SendAddrV2,
+    )
+    .expect("encode sendaddrv2");
+    let verack_bytes =
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Verack)
+            .expect("encode verack");
 
     let client = TcpStream::connect(bind_addr).await.expect("connect");
     let (server, their) = listener.accept().await.expect("accept");
@@ -6672,7 +6789,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     let ok_task = tokio::spawn(async move {
         inbound_connect_and_handshake(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             rbitcoin_net::peers::PeerEndpoint {
                 addr: their,
                 net: rbitcoin_net::NetAddr::from_socket(their),
@@ -6686,7 +6803,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     });
     let (mut r, w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -6701,7 +6818,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     raw_w.write_all(&pre_ver).await.expect("write pre-version");
     raw_w.flush().await.expect("flush pre-version");
     loop {
-        let frame = read_v2_frame(&mut r, Magic::REGTEST)
+        let frame = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake())
             .await
             .expect("server handshake frame");
         if framed_cmd(&frame) == "verack" {
@@ -6751,7 +6868,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     let server_task = tokio::spawn(async move {
         inbound_connect_and_handshake(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             rbitcoin_net::peers::PeerEndpoint {
                 addr: msg_attacker,
                 net: rbitcoin_net::NetAddr::from_socket(msg_attacker),
@@ -6765,7 +6882,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     });
     let (_r, w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -6804,7 +6921,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     let server_task = tokio::spawn(async move {
         inbound_connect_and_handshake(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             rbitcoin_net::peers::PeerEndpoint {
                 addr: byte_attacker,
                 net: rbitcoin_net::NetAddr::from_socket(byte_attacker),
@@ -6818,7 +6935,7 @@ async fn inbound_handshake_accepts_small_decoys_and_rejects_decoy_floods() {
     });
     let (_r, w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -6868,10 +6985,22 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     let peers = rbitcoin_net::peers::PeerHub::new();
     peers.set_mock_now(1_700_000_500);
     let ver = handshake_test_version(bind_addr, 72);
-    let ver_bytes = encode_v2_contents(NetworkMessage::Version(ver)).expect("encode version");
-    let ping_bytes = encode_v2_contents(NetworkMessage::Ping(1)).expect("encode ping");
-    let wtxid_bytes = encode_v2_contents(NetworkMessage::WtxidRelay).expect("encode wtxidrelay");
-    let verack_bytes = encode_v2_contents(NetworkMessage::Verack).expect("encode verack");
+    let ver_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Version(ver),
+    )
+    .expect("encode version");
+    let ping_bytes =
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Ping(1))
+            .expect("encode ping");
+    let wtxid_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::WtxidRelay,
+    )
+    .expect("encode wtxidrelay");
+    let verack_bytes =
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Verack)
+            .expect("encode verack");
 
     async fn run_pre_version_flood(
         listener: &tokio::net::TcpListener,
@@ -6902,7 +7031,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
         let server_task = tokio::spawn(async move {
             inbound_connect_and_handshake(
                 server,
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 rbitcoin_net::peers::PeerEndpoint {
                     addr: their,
                     net: rbitcoin_net::NetAddr::from_socket(their),
@@ -6916,7 +7045,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
         });
         let (_r, w, _, _) = open_v2(
             client,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             false,
             rbitcoin_net::CountersHandle::detached(),
         )
@@ -6991,7 +7120,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     let server_task = tokio::spawn(async move {
         inbound_connect_and_handshake(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             rbitcoin_net::peers::PeerEndpoint {
                 addr: their,
                 net: rbitcoin_net::NetAddr::from_socket(their),
@@ -7005,7 +7134,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     });
     let (_r, w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -7039,7 +7168,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     let server_task = tokio::spawn(async move {
         inbound_connect_and_handshake(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             rbitcoin_net::peers::PeerEndpoint {
                 addr: their,
                 net: rbitcoin_net::NetAddr::from_socket(their),
@@ -7053,7 +7182,7 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     });
     let (_r, w, _, _) = open_v2(
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         false,
         rbitcoin_net::CountersHandle::detached(),
     )
@@ -7064,10 +7193,13 @@ async fn inbound_handshake_rejects_pre_verack_frame_floods_and_tracks_strikes() 
     append_v2_packet(&mut first, &mut cipher, &ver_bytes, PacketType::Genuine);
     raw_w.write_all(&first).await.expect("write version");
     raw_w.flush().await.expect("flush version");
-    let big_unknown = encode_v2_contents(NetworkMessage::Unknown {
-        command: CommandString::try_from_static("junk").expect("junk"),
-        payload: vec![0u8; 3_900_000],
-    })
+    let big_unknown = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Unknown {
+            command: CommandString::try_from_static("junk").expect("junk"),
+            payload: vec![0u8; 3_900_000],
+        },
+    )
     .expect("encode junk");
     let writer = tokio::spawn(write_v2_large_flood(
         cipher,
@@ -7138,9 +7270,17 @@ async fn outbound_handshake_and_feeler_reject_decoy_and_frame_floods() {
     let bind_addr = listener.local_addr().expect("addr");
     let peers = rbitcoin_net::peers::PeerHub::new();
     let ver = handshake_test_version(bind_addr, 73);
-    let ver_bytes = encode_v2_contents(NetworkMessage::Version(ver)).expect("encode version");
-    let ping_bytes = encode_v2_contents(NetworkMessage::Ping(2)).expect("encode ping");
-    let verack_bytes = encode_v2_contents(NetworkMessage::Verack).expect("encode verack");
+    let ver_bytes = encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Version(ver),
+    )
+    .expect("encode version");
+    let ping_bytes =
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Ping(2))
+            .expect("encode ping");
+    let verack_bytes =
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Verack)
+            .expect("encode verack");
 
     let outbound_peer = SocketAddr::from(([203, 0, 113, 30], 8333));
     let provisional = peers.register_connecting(
@@ -7156,13 +7296,13 @@ async fn outbound_handshake_and_feeler_reject_decoy_and_frame_floods() {
     let responder = tokio::spawn(async move {
         let (mut r, w, _, _) = open_v2(
             server,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             true,
             rbitcoin_net::CountersHandle::detached(),
         )
         .await
         .expect("responder open_v2");
-        let _ = read_v2_frame(&mut r, Magic::REGTEST).await;
+        let _ = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await;
         let (mut cipher, mut raw_w) = w.into_inner();
         let mut flood = Vec::new();
         for _ in 0..(DEFAULT_MAX_MSGS_PER_SEC + 100) {
@@ -7178,7 +7318,7 @@ async fn outbound_handshake_and_feeler_reject_decoy_and_frame_floods() {
         Duration::from_secs(5),
         connect_and_handshake(
             client,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             bind_addr,
             outbound_peer,
             0,
@@ -7221,13 +7361,13 @@ async fn outbound_handshake_and_feeler_reject_decoy_and_frame_floods() {
         let responder = tokio::spawn(async move {
             let (mut r, w, _, _) = open_v2(
                 server,
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 true,
                 rbitcoin_net::CountersHandle::detached(),
             )
             .await
             .expect("responder open_v2");
-            let _ = read_v2_frame(&mut r, Magic::REGTEST).await;
+            let _ = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await;
             let (mut cipher, mut raw_w) = w.into_inner();
             let mut flood = Vec::new();
             for _ in 0..(DEFAULT_MAX_MSGS_PER_SEC + 100) {
@@ -7245,7 +7385,7 @@ async fn outbound_handshake_and_feeler_reject_decoy_and_frame_floods() {
             Duration::from_secs(5),
             run_feeler_inner(
                 client,
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 bind_addr,
                 bind_addr,
                 0,
@@ -7354,7 +7494,7 @@ async fn tip_burst_past_broadcast_capacity_still_syncs_peer() {
     std::fs::create_dir_all(dir.join("b")).unwrap();
     let qa = Query::open_or_create_tiny(dir.join("a/store")).unwrap();
     let qb = Query::open_or_create_tiny(dir.join("b/store")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut na = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         qa,
@@ -7439,7 +7579,7 @@ async fn disconnect_clears_far_side_getpeerinfo_within_5s() {
     std::fs::create_dir_all(dir.join("b")).unwrap();
     let qa = Query::open_or_create_tiny(dir.join("a/store")).unwrap();
     let qb = Query::open_or_create_tiny(dir.join("b/store")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut na = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         qa,
@@ -7536,7 +7676,7 @@ async fn disconnect_after_tip_sync_clears_far_side_within_5s() {
     std::fs::create_dir_all(dir.join("b")).unwrap();
     let qa = Query::open_or_create_tiny(dir.join("a/store")).unwrap();
     let qb = Query::open_or_create_tiny(dir.join("b/store")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut na = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         qa,
@@ -7864,7 +8004,7 @@ async fn held_non_block_frame_does_not_suspend_the_ping_timeout() {
     peers.set_mock_now(start);
     let held = hold_decode_permits().await;
     let mut s = open_decode_session(Arc::clone(&hub), &peers, 18480, hub.tip_hash()).await;
-    drain_startup(&mut s.reader, s.magic).await;
+    drain_startup(&mut s.reader, &s.magic).await;
 
     // A heavy block holds the decode queue, so the ping behind it is queued
     // instead of applied directly. The budget flips before that front is
@@ -7872,20 +8012,28 @@ async fn held_non_block_frame_does_not_suspend_the_ping_timeout() {
     let before = s.live.decode_enqueued();
     let block = regtest_genesis();
     let hash = block.block_hash();
-    write_v2_msg(&mut s.writer, NetworkMessage::Block(block))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut s.writer,
+        NetworkMessage::Block(block),
+    )
+    .await
+    .unwrap();
     wait_decode_enqueued(&s.live, before + 1).await;
     let nonce = 0x51a7_0002_u64;
-    write_v2_msg(&mut s.writer, NetworkMessage::Ping(nonce))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut s.writer,
+        NetworkMessage::Ping(nonce),
+    )
+    .await
+    .unwrap();
     wait_decode_enqueued(&s.live, before + 2).await;
     let _budget = hold_send_bytes(&s.live, 2 * rbitcoin_net::peers::PEER_SEND_BUDGET);
     assert!(s.live.send_over_budget());
     drop(held);
     wait_block_applied(&s.live, &hash).await;
-    assert_no_pong(&mut s.reader, s.magic, nonce).await;
+    assert_no_pong(&mut s.reader, &s.magic, nonce).await;
     assert!(
         !s.session.is_finished(),
         "the held ping ended the session before the timeout"
@@ -7918,8 +8066,9 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
     let start = 1_700_000_000_u64;
     peers.set_mock_now(start);
     let mut s = open_decode_session(Arc::clone(&hub), &peers, 18482, hub.tip_hash()).await;
-    drain_startup(&mut s.reader, s.magic).await;
+    drain_startup(&mut s.reader, &s.magic).await;
     write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
         &mut s.writer,
         NetworkMessage::SendCmpct(SendCmpct {
             send_compact: true,
@@ -7930,12 +8079,13 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
     .unwrap();
     let hsi = HeaderAndShortIds::from_block(&a, 0xbeef, 2, &[]).unwrap();
     write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
         &mut s.writer,
         NetworkMessage::CmpctBlock(CmpctBlock { compact_block: hsi }),
     )
     .await
     .unwrap();
-    let indexes = wait_getblocktxn(&mut s.reader, s.magic, a.block_hash()).await;
+    let indexes = wait_getblocktxn(&mut s.reader, &s.magic, a.block_hash()).await;
 
     // Hold decodes, then queue a heavy filler, the ping, and the blocktxn
     // in wire order. Once the budget flips the filler applies, the ping is
@@ -7944,14 +8094,22 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
     let before = s.live.decode_enqueued();
     let filler = regtest_genesis();
     let filler_hash = filler.block_hash();
-    write_v2_msg(&mut s.writer, NetworkMessage::Block(filler))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut s.writer,
+        NetworkMessage::Block(filler),
+    )
+    .await
+    .unwrap();
     wait_decode_enqueued(&s.live, before + 1).await;
     let nonce = 0x51a7_0003_u64;
-    write_v2_msg(&mut s.writer, NetworkMessage::Ping(nonce))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut s.writer,
+        NetworkMessage::Ping(nonce),
+    )
+    .await
+    .unwrap();
     wait_decode_enqueued(&s.live, before + 2).await;
     let blocktxn = BlockTransactions {
         block_hash: a.block_hash(),
@@ -7961,6 +8119,7 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
             .collect(),
     };
     write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
         &mut s.writer,
         NetworkMessage::BlockTxn(BlockTxn {
             transactions: blocktxn,
@@ -7972,7 +8131,7 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
     let _budget = hold_send_bytes(&s.live, 2 * rbitcoin_net::peers::PEER_SEND_BUDGET);
     drop(held);
     wait_block_applied(&s.live, &filler_hash).await;
-    assert_no_pong(&mut s.reader, s.magic, nonce).await;
+    assert_no_pong(&mut s.reader, &s.magic, nonce).await;
     assert!(
         !s.session.is_finished(),
         "the held ping ended the session before the expiry"
@@ -7984,7 +8143,7 @@ async fn held_front_keeps_a_queued_blocktxn_until_the_drain() {
     // getdata and still applies when the front is released.
     assert_no_getdata_for(
         &mut s.reader,
-        s.magic,
+        &s.magic,
         a.block_hash(),
         Duration::from_millis(250),
     )
@@ -8038,7 +8197,7 @@ async fn closed_writer_mid_handler_returns_clean_or_threshold() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18484, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         let permits = u32::try_from(rbitcoin_net::msg_decode::ctrl_decode_permits()).unwrap();
         let held = rbitcoin_net::msg_decode::ctrl_decode_semaphore()
             .clone()
@@ -8046,6 +8205,7 @@ async fn closed_writer_mid_handler_returns_clean_or_threshold() {
             .await
             .expect("ctrl decode permits");
         write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
             &mut s.writer,
             NetworkMessage::GetHeaders(GetHeadersMessage::new(vec![], BlockHash::all_zeros())),
         )
@@ -8068,7 +8228,7 @@ async fn closed_writer_mid_handler_returns_clean_or_threshold() {
     {
         let peers = rbitcoin_net::peers::PeerHub::new();
         let mut s = open_decode_session(Arc::clone(&hub), &peers, 18485, hub.tip_hash()).await;
-        drain_startup(&mut s.reader, s.magic).await;
+        drain_startup(&mut s.reader, &s.magic).await;
         let held = hold_decode_permits().await;
         let missing_tx = Txid::from_byte_array([0x11; 32]);
         let missing_wtx = Wtxid::from_byte_array([0x11; 32]);
@@ -8081,9 +8241,13 @@ async fn closed_writer_mid_handler_returns_clean_or_threshold() {
         inv.push(Inventory::Block(unknown));
         inv.push(announced);
         inv.extend(std::iter::repeat_n(Inventory::CompactBlock(unknown), 16));
-        write_v2_msg(&mut s.writer, NetworkMessage::GetData(inv))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut s.writer,
+            NetworkMessage::GetData(inv),
+        )
+        .await
+        .unwrap();
         wait_peer_recv_cmd(&peers, s.live.id, "getdata").await;
         let out = s.live.writer().expect("live writer");
         s.live.wake_for_disconnect();
@@ -8346,7 +8510,7 @@ fn requested_block_bodies_stay_off_the_tip_follow_rate_window() {
         let mut payload = vec![0u8; BODY];
         payload[76..80].copy_from_slice(&nonce.to_le_bytes());
         FramedMessage {
-            magic: Magic::from(Network::Regtest),
+            wire: rbitcoin_net::codec::Wire::fake(),
             command: *b"block\0\0\0\0\0\0\0",
             payload,
         }
@@ -10519,12 +10683,19 @@ fn hb_compact_announce_serves_the_missing_tx() {
     };
     assert_eq!(bt.transactions.len(), 1);
     assert_eq!(bt.transactions[0].compute_txid(), extra.compute_txid());
-    let encoded = encode_served_block(&hub.cache, &hub.query, &hash, true)
-        .expect("getdata")
-        .expect("full-block getdata serves the announced body");
+    let encoded = encode_served_block(
+        &rbitcoin_net::codec::Wire::fake(),
+        &hub.cache,
+        &hub.query,
+        &hash,
+        true,
+    )
+    .expect("getdata")
+    .expect("full-block getdata serves the announced body");
     assert_eq!(encoded.first().copied(), Some(2), "v2 block short id");
     let served: bitcoin::Block =
-        bitcoin::consensus::encode::deserialize(&encoded[1..]).expect("served block");
+        bitcoin::consensus::encode::deserialize(&encoded[1..encoded.len() - 1])
+            .expect("served block");
     assert_eq!(served.txdata[1].compute_txid(), extra.compute_txid());
     let staged = compact_serve_outcome(
         &hub.cache,
@@ -11528,7 +11699,7 @@ fn headers_poll_expires_a_stale_tx_off_the_tokio_worker() {
     let tip = hub.tip_header().unwrap();
     let (_tip, _time, cbs) = rbitcoin_query::pad_empty_from(
         &hub.query,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         hub.tip_hash().unwrap(),
         tip.time,
         1,
@@ -11812,7 +11983,7 @@ async fn getcfilters_past_the_send_budget_sends_the_whole_range() {
     let node = rbitcoin_net::P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(serve)/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -12073,17 +12244,25 @@ async fn messages_from_writer(
     let client = TcpStream::connect(addr).await.unwrap();
     let (server, _) = listener.accept().await.unwrap();
     let (_read, write) = server.into_split();
-    let magic = Magic::from(Network::Regtest);
+    let magic = rbitcoin_net::codec::Wire::fake();
     let (_, write) = rbitcoin_net::CountersHandle::detached().wrap(tokio::io::empty(), write);
-    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, magic));
+    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, &magic));
     let (tx, rx) = peer.open_out();
     prepare(&tx);
-    let task = tokio::spawn(run_writer_task(writer, rx, Some(Arc::clone(peer))));
+    let task = tokio::spawn(run_writer_task(
+        magic.clone(),
+        writer,
+        rx,
+        Some(Arc::clone(peer)),
+    ));
     let mut reader = rbitcoin_net::v1::V1Reader::new(client);
     let mut out = Vec::new();
     while out.len() < want {
-        match tokio::time::timeout(Duration::from_secs(2), reader.read_frame(magic, |_| Ok(())))
-            .await
+        match tokio::time::timeout(
+            Duration::from_secs(2),
+            reader.read_frame(&magic, |_| Ok(())),
+        )
+        .await
         {
             Ok(Ok(frame)) => out.push(frame.decode().into_payload()),
             Ok(Err(e)) => panic!("writer socket closed early: {e}"),
@@ -12116,7 +12295,11 @@ async fn writer_bytes_sent_and_pong_nonce_ordering() {
     let peer = addrfetch_peer();
     let block = bitcoin::constants::genesis_block(Network::Regtest);
     let block_len = serialize(&block).len() as u64;
-    let encoded = rbitcoin_net::v2::encode_v2_contents(NetworkMessage::Block(block)).unwrap();
+    let encoded = rbitcoin_net::v2::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Block(block),
+    )
+    .unwrap();
     let wire = messages_from_writer(
         &peer,
         |tx| {
@@ -12134,7 +12317,7 @@ async fn writer_bytes_sent_and_pong_nonce_ordering() {
     let want: HashMap<String, u64> = [
         ("ping", 8 + 24),
         ("getdata", 2 * (1 + 24)),
-        ("block", block_len + 24),
+        ("block", block_len + 1 + 24),
     ]
     .into_iter()
     .map(|(cmd, n)| (cmd.to_owned(), n))
@@ -12211,17 +12394,25 @@ async fn writer_does_not_count_a_failed_write() {
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
     let (mut read, write) = server.into_split();
-    let magic = Magic::from(Network::Regtest);
+    let magic = rbitcoin_net::codec::Wire::fake();
     let (_, write) = rbitcoin_net::CountersHandle::detached().wrap(tokio::io::empty(), write);
-    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, magic));
+    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, &magic));
     let (tx, rx) = peer_out_channel();
-    let task = tokio::spawn(run_writer_task(writer, rx, Some(Arc::clone(&peer))));
+    let task = tokio::spawn(run_writer_task(
+        magic.clone(),
+        writer,
+        rx,
+        Some(Arc::clone(&peer)),
+    ));
     tx.send(PeerOut::Msg(NetworkMessage::Ping(7))).unwrap();
     let mut reader = rbitcoin_net::v1::V1Reader::new(&mut client);
-    let frame = tokio::time::timeout(Duration::from_secs(2), reader.read_frame(magic, |_| Ok(())))
-        .await
-        .expect("ping written")
-        .unwrap();
+    let frame = tokio::time::timeout(
+        Duration::from_secs(2),
+        reader.read_frame(&magic, |_| Ok(())),
+    )
+    .await
+    .expect("ping written")
+    .unwrap();
     assert!(matches!(
         frame.decode().into_payload(),
         NetworkMessage::Ping(7)
@@ -12273,9 +12464,9 @@ async fn getheaders_written_ahead_keeps_a_queued_reply_charged() {
         .unwrap();
     let (server, _) = listener.accept().await.unwrap();
     let (_read, write) = server.into_split();
-    let magic = Magic::from(Network::Regtest);
+    let magic = rbitcoin_net::codec::Wire::fake();
     let (_, write) = rbitcoin_net::CountersHandle::detached().wrap(tokio::io::empty(), write);
-    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, magic));
+    let writer = rbitcoin_net::v1::PeerWriter::V1(rbitcoin_net::v1::V1Writer::new(write, &magic));
     let (tx, rx) = peer.open_out();
 
     queue_getheaders(&tx, &hub, Some(peer.as_ref()), true, None).unwrap();
@@ -12288,7 +12479,12 @@ async fn getheaders_written_ahead_keeps_a_queued_reply_charged() {
     let reply = peer.send_queued() - before;
     assert!(peer.send_over_budget(), "the reply crosses the budget");
 
-    let task = tokio::spawn(run_writer_task(writer, rx, Some(Arc::clone(&peer))));
+    let task = tokio::spawn(run_writer_task(
+        magic.clone(),
+        writer,
+        rx,
+        Some(Arc::clone(&peer)),
+    ));
     let mut head = [0u8; 24];
     let read = async {
         client.read_exact(&mut head).await.unwrap();
@@ -12334,7 +12530,7 @@ async fn session_start_messages_count_in_bytes_sent() {
         .all(|c| seen.contains(*c))
     {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, sess.magic))
+        let frame = tokio::time::timeout(left, read_v2_frame(&mut sess.reader, &sess.magic))
             .await
             .expect("session start frames")
             .unwrap();
@@ -12806,7 +13002,8 @@ mod walk_depth_pins {
         hub1.clock.set_mock(1_700_000_000);
         let hub1 = mine(hub1, 1);
         let tip = hub1.tip_header().expect("tip");
-        hub1.clock.set_mock(i64::from(tip.time) + 600);
+        hub1.clock
+            .set_mock(i64::from(tip.time + hub1.params.block_time));
         assert_eq!(approximate_best_block_depth(&hub1), 1);
 
         let (_dir2, hub2) = rbitcoin_net::chain::tiny_regtest_hub_labeled("locator-double");
@@ -13137,7 +13334,7 @@ mod peer_session_pins {
         let spk = op_true_script();
         while hub.tip_height().unwrap_or(0) < height {
             let prev = hub.tip_hash().expect("tip");
-            let time = hub.tip_header().expect("tip header").time.saturating_add(1);
+            let time = hub.tip_header().expect("tip header").time + 600;
             let next = hub.tip_height().expect("height").saturating_add(1);
             let block =
                 rbitcoin_consensus::mine_regtest_paying(prev, time, next, spk.clone(), vec![]);
@@ -13739,7 +13936,7 @@ mod peer_session_pins {
             .build()
             .unwrap();
         rt.block_on(async {
-            let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest);
+            let magic = rbitcoin_net::codec::Wire::fake();
             let listener = rbitcoin_net::listen::bind_tcp("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
             let (go, wrote) = tokio::sync::oneshot::channel();
@@ -13747,7 +13944,7 @@ mod peer_session_pins {
                 let (sock, _) = listener.accept().await.unwrap();
                 let (_reader, mut writer, _, _) = rbitcoin_net::v2::open_v2(
                     sock,
-                    magic,
+                    &magic,
                     true,
                     rbitcoin_net::CountersHandle::detached(),
                 )
@@ -13783,19 +13980,20 @@ mod peer_session_pins {
             .build()
             .unwrap();
         rt.block_on(async {
-            let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest);
+            let magic = rbitcoin_net::codec::Wire::fake();
             let listener = rbitcoin_net::listen::bind_tcp("127.0.0.1:0".parse().unwrap()).unwrap();
             let addr = listener.local_addr().unwrap();
             let peers = PeerHub::new();
             peers.set_peer_timeout_secs(2);
             let peers_task = std::sync::Arc::clone(&peers);
+            let server_magic = magic.clone();
             let server = tokio::spawn(async move {
                 let (stream, _) = listener.accept().await.unwrap();
                 let our = stream.local_addr().unwrap();
                 let their = stream.peer_addr().unwrap();
                 inbound_connect_and_handshake(
                     stream,
-                    magic,
+                    &server_magic,
                     rbitcoin_net::peers::PeerEndpoint {
                         addr: their,
                         net: rbitcoin_net::NetAddr::from_socket(their),
@@ -13821,7 +14019,7 @@ mod peer_session_pins {
             sess.stop.store(true, std::sync::atomic::Ordering::SeqCst);
             let started = std::time::Instant::now();
             let mut key = [0u8; 64];
-            key[..4].copy_from_slice(&magic.to_bytes());
+            key[..4].copy_from_slice(&magic.magic.to_bytes());
             use tokio::io::AsyncWriteExt;
             client.write_all(&key).await.unwrap();
             let joined = tokio::time::timeout(std::time::Duration::from_secs(5), server)
@@ -13841,18 +14039,6 @@ mod peer_session_pins {
         });
     }
 
-    fn frame_for(msg: NetworkMessage) -> rbitcoin_net::codec::FramedMessage {
-        let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest);
-        let raw = bitcoin::p2p::message::RawNetworkMessage::new(magic, msg);
-        let full = bitcoin::consensus::encode::serialize(&raw);
-        let command: [u8; 12] = full[4..16].try_into().unwrap();
-        rbitcoin_net::codec::FramedMessage {
-            magic,
-            command,
-            payload: full[24..].to_vec(),
-        }
-    }
-
     enum QueuedInput {
         Frame(rbitcoin_net::codec::FramedMessage),
         Decoy(usize),
@@ -13869,7 +14055,7 @@ mod peer_session_pins {
     impl rbitcoin_net::v1::FrameRead for Queued {
         fn read_frame<D>(
             &mut self,
-            _magic: bitcoin::p2p::Magic,
+            _wire: &rbitcoin_net::codec::Wire,
             mut on_decoy: D,
         ) -> impl std::future::Future<
             Output = Result<rbitcoin_net::codec::FramedMessage, rbitcoin_net::error::NetError>,
@@ -13912,7 +14098,7 @@ mod peer_session_pins {
     /// preface before verack finishes the handshake.
     #[test]
     fn peer_hs_min_version_and_wtxid_verack() {
-        let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest);
+        let magic = rbitcoin_net::codec::Wire::fake();
         let policy = HandshakePolicy::plain();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -13923,7 +14109,7 @@ mod peer_session_pins {
         )))]);
         let mut rate = HandshakeRate::default_limits();
         let got = rt
-            .block_on(read_peer_version(&mut ok, magic, &policy, &mut rate))
+            .block_on(read_peer_version(&mut ok, &magic, &policy, &mut rate))
             .expect("minimum version");
         assert_eq!(got.version, MIN_PEER_PROTO_VERSION as u32);
         let mut old = Queued::frames(vec![frame_for(NetworkMessage::Version(version_at(
@@ -13931,7 +14117,7 @@ mod peer_session_pins {
         )))]);
         let mut old_rate = HandshakeRate::default_limits();
         let err = rt
-            .block_on(read_peer_version(&mut old, magic, &policy, &mut old_rate))
+            .block_on(read_peer_version(&mut old, &magic, &policy, &mut old_rate))
             .expect_err("below the minimum");
         assert!(matches!(
             err,
@@ -13945,7 +14131,7 @@ mod peer_session_pins {
         let mut wtx_rate = HandshakeRate::default_limits();
         rt.block_on(wait_peer_verack(
             &mut reader,
-            magic,
+            &magic,
             &policy,
             WTXID_RELAY_VERSION,
             &mut wtx_rate,
@@ -13958,7 +14144,7 @@ mod peer_session_pins {
     /// carried ban score survive a successful VERSION into VERACK.
     #[test]
     fn peer_hs_shared_rate_escalates_decoy_and_frame_across_phases() {
-        let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest);
+        let magic = rbitcoin_net::codec::Wire::fake();
         let peers = PeerHub::new();
         peers.set_mock_now(1_700_000_600);
         let bind = std::net::SocketAddr::from(([127, 0, 0, 1], 18444));
@@ -13986,7 +14172,7 @@ mod peer_session_pins {
         );
         let mut rate = HandshakeRate::new(rbitcoin_net::peer_dos::PeerRateLimiter::new(2, 10_000));
         let err = rt
-            .block_on(read_peer_version(&mut mixed, magic, &policy, &mut rate))
+            .block_on(read_peer_version(&mut mixed, &magic, &policy, &mut rate))
             .expect_err("decoy overflow + frame overflow must hit threshold");
         assert!(matches!(
             err,
@@ -14016,10 +14202,10 @@ mod peer_session_pins {
         let mut shared =
             HandshakeRate::new(rbitcoin_net::peer_dos::PeerRateLimiter::new(1, byte_cap));
         let err = rt.block_on(async {
-            read_peer_version(&mut across, magic, &policy_across, &mut shared)
+            read_peer_version(&mut across, &magic, &policy_across, &mut shared)
                 .await
                 .expect("over-byte decoy scores without filling the 1-message slot for VERSION");
-            wait_peer_verack(&mut across, magic, &policy_across, 70016, &mut shared)
+            wait_peer_verack(&mut across, &magic, &policy_across, 70016, &mut shared)
                 .await
                 .expect_err("VERACK past the shared window must combine with the carried ban score")
         });

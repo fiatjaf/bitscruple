@@ -1865,6 +1865,7 @@ dependencies = [
  "rbitcoin-primitives",
  "rbitcoin-query",
  "rbitcoin-rpc",
+ "rbitcoin-scruple",
  "rbitcoin-store",
  "rbitcoin-sv2",
  "serde_json",

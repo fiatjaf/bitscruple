@@ -18,7 +18,7 @@ mutants = []
 # skip-flushes`, TESTING.md).
 skip-flushes = []
 # Test-only hooks. Kept off in release builds.
-testutil = ["rbitcoin-net/testutil"]
+testutil = ["rbitcoin-consensus/testutil", "rbitcoin-net/testutil"]
 
 
 [dependencies]

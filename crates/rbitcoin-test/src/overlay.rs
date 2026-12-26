@@ -1,7 +1,7 @@
 //! Helpers for the labeled overlay-functional journeys (real private meshes).
 
 use rbitcoin_node::NodeConfig;
-use rbitcoin_primitives::Network;
+use rbitcoin_primitives::P2P_PORT;
 use serde_json::Value;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -193,13 +193,13 @@ pub async fn wait_p2p_onion(rpc: SocketAddr, wall: Duration) -> (String, u16) {
     let info = wait_jsonrpc(rpc, "getnetworkinfo", serde_json::json!([]), wall, |v| {
         localaddresses(v)
             .iter()
-            .any(|r| onion_host(r).is_some() && r["port"] == Network::Regtest.default_p2p_port())
+            .any(|r| onion_host(r).is_some() && r["port"] == P2P_PORT)
     })
     .await;
     for row in localaddresses(&info) {
         if let Some(host) = onion_host(row) {
-            if row["port"] == Network::Regtest.default_p2p_port() {
-                return (host.to_string(), Network::Regtest.default_p2p_port());
+            if row["port"] == P2P_PORT {
+                return (host.to_string(), P2P_PORT);
             }
         }
     }

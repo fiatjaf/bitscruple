@@ -3,7 +3,6 @@ use crate::inhibit::SuspendInhibit;
 use crate::run::{run_node, run_p2p};
 use rbitcoin_log::{self, error, info, warn, Level};
 use rbitcoin_net::netaddr::ExternalEndpoint;
-use rbitcoin_primitives::Network;
 use rbitcoin_store::HeadScale;
 use std::ffi::OsString;
 use std::io::Write;
@@ -216,6 +215,7 @@ pub fn finish_operator_config(
     }
 
     config.smoke = smoke;
+    config.test_chain.clone_from(&env.test_chain);
     config.absorb_inbound_env(env);
     if let Some(stop) = env.bq_assign_stop_bytes {
         config.bq_assign_stop_bytes = stop;
@@ -281,9 +281,7 @@ where
         }
     }
 
-    // Bitcoin's own networks are not what this program is for. Regtest is
-    // for the tests that came with it.
-    if config.slot.is_none() && !config.smoke && config.network != Network::Regtest {
+    if config.slot.is_none() && !config.smoke && config.test_chain.is_none() {
         eprintln!(
             "error: --slot is required: the drivechain slot on scruple of the sidechain to run"
         );
@@ -329,9 +327,8 @@ where
         match run_node(config) {
             Ok(handle) => {
                 info!(
-                    "rbitcoin-node {} on {} datadir={}",
+                    "rbitcoin-node {} datadir={}",
                     env!("CARGO_PKG_VERSION"),
-                    handle.network_name(),
                     handle.config.datadir.path().display()
                 );
                 if env.test_drop_store {
@@ -374,8 +371,8 @@ where
 pub fn operator_usage() -> String {
     format!(
         "rbitcoin-node {} — usage:\n\
-  rbitcoin-node [--conf FILE] [--datadir PATH] [--datadir-cold PATH] [--network NET] \\\n\
-    [--slot N] [--scruple-rpc HOST:PORT] [--scruple-dir PATH] \\\n\
+  rbitcoin-node [--conf FILE] [--datadir PATH] [--datadir-cold PATH] \\\n\
+    [--slot N] [--block-time TIME] [--scruple-rpc HOST:PORT] [--scruple-dir PATH] \\\n\
     [--listen ADDR] [--no-listen] [--connect ADDR]... [--trust-peer ADDR] [--seed-node HOST]... [--proxy HOST:PORT] [--onion HOST:PORT] [--proxy-randomize[=0|1]] [--only-net NET]... \\\n\
     [--tor-control [HOST:PORT]] [--tor-control-cookie PATH] [--tor-control-password PASS] \\\n\
     [--i2p-sam [HOST:PORT]] [--i2p-accept-incoming] \\\n\
@@ -386,19 +383,20 @@ pub fn operator_usage() -> String {
     [--milestone HEIGHT] \\\n\
     [--max-outbound N] [--max-inbound N] \\\n\
     [--mempool-size-mb N] [--mempool-expiry HOURS] \\\n\
-    [--regtest-pow-bits BITS] [--regtest-block-time SECS] [--regtest-retarget-interval N] [--persist-mempool[=0|1]] [--trusted] [--always-relay] [--relay] \\\n\
+    [--persist-mempool[=0|1]] [--trusted] [--always-relay] [--relay] \\\n\
     [--net-permission SPEC] [--net-permission-bind SPEC] [--net-permission-relay[=0|1]] [--net-permission-force-relay[=0|1]] \\\n\
     [--blocks-only] [--prefill-compact[=0|1]] [--peer-mempool-sync[=0|1]] [--peer-mempool-max-mb N] [--min-relay-tx-fee BTC] \\\n\
     [--limit-cluster-count N] [--limit-cluster-size KVB] [--peer-timeout SECS] \\\n\
     [--external-ip ENDPOINT] [--ua-comment STR] \\\n\
-    [--min-chain-work HEX] [--max-tip-age SECS] [--check-blocks N] [--mock-time UNIX] \\\n\
-    [--block-version N] [--block-min-tx-fee BTC] [--bytes-per-sigop N] [--block-reserved-sigops N] [--alert-notify CMD] [--startup-notify CMD] \\\n\
+    [--min-chain-work HEX] [--max-tip-age SECS] [--check-blocks N] \\\n\
+    [--block-min-tx-fee BTC] [--bytes-per-sigop N] [--block-reserved-sigops N] [--alert-notify CMD] [--startup-notify CMD] \\\n\
     [--max-run-secs N] [--log-level LEVEL] [--api-log PATH] [--asmap PATH] \\\n\
-    [--no-seeds] [--no-listen] [--no-discover] [--discover-from-peers] [--listen-onion] [--cjdns-reachable] [--smoke] [--inhibit-suspend]\n\n\
-Networks: mainnet|regtest.\n\
-Sidechain: --slot N follows the sidechain in drivechain slot N of scruple. mainnet is pegged to scruple's\n\
-  mainnet, regtest to its devnet. It needs a scruple node, by default the one on\n\
-  this computer. There are no seeds: use --connect. Without --slot this is a Bitcoin regtest node.\n\
+    [--no-listen] [--no-discover] [--discover-from-peers] [--listen-onion] [--cjdns-reachable] [--smoke] [--inhibit-suspend]\n\n\
+Sidechain: --slot N follows the sidechain in drivechain slot N of scruple, on the network that the\n\
+  scruple node is on. The scruple node is the one on this computer, unless --scruple-rpc and\n\
+  --scruple-dir say otherwise. --block-time says how often blocks should come, like 30s or 10m\n\
+  (default 10m). Another block time makes another chain, so all nodes of a chain need the same.\n\
+  Short ones are for test chains: with them, false timestamps weaken the difficulty. There are no built-in seeds: use --connect or --seed-node.\n\
 Log level: error|warn|info|debug|trace|off (CLI > conf log_level > RBITCOIN_LOG / RUST_LOG).\n\
 API log: --api-log PATH writes one JSON line per Electrum/Esplora/RPC call (also TRACE `api:`).\n\
 Asmap: --asmap PATH loads a Core ip_asn.dat (relative to datadir). Unset tries {{datadir}}/ip_asn.dat.\n\
@@ -426,11 +424,11 @@ Trust-peer: --trust-peer ADDR (conf trustpeer=) dials only that address, the sam
   --i2p-accept-incoming persist {{datadir}}/i2p/p2p.priv and accept native I2P peers. Works with --listen=0; needs --max-inbound greater than 0. P2P only.\n\
   --listen ADDR:PORT=onion marks one Tor forwarding listener. Source-IP grants skip this listener.\n\
   --listen-onion ADD_ONION to the marked listener. Without an explicit =onion bind, opens a dedicated loopback listener.\n\
-  With automatic P2P listening, its port is the network P2P default plus one. Otherwise the OS picks a free port.\n\
+  With automatic P2P listening, its port is the P2P default plus one. Otherwise the OS picks a free port.\n\
   Needs --tor-control and --max-inbound > 0.\n\
   --cjdns-reachable treat fc00::/8 as CJDNS (dial and advertise). --only-net=cjdns requires it.\n\
   --external-ip ENDPOINT takes an IP or Tor v3 onion with an optional port (IPv6 uses [HOST]:PORT).\n\
-  Without an explicit port, it uses the P2P listen port (network default for Tor-only listening).\n\
+  Without an explicit port, it uses the P2P listen port (the default for Tor-only listening).\n\
   With an external onion and no explicit =onion bind, ordinary inbound loopback skips source-IP grants and self-announcements.\n\
   --discover-from-peers (default off) announce the IP outbound clearnet peers report reaching us at; needs a non-loopback --listen.\n\
   A clearnet --external-ip wins. Never sent over Tor, I2P or CJDNS. --no-discover turns it off.\n\
@@ -551,7 +549,6 @@ pub fn is_bool_key(key: &str) -> bool {
             | "persist_mempool"
             | "net_permission_relay"
             | "net_permission_force_relay"
-            | "no_seeds"
             | "no_listen"
             | "no_discover"
             | "discover_from_peers"

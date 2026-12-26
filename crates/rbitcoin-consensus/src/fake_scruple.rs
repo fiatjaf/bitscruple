@@ -1,9 +1,20 @@
-//! Fast regtest empty-block pad (maturity) for tests in dependent crates.
+//! A scruple without a scruple node, for tests.
 //!
-//! Prefer this over a local `for h in 1..=100 { mine_pow; connect }` loop.
+//! [`FakeScruple`] stands behind [`Sidechain`] like the real one, and the rest of the rules are
+//! the real ones. It differs in what it takes for a proof and a deposit:
+//!
+//! - A header's own hash proves its work, against a target so easy that a block takes a few hashes.
+//!   So blocks need no proof next to them, and nodes in different processes agree.
+//! - Everybody who mines a block gets a deposit of [`FAKE_DEPOSIT`] in it, unless the test chose
+//!   the deposits of that block with [`FakeScruple::deposit`].
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::block::apply_witness_commitment;
-use crate::{bip34_height_script, block_has_witness, block_subsidy, ChainParams};
+use crate::error::ConsensusError;
+use crate::sidechain::Sidechain;
+use crate::{bip34_height_script, block_has_witness, ChainParams};
 use bitcoin::absolute::LockTime;
 use bitcoin::block::{Header, Version};
 use bitcoin::hashes::Hash;
@@ -13,12 +24,98 @@ use bitcoin::{
     TxIn, TxMerkleNode, TxOut, Witness,
 };
 
+/// What the miner of a block gets from the fake scruple.
+pub const FAKE_DEPOSIT: u64 = 50_0000_0000;
+
+/// Seconds between blocks on the fake scruple's chain. So short that blocks stay easy to mine.
+pub const FAKE_BLOCK_TIME: u32 = 1;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+pub struct FakeScruple {
+    proofs: Mutex<HashMap<BlockHash, Vec<u8>>>,
+    offered: Mutex<Vec<(BlockHash, Vec<u8>)>>,
+    deposits: Mutex<HashMap<BlockHash, Vec<TxOut>>>,
+}
+
+impl FakeScruple {
+    /// The proof to send along with a header.
+    pub fn set_proof(&self, hash: BlockHash, proof: Vec<u8>) {
+        lock(&self.proofs).insert(hash, proof);
+    }
+
+    /// Take the proofs that came with the headers of others.
+    pub fn take_offered(&self) -> Vec<(BlockHash, Vec<u8>)> {
+        std::mem::take(&mut lock(&self.offered))
+    }
+
+    /// Deposit to the block after `parent`, whose coinbase then has to start with these outputs.
+    pub fn deposit(&self, parent: BlockHash, outputs: Vec<TxOut>) {
+        lock(&self.deposits).insert(parent, outputs);
+    }
+}
+
+impl Sidechain for FakeScruple {
+    fn offer_proof(&self, hash: BlockHash, proof: &[u8]) {
+        lock(&self.offered).push((hash, proof.to_vec()));
+    }
+
+    fn proof(&self, hash: BlockHash) -> Option<Vec<u8>> {
+        lock(&self.proofs).get(&hash).cloned()
+    }
+
+    fn check_pow(&self, headers: &[(BlockHash, CompactTarget)]) -> bool {
+        headers
+            .iter()
+            .all(|(hash, bits)| Target::from_compact(*bits).is_met_by(*hash))
+    }
+
+    fn check_block(&self, block: &Block, fees: i64) -> Result<(), ConsensusError> {
+        let outputs = &block.txdata[0].output;
+        let deposits = lock(&self.deposits)
+            .get(&block.header.prev_blockhash)
+            .cloned();
+        let (rest, free) = match &deposits {
+            Some(deposits) if !outputs.starts_with(deposits) => {
+                return Err(ConsensusError::BadBlock("bad-cb-deposits"));
+            }
+            Some(deposits) => (&outputs[deposits.len()..], 0),
+            None => (&outputs[..], FAKE_DEPOSIT as i64),
+        };
+        let paid = rest
+            .iter()
+            .try_fold(0u64, |sum, output| sum.checked_add(output.value.to_sat()));
+        match paid.map(i64::try_from) {
+            Some(Ok(paid)) if paid <= fees.saturating_add(free) => Ok(()),
+            _ => Err(ConsensusError::BadBlock("bad-cb-amount")),
+        }
+    }
+}
+
+impl ChainParams {
+    /// A chain on a [`FakeScruple`] of its own. Its genesis block is as easy as the ones the tests
+    /// mine, so that these make a difference in the chain's work.
+    pub fn fake() -> Self {
+        Self::on_fake(Arc::default())
+    }
+
+    pub fn on_fake(scruple: Arc<FakeScruple>) -> Self {
+        let bits = CompactTarget::from_consensus(REGTEST_POW_BITS);
+        Self::new(*b"fake", bits, bits, FAKE_BLOCK_TIME, scruple)
+            .with_genesis(crate::testutil::regtest_genesis())
+    }
+}
+
+/// The easiest bits. Every block has them while none comes before its parent's time, or at the same.
 pub const REGTEST_POW_BITS: u32 = 0x207f_ffff;
 pub const REGTEST_BLOCK_SPACING: u32 = 600;
 
-/// Grind `header.nonce` until PoW matches `header.bits`. Does not change version.
+/// Grind `header.nonce` until the hash meets `header.bits`.
 ///
-/// Regtest bits (`0x207fffff`) hit in the first few nonces. Past the
+/// The easiest bits (`0x207fffff`) hit in the first few nonces. Past the
 /// trivial prefix the search reuses the SHA256 midstate of the first 64
 /// header bytes. Off the `tip-accept` thread that search uses up to four
 /// cores; on `tip-accept` it stays on one core so the lane cannot join
@@ -34,17 +131,14 @@ pub fn grind_regtest_pow(header: &mut Header) {
 pub fn try_grind_regtest_pow(header: &mut Header) -> bool {
     let target = Target::from_compact(header.bits);
     const QUICK: u32 = 4096;
-    for nonce in 0..QUICK {
+    let quick = (0..QUICK).find(|&nonce| {
         header.nonce = nonce;
-        if header.validate_pow(target).is_ok() {
-            return true;
-        }
-    }
-    let Some(nonce) = grind_header_midstate(header, target, QUICK) else {
+        target.is_met_by(header.block_hash())
+    });
+    let Some(nonce) = quick.or_else(|| grind_header_midstate(header, target, QUICK)) else {
         return false;
     };
     header.nonce = nonce;
-    debug_assert!(header.validate_pow(target).is_ok());
     true
 }
 
@@ -55,10 +149,7 @@ pub fn try_grind_regtest_pow(header: &mut Header) -> bool {
 /// mantissa.
 #[doc(hidden)]
 pub fn regtest_mine_fits_one_nonce_span(bits: CompactTarget) -> bool {
-    let limit = ChainParams::regtest()
-        .pow_limit
-        .to_compact_lossy()
-        .to_consensus();
+    let limit = REGTEST_POW_BITS;
     let got = bits.to_consensus();
     let sign = 1u32 << 23;
     let limit_mant = u64::from(limit & (sign - 1));
@@ -289,20 +380,7 @@ fn assemble_regtest_paying_bits(
 
 #[doc(hidden)]
 pub fn coinbase_paying(height: u32, script_pubkey: ScriptBuf) -> Transaction {
-    coinbase_paying_params(height, script_pubkey, &ChainParams::regtest())
-}
-
-#[doc(hidden)]
-pub fn coinbase_paying_params(
-    height: u32,
-    script_pubkey: ScriptBuf,
-    params: &ChainParams,
-) -> Transaction {
-    regtest_coinbase(
-        height,
-        Amount::from_sat(block_subsidy(height, params) as u64),
-        script_pubkey,
-    )
+    regtest_coinbase(height, Amount::from_sat(FAKE_DEPOSIT), script_pubkey)
 }
 
 /// BIP34 coinbase (scriptSig padded to at least 2 bytes) paying `value` to `script_pubkey`.

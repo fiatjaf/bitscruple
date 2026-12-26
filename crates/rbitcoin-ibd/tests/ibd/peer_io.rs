@@ -2,7 +2,7 @@ use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
 use bitcoin::p2p::message::NetworkMessage;
 use bitcoin::p2p::message_blockdata::Inventory;
-use bitcoin::p2p::{Magic, ServiceFlags};
+use bitcoin::p2p::ServiceFlags;
 use bitcoin::BlockHash;
 use rbitcoin_ibd::ibd::peer_io::*;
 use rbitcoin_ibd::ibd::rate::PeerRate;
@@ -342,7 +342,7 @@ fn peer_slot_track_retain_and_on_wire_stall_window() {
 
 fn framed(command: [u8; 12], payload: Vec<u8>) -> FramedMessage {
     FramedMessage {
-        magic: Magic::from(bitcoin::Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command,
         payload,
     }
@@ -926,7 +926,7 @@ fn apply(msg: NetworkMessage, sinks: &PeerEventSinks) {
         3,
         FROM,
         sinks,
-        bitcoin::p2p::message::RawNetworkMessage::new(Magic::from(bitcoin::Network::Regtest), msg),
+        bitcoin::p2p::message::RawNetworkMessage::new(rbitcoin_net::codec::Wire::fake().magic, msg),
     );
 }
 

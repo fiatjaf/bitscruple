@@ -258,7 +258,7 @@ async fn listener_cap_fd_reserve_room() {
     let node = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         Query::open_or_create_tiny(&dir).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(fd)/".into(),
         200,

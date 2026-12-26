@@ -1,6 +1,5 @@
 use rbitcoin_consensus::Milestone;
 use rbitcoin_node::config::*;
-use rbitcoin_primitives::Network;
 use rbitcoin_store::HeadScale;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -117,11 +116,6 @@ fn apply_kv_tor_password_setter_and_unknown_keys() {
 
     let mut setter = NodeConfig::default();
     assert_eq!(
-        setter.apply_kv("network", "regtest").unwrap(),
-        ConfApply::Applied
-    );
-    assert_eq!(setter.network, Network::Regtest);
-    assert_eq!(
         setter.apply_kv("datadir", "/tmp/rb-apply-kv").unwrap(),
         ConfApply::Applied
     );
@@ -147,7 +141,7 @@ fn listen_i2p_inbound_rpc_socket_and_duplicate_bind_rules() {
     cfg.apply_kv("i2p_sam", "127.0.0.1:7656").unwrap();
     cfg.apply_kv("i2p_accept_incoming", "1").unwrap();
     cfg.validate().unwrap();
-    assert_eq!(cfg.listen.start_p2p_bind(cfg.network), None);
+    assert_eq!(cfg.listen.start_p2p_bind(), None);
     cfg.apply_kv("listen", "[::1]:8334=onion").unwrap();
     cfg.validate().unwrap();
     cfg.apply_kv("max_inbound", "0").unwrap();
@@ -179,10 +173,10 @@ fn listen_i2p_inbound_rpc_socket_and_duplicate_bind_rules() {
 
     let mut dup = NodeConfig::default();
     assert_eq!(
-        dup.apply_kv("listen", "127.0.0.1:18444").unwrap(),
+        dup.apply_kv("listen", "127.0.0.1:8333").unwrap(),
         ConfApply::Applied
     );
-    let err = dup.apply_kv("listen", "127.0.0.1:18444").unwrap_err();
+    let err = dup.apply_kv("listen", "127.0.0.1:8333").unwrap_err();
     assert!(
         err.to_string().contains("Duplicate binding configuration"),
         "{err}"
@@ -232,7 +226,9 @@ fn external_ip_accepts_a_v3_onion_and_rejects_garbage() {
 
 #[test]
 fn sv2_tp_apply_kv_and_listen_requires_authority() {
-    let mut c = NodeConfig::default().with_datadir(tmp());
+    let mut c = NodeConfig::default()
+        .with_datadir(tmp())
+        .with_test_chain(rbitcoin_consensus::ChainParams::fake());
     assert_eq!(c.sv2_tp_listen, None);
     assert_eq!(c.sv2_tp_cert_validity_secs, 3600);
     assert_eq!(c.sv2_tp_stale_grace, Duration::from_secs(10));
@@ -483,7 +479,7 @@ fn whitelist_parse_errors_match_core() {
     );
     let t = c.finalized_net_perms();
     let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-    let bind = "127.0.0.1:18444".parse().unwrap();
+    let bind = "127.0.0.1:8333".parse().unwrap();
     assert_eq!(
         t.strings_for(ip, true, bind),
         ["noban", "relay", "mempool", "download"]
@@ -495,11 +491,11 @@ fn whitelist_parse_errors_match_core() {
         ["noban", "mempool", "download"]
     );
     let mut c2 = NodeConfig::default();
-    c2.apply_kv("net-permission-bind", "noban@127.0.0.1:18445")
+    c2.apply_kv("net-permission-bind", "noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         c2.listen.p2p,
-        P2pListen::Socket("127.0.0.1:18445".parse().unwrap()),
+        P2pListen::Socket("127.0.0.1:8334".parse().unwrap()),
         "net_permission_bind listens"
     );
     assert_eq!(c2.net_perms.whitebind.len(), 1);
@@ -564,9 +560,7 @@ fn builders_paths_milestone_and_ensure() {
     let dir = tmp();
     let cfg = NodeConfig::default()
         .with_datadir(&dir)
-        .with_network(Network::Regtest)
         .with_p2p_listen("127.0.0.1:0".parse().unwrap());
-    assert_eq!(cfg.network, Network::Regtest);
     assert_eq!(cfg.store_path(), dir.join("store"));
     assert_eq!(cfg.store_cold_path(), None);
     assert_eq!(cfg.mempool_path(), dir.join("mempool"));
@@ -790,8 +784,8 @@ fn conf_keys_parse_and_error_paths() {
     let conf = dir.join("full.conf");
     std::fs::write(
         &conf,
-        "listen=127.0.0.1:18444\n\
-         connect=127.0.0.1:18445\n\
+        "listen=127.0.0.1:8333\n\
+         connect=127.0.0.1:8334\n\
          sh_index=1\n\
          electrum_listen=127.0.0.1:50001\n\
          esplora_listen=127.0.0.1:3000\n\
@@ -800,14 +794,11 @@ fn conf_keys_parse_and_error_paths() {
          max_outbound=8\n\
          max_inbound=32\n\
          mempool_size_mb=50\n\
-         log_level=info\n\
-         no_seeds=0\n\
-         network=regtest\n",
+         log_level=info\n",
     )
     .unwrap();
     let mut cfg = NodeConfig::default().with_datadir(dir.join("d"));
     cfg.merge_conf_file(&conf).unwrap();
-    assert_eq!(cfg.network, Network::Regtest);
     assert!(matches!(cfg.listen.p2p, P2pListen::Socket(_)));
     assert_eq!(cfg.listen.connect.len(), 1);
     assert!(cfg.shindex);
@@ -820,7 +811,7 @@ fn conf_keys_parse_and_error_paths() {
     cfg.apply_kv("rpc_listen", "0.0.0.0:9000").unwrap();
     cfg.apply_kv("rpc_listen", "").unwrap();
     cfg.resolve_listen_defaults();
-    assert_eq!(cfg.rpc.listen, Some("127.0.0.1:18443".parse().unwrap()));
+    assert_eq!(cfg.rpc.listen, Some("127.0.0.1:8332".parse().unwrap()));
     cfg.apply_kv("rpc_listen", "0.0.0.0:9000").unwrap();
     cfg.resolve_listen_defaults();
     assert_eq!(cfg.rpc.listen, Some("0.0.0.0:9000".parse().unwrap()));
@@ -830,7 +821,6 @@ fn conf_keys_parse_and_error_paths() {
     assert!(cfg.listen.max_inbound_explicit);
     assert_eq!(cfg.mempool.max_weight, 50_000_000);
     assert_eq!(cfg.conf_log_level.as_deref(), Some("info"));
-    assert!(cfg.listen.use_seeds); // no_seeds=0 → seeds on
 
     for (body, needle) in [
         ("listen=not-an-addr\n", "listen"),
@@ -839,9 +829,7 @@ fn conf_keys_parse_and_error_paths() {
         ("health_listen=bad\n", "health"),
         ("mempool_size_mb=0\n", "mempool"),
         ("log_level=\n", "log_level"),
-        ("network=notanet\n", "network"),
         ("milestone=x\n", "milestone"),
-        ("no_seeds=2\n", "no_seeds"),
         ("no_discover=y\n", "no_discover"),
     ] {
         let p = dir.join(format!("bad-{needle}.conf"));
@@ -871,10 +859,10 @@ fn relay_defaults_and_connect_hostname_dns() {
     let mut dns = NodeConfig::default();
     dns.apply_kv("head_scale", "tiny").unwrap();
     assert_eq!(dns.head_scale, HeadScale::Tiny);
-    for target in ["tank-0001:18444", "bad", "tank-0", "127.0.0.1:18444"] {
+    for target in ["tank-0001:8333", "bad", "tank-0", "127.0.0.1:8333"] {
         dns.apply_kv("connect", target).unwrap();
     }
-    for host in ["tank-0001:18444", "bad", "tank-0"] {
+    for host in ["tank-0001:8333", "bad", "tank-0"] {
         assert!(dns.listen.connect_dns.iter().any(|h| h == host), "{host}");
     }
     assert_eq!(dns.listen.connect.len(), 1);
@@ -888,35 +876,10 @@ fn relay_defaults_and_connect_hostname_dns() {
 }
 
 #[test]
-fn network_names_are_recognized_and_reject_invalid() {
-    {
-        let (name, expected) = ("regtest", Network::Regtest);
-        let mut c = NodeConfig::default();
-        assert_eq!(c.apply_kv(name, "1").unwrap(), ConfApply::Applied);
-        assert_eq!(c.network, expected);
-
-        let mut c = NodeConfig::default();
-        assert_eq!(c.apply_kv(name, "0").unwrap(), ConfApply::Applied);
-        assert_eq!(c.network, Network::Mainnet);
-
-        // `regtest=` selects the network, as in 0.9.x and Core (#2141).
-        let mut c = NodeConfig::default();
-        assert_eq!(c.apply_kv(name, "").unwrap(), ConfApply::Applied);
-        assert_eq!(c.network, expected, "{name}= with an empty value");
-
-        for bad in ["ture", "yess", "2", "-1", "maybe", "on1"] {
-            let mut c = NodeConfig::default();
-            let err = c.apply_kv(name, bad).unwrap_err().to_string();
-            assert!(err.contains(name), "name={name} bad={bad:?} err={err}");
-        }
-    }
-}
-
-#[test]
 fn v1_bind_is_its_own_listener_on_its_own_port() {
-    let v1: std::net::SocketAddr = "127.0.0.1:18445".parse().unwrap();
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    let v1: std::net::SocketAddr = "127.0.0.1:8334".parse().unwrap();
+    let mut c = NodeConfig::default();
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         c.listen.p2p,
@@ -929,19 +892,19 @@ fn v1_bind_is_its_own_listener_on_its_own_port() {
     c.apply_kv("listen_onion", "1").unwrap();
     let err = c.validate().unwrap_err().to_string();
     assert!(
-        err.contains("v1 needs its own port, not the --listen-onion port 18445"),
+        err.contains("v1 needs its own port, not the --listen-onion port 8334"),
         "{err}"
     );
-    c.apply_kv("listen", "127.0.0.1:18444").unwrap();
+    c.apply_kv("listen", "127.0.0.1:8333").unwrap();
     assert_eq!(
         c.listen.p2p,
-        P2pListen::Socket("127.0.0.1:18444".parse().unwrap())
+        P2pListen::Socket("127.0.0.1:8333".parse().unwrap())
     );
     assert_eq!(c.listen.p2p_extra, [v1]);
     assert!(c.validate().is_ok(), "{:?}", c.validate());
-    let err = c.apply_kv("listen", "127.0.0.1:18445").unwrap_err();
+    let err = c.apply_kv("listen", "127.0.0.1:8334").unwrap_err();
     assert!(err.to_string().contains("Duplicate binding"), "{err}");
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         c.listen.p2p_extra,
@@ -951,12 +914,12 @@ fn v1_bind_is_its_own_listener_on_its_own_port() {
 
     // The --listen port also carries Tor and I2P inbound from loopback.
     for (listen, bind) in [
-        (None, "v1@127.0.0.1:18444"),
-        (Some("127.0.0.1:18444"), "v1@127.0.0.2:18444"),
+        (None, "v1@127.0.0.1:8333"),
+        (Some("127.0.0.1:8333"), "v1@127.0.0.2:8333"),
         (Some("0.0.0.0:8335"), "v1@127.0.0.1:8335"),
         (Some("127.0.0.1:8335"), "v1@127.0.0.1:8335"),
     ] {
-        let mut c = NodeConfig::default().with_network(Network::Regtest);
+        let mut c = NodeConfig::default();
         if let Some(l) = listen {
             c.apply_kv("listen", l).unwrap();
         }
@@ -973,7 +936,7 @@ fn v1_bind_is_its_own_listener_on_its_own_port() {
         ("electrum-listen", "[::1]:50001"),
         ("esplora-listen", "[::1]:50001"),
     ] {
-        let mut c = NodeConfig::default().with_network(Network::Regtest);
+        let mut c = NodeConfig::default();
         c.apply_kv(key, listen).unwrap();
         c.apply_kv("net-permission-bind", "v1@127.0.0.1:50001")
             .unwrap();
@@ -998,13 +961,13 @@ fn v1_bind_is_its_own_listener_on_its_own_port() {
 
 #[test]
 fn net_permission_bind_listener_reuse_and_v1_requirements() {
-    let p2p: std::net::SocketAddr = "127.0.0.1:18444".parse().unwrap();
-    let extra: std::net::SocketAddr = "127.0.0.1:18445".parse().unwrap();
-    let onion: std::net::SocketAddr = "127.0.0.1:18446".parse().unwrap();
+    let p2p: std::net::SocketAddr = "127.0.0.1:8333".parse().unwrap();
+    let extra: std::net::SocketAddr = "127.0.0.1:8334".parse().unwrap();
+    let onion: std::net::SocketAddr = "127.0.0.1:8336".parse().unwrap();
 
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("listen", "127.0.0.1:18444").unwrap();
-    c.apply_kv("net-permission-bind", "noban@127.0.0.1:18444")
+    let mut c = NodeConfig::default();
+    c.apply_kv("listen", "127.0.0.1:8333").unwrap();
+    c.apply_kv("net-permission-bind", "noban@127.0.0.1:8333")
         .unwrap();
     assert_eq!(
         (
@@ -1015,14 +978,14 @@ fn net_permission_bind_listener_reuse_and_v1_requirements() {
         (P2pListen::Socket(p2p), true, 1)
     );
 
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    let mut c = NodeConfig::default();
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         (c.listen.p2p, c.listen.p2p_extra.as_slice()),
         (P2pListen::Auto, &[extra][..])
     );
-    c.apply_kv("net-permission-bind", "noban@127.0.0.1:18445")
+    c.apply_kv("net-permission-bind", "noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         (
@@ -1033,13 +996,13 @@ fn net_permission_bind_listener_reuse_and_v1_requirements() {
         (P2pListen::Auto, &[extra][..], 2)
     );
 
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("listen", "127.0.0.1:18446=onion").unwrap();
+    let mut c = NodeConfig::default();
+    c.apply_kv("listen", "127.0.0.1:8336=onion").unwrap();
     assert_eq!(
         (c.listen.onion_bind, c.listen.p2p),
         (Some(onion), P2pListen::Auto)
     );
-    c.apply_kv("net-permission-bind", "noban@127.0.0.1:18446")
+    c.apply_kv("net-permission-bind", "noban@127.0.0.1:8336")
         .unwrap();
     assert_eq!(
         (
@@ -1052,9 +1015,9 @@ fn net_permission_bind_listener_reuse_and_v1_requirements() {
     );
 
     // `--listen=0` first: the v1 bind is the only listener.
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
+    let mut c = NodeConfig::default();
     c.apply_kv("listen", "0").unwrap();
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     assert_eq!(
         (c.listen.p2p, c.listen.p2p_extra.as_slice()),
@@ -1063,15 +1026,15 @@ fn net_permission_bind_listener_reuse_and_v1_requirements() {
     assert!(c.validate().is_ok(), "{:?}", c.validate());
 
     // `--listen=0` after it drops that listener and keeps the grant.
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    let mut c = NodeConfig::default();
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     c.apply_kv("listen", "0").unwrap();
     let err = c.validate().unwrap_err().to_string();
     assert!(err.contains("has no listener"), "{err}");
 
-    let mut c = NodeConfig::default().with_network(Network::Regtest);
-    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:18445")
+    let mut c = NodeConfig::default();
+    c.apply_kv("net-permission-bind", "v1,noban@127.0.0.1:8334")
         .unwrap();
     c.apply_kv("max-inbound", "0").unwrap();
     let err = c.validate().unwrap_err().to_string();
@@ -1144,19 +1107,6 @@ fn apply_kv_neighborhood_of_operator_knobs() {
         ConfApply::Applied
     );
     assert_eq!(c.mempool.limit_cluster_size_kvb, Some(101));
-    assert_eq!(c.apply_kv("mock_time", "0").unwrap(), ConfApply::Applied);
-    assert_eq!(c.mock_time, Some(0));
-    assert!(c
-        .apply_kv("mock_time", "-1")
-        .unwrap_err()
-        .to_string()
-        .contains("mock_time must be >= 0"));
-    assert_eq!(c.mock_time, Some(0));
-    assert_eq!(
-        c.apply_kv("block_version", "4").unwrap(),
-        ConfApply::Applied
-    );
-    assert_eq!(c.block_version, Some(4));
     assert_eq!(
         c.apply_kv("block_min_tx_fee", "0.00001000").unwrap(),
         ConfApply::Applied
@@ -1232,7 +1182,7 @@ fn apply_kv_neighborhood_of_operator_knobs() {
 
     let mut onion = NodeConfig::default();
     let unspec = onion
-        .apply_kv("listen", "0.0.0.0:18445=onion")
+        .apply_kv("listen", "0.0.0.0:8334=onion")
         .unwrap_err()
         .to_string();
     assert!(unspec.contains("specific IP"), "{unspec}");
@@ -1241,9 +1191,9 @@ fn apply_kv_neighborhood_of_operator_knobs() {
         .unwrap_err()
         .to_string();
     assert!(port0.contains("nonzero port"), "{port0}");
-    onion.apply_kv("listen", "127.0.0.1:18444").unwrap();
+    onion.apply_kv("listen", "127.0.0.1:8333").unwrap();
     let dup = onion
-        .apply_kv("listen", "127.0.0.1:18444=onion")
+        .apply_kv("listen", "127.0.0.1:8333=onion")
         .unwrap_err()
         .to_string();
     assert!(dup.contains("Duplicate binding"), "{dup}");
@@ -1279,7 +1229,6 @@ fn apply_kv_neighborhood_of_operator_knobs() {
     let mut trust = NodeConfig::default().with_datadir(tmp());
     trust.listen.p2p = P2pListen::Off;
     trust.listen.max_inbound = 0;
-    trust.listen.use_seeds = false;
     trust.trust_peer_host = Some("peer.example".into());
     trust.listen.connect_dns.push("peer.example".into());
     trust.validate().expect("one matching DNS connect");
@@ -1324,4 +1273,19 @@ fn peer_mempool_sync_and_seal_trust_peer_targets() {
     assert!(by_name.listen.connect.is_empty());
     assert_eq!(by_name.listen.connect_dns, vec!["peer.example:8333"]);
     assert!(!by_name.peer_mempool_sync_asks_nobody(), "trust-peer");
+}
+
+#[test]
+fn block_time_takes_seconds_and_minutes() {
+    let mut c = NodeConfig::default();
+    assert_eq!(c.block_time, 600);
+    for (time, secs) in [("1", 1), ("30s", 30), ("2m", 120), ("1440m", 86_400)] {
+        assert_eq!(c.apply_kv("block_time", time).unwrap(), ConfApply::Applied);
+        assert_eq!(c.block_time, secs, "{time}");
+    }
+    for bad in ["", "0", "0m", "s", "-1", "1h", "1441m", "71582789m"] {
+        let err = c.apply_kv("block_time", bad).unwrap_err().to_string();
+        assert!(err.contains("block_time"), "{bad}: {err}");
+    }
+    assert_eq!(c.block_time, 86_400, "a refused value changes nothing");
 }

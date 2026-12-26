@@ -103,7 +103,7 @@ fn torn_filter_body_is_written_back() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-repair");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
@@ -179,7 +179,7 @@ fn by_hash_refuses_a_body_the_index_hash_rejected() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-hash-reject");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
@@ -215,7 +215,7 @@ fn by_hash_drops_a_row_when_the_height_moved() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-height-moved");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
@@ -246,7 +246,7 @@ fn by_hash_counts_a_block_that_left_the_chain_during_the_read() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-left-chain");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
@@ -277,7 +277,7 @@ fn by_hash_drops_a_row_the_index_does_not_name() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-row-bind");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
@@ -310,7 +310,7 @@ fn sealed_by_hash_drops_a_row_when_filter_header_mismatches() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("filter-header-bind");
     q.set_block_filter_index(true).unwrap();
     rbitcoin_query::prepare_live_indexes(&q).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let ms = rbitcoin_consensus::Milestone::height(u32::MAX);
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(

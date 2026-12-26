@@ -45,7 +45,7 @@ pub fn assemble_parent_mtp_and_bits(
     let parent = parent.ok_or(ConfirmError::Store(StoreError::Corrupt(
         "confirm: load incomplete (parent header plan missing above tip)",
     )))?;
-    let period_first = retarget_first_time(query, params, height.0)?;
+    let grandparent_time = crate::header_read::grandparent_time(query, params, height.0)?;
     let mtp = rbitcoin_consensus::check_header(
         params,
         height,
@@ -53,8 +53,7 @@ pub fn assemble_parent_mtp_and_bits(
         hash,
         Some(parent),
         &times,
-        period_first,
-        |h| header_bits_plan_or_store(query, h),
+        grandparent_time,
     )?;
     Ok((mtp, times))
 }
@@ -69,7 +68,7 @@ pub fn assemble_chained_header(
     prev: &Prepared,
     time_window: &[u32],
 ) -> Result<u32, ConfirmError> {
-    let period_first = retarget_first_time(query, params, height.0)?;
+    let grandparent_time = crate::header_read::grandparent_time(query, params, height.0)?;
     Ok(rbitcoin_consensus::check_header(
         params,
         height,
@@ -81,43 +80,7 @@ pub fn assemble_chained_header(
             bits: prev.bits,
         }),
         time_window,
-        period_first,
-        |h| header_bits_plan_or_store(query, h),
-    )?)
-}
-
-#[doc(hidden)]
-pub fn header_bits_plan_or_store(query: &Query, h: u32) -> Option<bitcoin::CompactTarget> {
-    if let Some((_fk, rec)) = query.header_at_height(Height(h)).ok().flatten() {
-        return Some(bitcoin::CompactTarget::from_consensus(rec.bits));
-    }
-    query
-        .confirm_parent_cache()
-        .get_header_plan(h)
-        .map(|plan| bitcoin::CompactTarget::from_consensus(plan.header_rec.bits))
-}
-
-#[doc(hidden)]
-pub fn retarget_first_time(
-    query: &Query,
-    params: &ChainParams,
-    height: u32,
-) -> Result<Option<rbitcoin_consensus::PeriodFirst>, ConfirmError> {
-    let Some(first_height) = params.period_first_height(height).map(Height) else {
-        return Ok(None);
-    };
-    let first = if let Some((_fk, rec)) = query.header_at_height(first_height)? {
-        Some(rec.timestamp)
-    } else {
-        query
-            .confirm_parent_cache()
-            .get_header_plan(first_height.0)
-            .map(|plan| plan.header_rec.timestamp)
-    }
-    .map(|time| rbitcoin_consensus::PeriodFirst { time });
-    // Missing period-start is the header rule, decided in consensus.
-    Ok(rbitcoin_consensus::block::require_retarget_first(
-        true, false, first,
+        grandparent_time,
     )?)
 }
 
@@ -500,21 +463,18 @@ pub fn expected_bits_extending(
     height: Height,
     prev_bits: bitcoin::CompactTarget,
     prev_time: u32,
-    header_time: u32,
 ) -> Result<bitcoin::CompactTarget, ConfirmError> {
     use rbitcoin_consensus::genesis_block;
     if height.0 == 0 {
         return Ok(genesis_block(params).header.bits);
     }
-    let period_first = retarget_first_time(query, params, height.0)?;
+    let grandparent_time = crate::header_read::grandparent_time(query, params, height.0)?;
     rbitcoin_consensus::block::require_next_work(rbitcoin_consensus::header::next_work_bits(
         params,
         height.0,
         prev_bits,
         prev_time,
-        header_time,
-        period_first,
-        |h| header_bits_plan_or_store(query, h),
+        grandparent_time,
     ))
     .map_err(ConfirmError::from)
 }

@@ -58,6 +58,7 @@ rbitcoin-consensus = { workspace = true, features = ["testutil"] }
 rbitcoin-net = { workspace = true, features = ["testutil"] }
 rbitcoin-node = { path = ".", features = ["testutil"] }
 rbitcoin-query = { workspace = true, features = ["testutil"] }
+rbitcoin-rpc = { workspace = true, features = ["testutil"] }
 rbitcoin-store = { workspace = true, features = ["testutil"] }
 tokio = { workspace = true, features = ["test-util"] }
 

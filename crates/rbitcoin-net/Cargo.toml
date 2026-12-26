@@ -18,7 +18,7 @@ mutants = []
 # skip-flushes`, TESTING.md).
 skip-flushes = []
 # Test-only hub helper (`tiny_regtest_hub_labeled`). Kept off in release builds.
-testutil = ["rbitcoin-query/testutil"]
+testutil = ["rbitcoin-consensus/testutil", "rbitcoin-query/testutil"]
 
 
 [dependencies]

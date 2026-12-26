@@ -32,7 +32,7 @@ fn mine(prev: BlockHash, n: u32) -> Header {
         version: bitcoin::block::Version::from_consensus(4),
         prev_blockhash: prev,
         merkle_root: TxMerkleNode::from_byte_array([n as u8; 32]),
-        time: 1_600_000_000 + n,
+        time: 1_600_000_000 + 600 * n,
         bits: CompactTarget::from_consensus(0x207fffff),
         nonce: n,
     };
@@ -126,11 +126,20 @@ fn failed_target_header_drops_sender_and_pow_linked_rejects_bad_chains() {
     let a = mine(BlockHash::from_byte_array([0; 32]), 1);
     let b = mine(a.block_hash(), 2);
     let c = mine(b.block_hash(), 3);
-    assert!(pow_linked(&[a, b, c]) && pow_linked(&[a]));
-    assert!(!pow_linked(&[a, b, mine(a.block_hash(), 9)]));
+    assert!(
+        pow_linked(&rbitcoin_consensus::ChainParams::fake(), &[a, b, c])
+            && pow_linked(&rbitcoin_consensus::ChainParams::fake(), &[a])
+    );
+    assert!(!pow_linked(
+        &rbitcoin_consensus::ChainParams::fake(),
+        &[a, b, mine(a.block_hash(), 9)]
+    ));
     let mut bad_pow = c;
     bad_pow.bits = CompactTarget::from_consensus(0x1d00ffff);
-    assert!(!pow_linked(&[a, b, bad_pow]));
+    assert!(!pow_linked(
+        &rbitcoin_consensus::ChainParams::fake(),
+        &[a, b, bad_pow]
+    ));
 }
 
 /// A confirmed header whose `bits` decode to a zero target leaves
@@ -202,7 +211,7 @@ fn walk_sums_saturate_past_a_zero_target_confirmed_header() {
         work: saturated,
         ..WalkTip::default()
     };
-    assert!(push_header(&mut walk, &hub, &next));
+    assert!(push_header(&mut walk, &next));
     assert_eq!(walk.work, saturated, "push_header");
 
     let mut st = IbdWorkState::new(Vec::new(), Some(tip), Some(3));
@@ -211,14 +220,9 @@ fn walk_sums_saturate_past_a_zero_target_confirmed_header() {
         height: 3,
         hash: tip,
         work: saturated,
-        diff: DiffSnap::default(),
     };
     let folded = fold_stored_anchor(&st, &hub, anchor, 4, next.block_hash());
-    assert_eq!(
-        folded.map(|(w, _)| w),
-        Some(saturated),
-        "fold_stored_anchor"
-    );
+    assert_eq!(folded, Some(saturated), "fold_stored_anchor");
 
     let loaded = load_origin(
         &hub,
@@ -2525,7 +2529,7 @@ fn two_peers_reserve_the_header_walk() {
 /// remembered tips: the newest link is kept.
 #[test]
 fn a_long_chain_on_an_invalid_block_stays_refused() {
-    let (_dir, _hub, gen) = hw_hub("header-walk-refuse-cap");
+    let (_dir, hub, gen) = hw_hub("header-walk-refuse-cap");
     let (mut st, _rx0) = single_slot_state(gen);
     let bad = mine(gen, 1);
     st.reorg.invalid.mark(bad.block_hash().to_byte_array());
@@ -2534,20 +2538,20 @@ fn a_long_chain_on_an_invalid_block_stays_refused() {
     for n in 0..1_100u32 {
         let next = mine(prev, 2 + n);
         assert!(
-            refuse_invalid_batch(&mut st, 0, &[next]),
+            refuse_invalid_batch(&mut st, &hub, 0, &[next]),
             "batch {n} builds on the refused chain"
         );
         prev = next.block_hash();
         if n == 100 {
             // A second branch off the invalid block, refused once.
             let side = mine(bad.block_hash(), 5_000);
-            assert!(refuse_invalid_batch(&mut st, 0, &[side]));
+            assert!(refuse_invalid_batch(&mut st, &hub, 0, &[side]));
             branch = Some(side.block_hash());
         }
     }
     let side_next = mine(branch.unwrap(), 5_001);
     assert!(
-        refuse_invalid_batch(&mut st, 0, &[side_next]),
+        refuse_invalid_batch(&mut st, &hub, 0, &[side_next]),
         "a branch refused after the oldest tips is still refused past the cap"
     );
 
@@ -2560,10 +2564,10 @@ fn a_long_chain_on_an_invalid_block_stays_refused() {
         prev_blockhash: bad.block_hash(),
         ..honest1
     };
-    assert!(!refuse_invalid_batch(&mut st, 0, &[junk, honest2]));
-    assert!(!refuse_invalid_batch(&mut st, 0, &[bad, honest1]));
+    assert!(!refuse_invalid_batch(&mut st, &hub, 0, &[junk, honest2]));
+    assert!(!refuse_invalid_batch(&mut st, &hub, 0, &[bad, honest1]));
     assert!(
-        !refuse_invalid_batch(&mut st, 0, &[honest1, honest2]),
+        !refuse_invalid_batch(&mut st, &hub, 0, &[honest1, honest2]),
         "the honest chain is not refused"
     );
 }
@@ -2988,41 +2992,36 @@ fn a_heavier_header_chain_keeps_its_context() {
         }
     }
     {
-        // Retarget every 20 blocks. The walks above leave regtest difficulty in place.
+        // Chains whose difficulty rises.
         let (_dir, mut hub) =
-            rbitcoin_net::chain::tiny_regtest_hub_labeled("header-heavier-retarget");
+            rbitcoin_net::chain::tiny_regtest_hub_labeled("header-heavier-difficulty");
         hub.ensure_genesis().unwrap();
-        arm_retarget(&mut hub);
         {
             let gen_hash = hub.tip_hash().unwrap();
             let genesis = hub.header_of(&gen_hash).unwrap();
             let (s0, _rx0) = slot(0);
             let mut st = IbdWorkState::new(vec![s0], Some(gen_hash), Some(0));
             fill_queue(&mut st);
-            assert_eq!(hub.params.difficulty_adjustment_interval(), 20);
-            let chain = extend_chain(&hub, &genesis, &[], 45, 1);
+            let chain = extend_chain(&genesis, &[], 45, 1);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[..20].to_vec());
-            assert!(st.slots[0].alive, "the first period is valid");
+            assert!(st.slots[0].alive, "the first reply is valid");
             assert_eq!(st.header_walk.tip_height(), 20);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[20..40].to_vec());
-            assert!(
-                st.slots[0].alive,
-                "the retarget at the period start is valid"
-            );
+            assert!(st.slots[0].alive, "the second reply is valid");
             assert_eq!(st.header_walk.tip_height(), 40);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[40..].to_vec());
-            assert!(st.slots[0].alive, "the walk continues past that retarget");
+            assert!(st.slots[0].alive, "the walk continues past that");
             assert_eq!(st.header_walk.tip_height(), 45);
 
-            let fork = extend_chain(&hub, &genesis, &chain[..20], 30, 2);
+            let fork = extend_chain(&genesis, &chain[..20], 30, 2);
             let fork_tip = fork.last().unwrap().block_hash();
             apply(&mut st, &hub, 0, fork);
             assert!(
                 st.slots[0].alive,
-                "a heavier fork whose period start is only on the fork checkpoint is valid"
+                "a heavier fork whose difficulty depends on its checkpoint is valid"
             );
             assert_eq!(st.header_walk.tip_height(), 50);
             assert_eq!(st.header_walk.tip_hash(), Some(fork_tip));
@@ -3034,18 +3033,14 @@ fn a_heavier_header_chain_keeps_its_context() {
             let (s0, _rx0) = slot(0);
             let mut st = IbdWorkState::new(vec![s0], Some(gen_hash), Some(0));
             fill_queue(&mut st);
-            assert_eq!(hub.params.difficulty_adjustment_interval(), 20);
-            let chain = extend_chain(&hub, &genesis, &[], 46, 1);
+            let chain = extend_chain(&genesis, &[], 46, 1);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[..16].to_vec());
             assert!(st.slots[0].alive);
             assert_eq!(st.header_walk.tip_height(), 16);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[16..36].to_vec());
-            assert!(
-                st.slots[0].alive,
-                "the retarget inside the second reply is valid"
-            );
+            assert!(st.slots[0].alive, "the second reply is valid");
             assert_eq!(st.header_walk.tip_height(), 36);
             assert!(send_getheaders(&mut st, &hub).unwrap());
             apply(&mut st, &hub, 0, chain[36..].to_vec());
@@ -3071,7 +3066,7 @@ fn a_heavier_header_chain_keeps_its_context() {
                 checkpoint_work > Work::from_be_bytes([0; 32]),
                 "an empty rewind keeps that checkpoint's work"
             );
-            let next = extend_chain(&hub, &genesis, &chain[..36], 20, 3);
+            let next = extend_chain(&genesis, &chain[..36], 20, 3);
             let tip = next.last().unwrap().block_hash();
             set_min_work(&mut hub, [0; 32]);
             assert!(send_getheaders(&mut st, &hub).unwrap());
@@ -3083,7 +3078,7 @@ fn a_heavier_header_chain_keeps_its_context() {
             assert_eq!(st.header_walk.tip_height(), 56);
             assert_eq!(st.header_walk.tip_hash(), Some(tip));
 
-            let lighter = extend_chain(&hub, &genesis, &[], 55, 4);
+            let lighter = extend_chain(&genesis, &[], 55, 4);
             apply(&mut st, &hub, 0, lighter);
             assert_eq!(
                 st.header_walk.tip_hash(),
@@ -3095,8 +3090,8 @@ fn a_heavier_header_chain_keeps_its_context() {
             // A second peer's snapshot. The rewind chain has no challenger and a different tip.
             let gen = hub.tip_hash().unwrap();
             let genesis = hub.header_of(&gen).unwrap();
-            let main = extend_chain(&hub, &genesis, &[], 22, 1);
-            let side = extend_chain(&hub, &genesis, &main[..20], 21, 2);
+            let main = extend_chain(&genesis, &[], 22, 1);
+            let side = extend_chain(&genesis, &main[..20], 21, 2);
             hub.milestone.height = 41;
             let (first, mut first_rx) = slot(0);
             let (second, mut second_rx) = slot(1);
@@ -3811,110 +3806,60 @@ fn restored_checkpoint_times_missing_parent_and_fork_adoption() {
     assert!(st.slots[0].alive);
 }
 
-/// Min-difficulty walk-back rejects a limit-bits header within 20m of a
-/// non-limit parent (cooling the sender), and accepts a header matching an
-/// in-batch retarget before a min-difficulty block.
+/// A header that is easier than the time of its ancestors allows is refused,
+/// and its sender cooled.
 #[test]
-fn min_difficulty_walk_back_rejects_limit_and_finds_in_batch_retarget() {
-    let (_dir, mut hub) = super::tiny_genesis_hub("header-walk-mindiff");
-    hub.params.btc.allow_min_difficulty_blocks = true;
-    let gen = hub.tip_hash().unwrap();
-    let tip = mine(gen, 1);
+fn a_header_with_easier_bits_than_it_needs_is_refused() {
+    let (_dir, mut hub, gen) = hw_hub("header-walk-easy-bits");
+    hub.params.block_time = 600;
+    let genesis = hub.header_of(&gen).unwrap();
+    let easiest = hub.params.max_bits;
+    // They come twice as fast as they should, so that they get harder.
+    let mut chain: Vec<Header> = Vec::new();
+    for height in 1..=20 {
+        let bits = match &chain[..] {
+            [.., before, parent] => rbitcoin_consensus::sidechain::next_bits(
+                600,
+                easiest,
+                parent.bits,
+                i64::from(parent.time) - i64::from(before.time),
+            ),
+            _ => hub.params.initial_bits,
+        };
+        let prev = chain.last().unwrap_or(&genesis).block_hash();
+        chain.push(mine_bits(
+            prev,
+            height,
+            genesis.time + 300 * height,
+            bits,
+            1,
+        ));
+    }
+    let tip = chain[19];
+    assert_ne!(tip.bits, easiest);
     let (s0, _rx0) = slot(0);
     let addr = s0.addr;
     let mut st = IbdWorkState::new(vec![s0], Some(gen), Some(0));
     fill_queue(&mut st);
     assert!(send_getheaders(&mut st, &hub).unwrap());
-    apply(&mut st, &hub, 0, vec![tip]);
+    apply(&mut st, &hub, 0, chain);
     assert!(st.slots[0].alive);
-    st.header_walk.tip.diff.full_diff_bits = Some(CompactTarget::from_consensus(0x1d00ffff));
-    st.header_walk.tip.diff.full_diff_height = st.header_walk.tip_height().saturating_sub(1);
-    let next = mine_at(tip.block_hash(), 2, tip.time + 1);
+    let mut easy = Header {
+        prev_blockhash: tip.block_hash(),
+        time: tip.time + 600,
+        bits: easiest,
+        ..tip
+    };
+    assert!(rbitcoin_consensus::fake_scruple::try_grind_regtest_pow(
+        &mut easy
+    ));
     assert!(send_getheaders(&mut st, &hub).unwrap());
-    apply(&mut st, &hub, 0, vec![next]);
+    apply(&mut st, &hub, 0, vec![easy]);
     assert_eq!(st.header_walk.tip_hash(), Some(tip.block_hash()));
     assert!(!st.slots[0].alive);
     assert!(st
         .addr_cooldown
         .contains_key(&rbitcoin_net::NetAddr::from_socket(addr)));
-
-    let (_dir, mut hub) =
-        rbitcoin_net::chain::tiny_regtest_hub_labeled("header-walk-mindiff-batch");
-    hub.ensure_genesis().unwrap();
-    arm_retarget(&mut hub);
-    let gen = hub.tip_hash().unwrap();
-    let genesis = hub.header_of(&gen).unwrap();
-    let mut chain = extend_chain(&hub, &genesis, &[], 20, 1);
-    hub.params.btc.allow_min_difficulty_blocks = true;
-    let limit = hub.params.pow_limit.to_compact_lossy();
-    let retarget = chain[19];
-    assert_ne!(retarget.bits, limit);
-    let spacing = hub.params.btc.pow_target_spacing as u32;
-    let min_diff = mine_bits(
-        retarget.block_hash(),
-        21,
-        retarget.time + 2 * spacing + 1,
-        limit,
-        1,
-    );
-    let next = mine_bits(
-        min_diff.block_hash(),
-        22,
-        min_diff.time + 1,
-        retarget.bits,
-        1,
-    );
-    chain.extend([min_diff, next]);
-    let (mut st, _rx0) = single_slot_state(gen);
-    fill_queue(&mut st);
-    assert!(send_getheaders(&mut st, &hub).unwrap());
-    apply(&mut st, &hub, 0, chain);
-    assert!(st.slots[0].alive);
-    assert_eq!(st.header_walk.tip_hash(), Some(next.block_hash()));
-}
-
-fn arm_retarget(hub: &mut ChainHub) {
-    hub.params.btc.no_pow_retargeting = false;
-    hub.params.btc.allow_min_difficulty_blocks = false;
-    let spacing = hub.params.btc.pow_target_spacing;
-    hub.params.btc.pow_target_timespan = spacing.saturating_mul(20);
-}
-
-fn chain_time(genesis_time: u32, spacing: u32, height: u32) -> u32 {
-    genesis_time.saturating_add(spacing.saturating_mul(height))
-}
-
-fn bits_for(
-    hub: &ChainHub,
-    genesis: &Header,
-    prior: &[Header],
-    height: u32,
-    time: u32,
-    parent: &Header,
-) -> CompactTarget {
-    let interval = hub.params.difficulty_adjustment_interval();
-    let period_first = if interval > 0 && height.is_multiple_of(interval) {
-        let start = height - interval;
-        if start == 0 {
-            Some(rbitcoin_consensus::PeriodFirst::of(genesis))
-        } else {
-            prior
-                .get((start as usize) - 1)
-                .map(rbitcoin_consensus::PeriodFirst::of)
-        }
-    } else {
-        None
-    };
-    rbitcoin_consensus::next_work_bits(
-        &hub.params,
-        height,
-        parent.bits,
-        parent.time,
-        time,
-        period_first,
-        |_| None,
-    )
-    .expect("difficulty bits")
 }
 
 fn mine_bits(prev: BlockHash, n: u32, time: u32, bits: CompactTarget, salt: u8) -> Header {
@@ -3933,27 +3878,16 @@ fn mine_bits(prev: BlockHash, n: u32, time: u32, bits: CompactTarget, salt: u8) 
 }
 
 /// Headers at heights `prior.len()+1` onward. `prior` is the shared prefix
-/// (height 1 first). Difficulty matches `hub.params`.
-fn extend_chain(
-    hub: &ChainHub,
-    genesis: &Header,
-    prior: &[Header],
-    extra: u32,
-    salt: u8,
-) -> Vec<Header> {
-    let spacing = hub.params.btc.pow_target_spacing as u32;
-    let mut all = prior.to_vec();
+/// (height 1 first).
+fn extend_chain(genesis: &Header, prior: &[Header], extra: u32, salt: u8) -> Vec<Header> {
     let mut parent = prior.last().copied().unwrap_or(*genesis);
     let start = prior.len() as u32;
     let mut out = Vec::with_capacity(extra as usize);
-    for n in 1..=extra {
-        let height = start + n;
-        let time = chain_time(genesis.time, spacing, height);
-        let bits = bits_for(hub, genesis, &all, height, time, &parent);
-        let hdr = mine_bits(parent.block_hash(), height, time, bits, salt);
-        all.push(hdr);
-        out.push(hdr);
-        parent = hdr;
+    for height in start + 1..=start + extra {
+        let easiest = CompactTarget::from_consensus(rbitcoin_consensus::REGTEST_POW_BITS);
+        let time = genesis.time + 300 * height;
+        parent = mine_bits(parent.block_hash(), height, time, easiest, salt);
+        out.push(parent);
     }
     out
 }
@@ -5193,7 +5127,7 @@ fn rewind_above_clears_emptied_and_retains_or_drops_challenger() {
 }
 
 /// An unlinked divergent refill is not recorded as a challenger, and
-/// `stored_path_state` falls back to the confirmed tip when the base does not link.
+/// `stored_path_work` falls back to the confirmed tip when the base does not link.
 #[test]
 fn unlinked_divergent_refill_and_stored_work_confirmed_tip_fallback() {
     let (_dir, mut hub, gen) = hw_hub("header-walk-unlinked");
@@ -5237,7 +5171,7 @@ fn unlinked_divergent_refill_and_stored_work_confirmed_tip_fallback() {
         tip_h + 10,
     ));
     st.record_height(next.block_hash(), tip_h + 1);
-    let (work, _) = stored_path_state(&st, &hub, next.block_hash())
+    let work = stored_path_work(&st, &hub, next.block_hash())
         .expect("the confirmed tip prices a header the base cannot reach");
     assert_eq!(work, hub.chain_work().unwrap() + next.work());
 }
@@ -5256,7 +5190,6 @@ fn mark_checkpoint(hash: BlockHash, height: u32) -> Checkpoint {
         work: [0; 32],
         header: None,
         times: Vec::new(),
-        diff: DiffSnap::default(),
         supplied_by: None,
     }
 }
@@ -5940,83 +5873,6 @@ fn withheld_candidate_full_queue_refill_and_anchor_ranking() {
     assert!(!f.st.header_walk.walk_quiet.contains(&0));
 }
 
-/// BIP 54 period-edge timewarp lookahead checks on a 4-block period.
-#[test]
-fn bip54_lookahead_reject_period_edge_time_faults() {
-    let child = |parent: &Header, time: u32, salt: u8| {
-        let mut h = *parent;
-        h.version = bitcoin::block::Version::from_consensus(4);
-        h.prev_blockhash = parent.block_hash();
-        h.time = time;
-        h.merkle_root = TxMerkleNode::from_byte_array([salt; 32]);
-        rbitcoin_consensus::grind_regtest_pow(&mut h);
-        h
-    };
-    let fresh = DiffSnap::default();
-
-    // BIP 54: height-4 >7200 s before parent fails, height-7 before height-4 fails.
-    let (_d54, q54) = rbitcoin_query::testutil::tiny_query_labeled("header-walk-bip54");
-    let mut p54 = rbitcoin_consensus::ChainParams::regtest();
-    p54.enforce_bip54 = true;
-    p54.btc.pow_target_timespan = 4 * p54.btc.pow_target_spacing;
-    let hub54 = ChainHub::new(q54, p54, rbitcoin_consensus::Milestone::NONE);
-    hub54.ensure_genesis().unwrap();
-    let gen54 = hub54.tip_hash().unwrap();
-    let t0 = 1_700_000_000u32;
-    hub54.clock.set_mock(i64::from(t0 + 100_000));
-    let mut c54 = vec![hub54.header_of(&gen54).unwrap()];
-    for salt in 1..=3u8 {
-        let parent = *c54.last().unwrap();
-        c54.push(child(&parent, t0 + 10_000 * u32::from(salt), salt));
-    }
-    let h3 = c54[3];
-    let (s1, _rx1) = slot(0);
-    let st54 = IbdWorkState::new(vec![s1], Some(gen54), Some(0));
-    assert!(!batch_context_ok(
-        &st54,
-        &hub54,
-        &[c54[1], c54[2], h3, child(&h3, h3.time - 7201, 0x41)],
-        &fresh
-    ));
-    assert!(batch_context_ok(
-        &st54,
-        &hub54,
-        &[c54[1], c54[2], h3, child(&h3, h3.time - 7200, 0x42)],
-        &fresh
-    ));
-    let first = child(&h3, t0 + 100_000, 0x43);
-    let h5 = child(&first, t0 + 40_000, 0x51);
-    let h6 = child(&h5, t0 + 50_000, 0x61);
-    assert!(!batch_context_ok(
-        &st54,
-        &hub54,
-        &[
-            c54[1],
-            c54[2],
-            h3,
-            first,
-            h5,
-            h6,
-            child(&h6, first.time - 1, 0x71)
-        ],
-        &fresh
-    ));
-    assert!(batch_context_ok(
-        &st54,
-        &hub54,
-        &[
-            c54[1],
-            c54[2],
-            h3,
-            first,
-            h5,
-            h6,
-            child(&h6, first.time, 0x72)
-        ],
-        &fresh
-    ));
-}
-
 fn floor_milestone(height: u32) -> rbitcoin_consensus::Milestone {
     rbitcoin_consensus::Milestone {
         height,
@@ -6035,7 +5891,7 @@ fn headers_after(parent: Header, n: u32, salt: u32) -> Vec<Header> {
             version: bitcoin::block::Version::from_consensus(4),
             prev_blockhash: prev.block_hash(),
             merkle_root: TxMerkleNode::from_byte_array([(salt + i) as u8; 32]),
-            time: parent.time.saturating_add(i).saturating_add(salt),
+            time: parent.time + 600 * i + salt,
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: salt + i,
         };
@@ -6064,10 +5920,7 @@ fn full_reply_with_easy_second(parent: Header, salt: u32) -> Vec<Header> {
             version: bitcoin::block::Version::from_consensus(4),
             prev_blockhash: prev.block_hash(),
             merkle_root: TxMerkleNode::from_byte_array([(salt + i as u32) as u8; 32]),
-            time: parent
-                .time
-                .saturating_add(i as u32 + 1)
-                .saturating_add(salt),
+            time: parent.time + 600 * (i as u32 + 1) + salt,
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: salt + i as u32,
         };
@@ -6480,6 +6333,8 @@ fn serve_headers(
 fn a_chain_that_wins_in_a_later_window_has_its_first_headers_fetched() {
     let (_dir, hub, gen) = hw_hub("challenger-refetch");
     let gen_hdr = hub.header_of(&gen).unwrap();
+    // The headers on top of these blocks must not be in the future.
+    hub.clock.set_mock(1_400_000_000);
     let shared = Arc::new(hub);
     let mined = shared
         .mine(3, bitcoin::ScriptBuf::from_bytes(vec![0x51]), vec![])
@@ -6488,7 +6343,7 @@ fn a_chain_that_wins_in_a_later_window_has_its_first_headers_fetched() {
     set_min_work(&mut hub, [0xff; 32]);
     let confirmed: Vec<Header> = mined.iter().map(|h| hub.header_of(h).unwrap()).collect();
     let tip = *confirmed.last().unwrap();
-    hub.clock.set_mock(i64::from(tip.time) + 100_000);
+    hub.clock.set_mock(i64::from(tip.time) + 5_000_000);
     let losing: Vec<Header> = std::iter::once(gen_hdr)
         .chain(confirmed)
         .chain(headers_after(tip, 2_000, 10))
@@ -6627,6 +6482,7 @@ fn a_chain_that_wins_in_a_later_window_has_its_first_headers_fetched() {
 fn assert_a_fork_off_the_walk_drops_its_checkpoints(walk_len: u32, windows: &[usize]) {
     let (_dir, hub, gen) = hw_hub("challenger-off-walk");
     let gen_hdr = hub.header_of(&gen).unwrap();
+    hub.clock.set_mock(1_400_000_000);
     let shared = Arc::new(hub);
     let mined = shared
         .mine(3, bitcoin::ScriptBuf::from_bytes(vec![0x51]), vec![])
@@ -6637,7 +6493,7 @@ fn assert_a_fork_off_the_walk_drops_its_checkpoints(walk_len: u32, windows: &[us
     set_min_work(&mut hub, [if full { 0xff } else { 0 }; 32]);
     let confirmed: Vec<Header> = mined.iter().map(|h| hub.header_of(h).unwrap()).collect();
     let fork = confirmed[1];
-    hub.clock.set_mock(i64::from(fork.time) + 100_000);
+    hub.clock.set_mock(i64::from(fork.time) + 5_000_000);
     let losing: Vec<Header> = std::iter::once(gen_hdr)
         .chain(headers_after(gen_hdr, walk_len, 10))
         .collect();
@@ -6723,7 +6579,7 @@ fn assert_a_fork_at_a_checkpoint_keeps_that_checkpoint() {
     let (_dir, mut hub, gen) = hw_hub("challenger-at-checkpoint");
     let gen_hdr = hub.header_of(&gen).unwrap();
     set_min_work(&mut hub, [0xff; 32]);
-    hub.clock.set_mock(i64::from(gen_hdr.time) + 100_000);
+    hub.clock.set_mock(i64::from(gen_hdr.time) + 5_000_000);
     let losing: Vec<Header> = std::iter::once(gen_hdr)
         .chain(headers_after(gen_hdr, 4_000, 10))
         .collect();
@@ -7180,7 +7036,6 @@ fn a_restart_above_the_cap_asks_for_the_header_inside_the_lead() {
         work: st.header_walk.tip_work(),
         header: None,
         times: Vec::new(),
-        diff: DiffSnap::default(),
         supplied_by: supplier,
     });
     st.header_walk.tip.height = target;
@@ -7267,7 +7122,6 @@ fn a_restart_reply_from_the_stored_header_extends_the_lead() {
         work: st.header_walk.tip_work(),
         header: Some(*reply.last().unwrap()),
         times: Vec::new(),
-        diff: DiffSnap::default(),
         supplied_by: Some(supplier),
     });
     st.header_walk.tip.height = target;
@@ -7877,7 +7731,6 @@ fn save_legacy_adopt(
         work: st.header_walk.tip_work(),
         header: Some(gen),
         times: vec![gen.time],
-        diff: DiffSnap::default(),
         supplied_by: None,
     });
     st.header_walk.proven = true;
@@ -7892,7 +7745,6 @@ fn plant_match_checkpoint(st: &mut IbdWorkState, gen: Header, height: u32, set_t
         work: st.header_walk.tip_work(),
         header: Some(gen),
         times: vec![gen.time],
-        diff: DiffSnap::default(),
         supplied_by: Some(st.slots[0].net),
     });
     if set_tip {
@@ -8270,8 +8122,6 @@ fn assert_hw_context_bounds() {
     mark.work = raw;
     mark.header = Some(gen);
     mark.times = vec![4, 5, 6];
-    mark.diff.full_diff_bits = Some(CompactTarget::from_consensus(0x1d00ffff));
-    mark.diff.full_diff_height = 3;
     st.header_walk.checkpoints.push(mark);
     st.hash_height.insert(prev, 5);
     hub.milestone.height = 5;
@@ -8283,33 +8133,11 @@ fn assert_hw_context_bounds() {
         (Work::from_be_bytes(raw), Some(gen), Some(byte_hash(8)))
     );
     assert_eq!(tip.times, vec![4, 5, 6]);
-    assert_eq!(
-        tip.diff.full_diff_bits,
-        Some(CompactTarget::from_consensus(0x1d00ffff))
-    );
-
     let mut st = fresh_walk_state(&hub, gen_hash);
     st.header_walk.tip.times = vec![100, 10, 10, 10, 10, 10, 10, 100, 100, 100, 100];
     let first = mine_at(gen_hash, 1, 20);
     let second = mine_at(first.block_hash(), 2, 15);
-    assert!(batch_context_ok(
-        &st,
-        &hub,
-        &[first, second],
-        &DiffSnap::default()
-    ));
-
-    let limit = hub.params.pow_limit.to_compact_lossy();
-    let harder = CompactTarget::from_consensus(0x1d00ffff);
-    assert_ne!(harder, limit);
-    for (bits, h) in [(limit, 3), (harder, 10)] {
-        let snap = DiffSnap {
-            full_diff_bits: Some(bits),
-            full_diff_height: h,
-            ..DiffSnap::default()
-        };
-        assert_eq!(lookahead_bits_at(&snap, &st, &hub, 4), None);
-    }
+    assert!(batch_context_ok(&st, &hub, &[first, second]));
 
     let side = mine_at(gen_hash, 3, gen.time.saturating_add(1));
     st.header_walk.tip.header = Some(side);
@@ -8846,9 +8674,9 @@ fn a_known_block_inv_above_a_chain_end_reopens_the_record() {
 #[test]
 fn catch_up_ends_on_a_heavier_chain_that_ends_below_the_ready_bodies() {
     use rbitcoin_ibd::ibd::confirm::{offer_confirm_ready, ConfirmEvent, ConfirmFeed};
-    // One block at the overlay bits has the work of sixteen at the pow limit.
+    // The first two blocks have the work of sixteen at the easiest bits.
     const LIMIT: u32 = 0x207f_ffff;
-    const OVERLAY: u32 = 0x2007_ffff;
+    const INITIAL: u32 = 0x2007_ffff;
     let extend = |chain: &mut Vec<bitcoin::Block>, gap: u32, bits: u32| {
         let prev = chain.last().unwrap().header;
         chain.push(rbitcoin_consensus::mine_regtest_paying_bits(
@@ -8861,16 +8689,19 @@ fn catch_up_ends_on_a_heavier_chain_that_ends_below_the_ready_bodies() {
         ));
     };
     let (_dir, mut hub) = rbitcoin_net::chain::tiny_regtest_hub_labeled("ready-above-winner");
-    hub.params.apply_regtest_pow_bits(OVERLAY).unwrap();
+    hub.params.block_time = 600;
+    hub.params.initial_bits = CompactTarget::from_consensus(INITIAL);
     hub.ensure_genesis().unwrap();
-    // A block more than 20 minutes after its parent may use the pow limit.
+    // The second block is so late that the ones after it are the easiest.
     let mut light = vec![rbitcoin_consensus::testutil::regtest_genesis()];
-    for _ in 1..=6 {
+    extend(&mut light, 2_000, INITIAL);
+    let mut heavy = light.clone();
+    extend(&mut light, 200_000, INITIAL);
+    for _ in 3..=6 {
         extend(&mut light, 2_000, LIMIT);
     }
-    let mut heavy = light[..=1].to_vec();
-    extend(&mut heavy, 2_001, LIMIT);
-    extend(&mut heavy, 600, OVERLAY);
+    extend(&mut heavy, 600, INITIAL);
+    extend(&mut heavy, 600, INITIAL);
 
     let slots = (0..2)
         .map(|id| {

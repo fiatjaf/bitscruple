@@ -1,6 +1,6 @@
 //! A responsive supplier must not be starved by a peer withholding only block 1.
 use bitcoin::hashes::Hash;
-use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory, Magic};
+use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory};
 use bitcoin::Block;
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_ibd::ibd::IbdConfig;
@@ -37,6 +37,7 @@ async fn serve(
     observed: Arc<Observed>,
     mut ready: oneshot::Receiver<()>,
 ) -> Result<(), rbitcoin_net::error::NetError> {
+    let wire = rbitcoin_net::codec::Wire::fake();
     if matches!(role, Role::Supplier) {
         // Reject the initial dial, so block 1 is first assigned to the withholder.
         loop {
@@ -57,7 +58,7 @@ async fn serve(
     let (_, mut reader, mut writer, _, _shutdown) = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &wire,
         local,
         remote,
         (blocks.len() + 64) as i32,
@@ -74,11 +75,11 @@ async fn serve(
         let frame = tokio::select! {
             _ = sends.tick(), if !pending.is_empty() => {
                 let height = pending.pop_front().unwrap();
-                write_v2_msg(&mut writer, NetworkMessage::Block(blocks[height].clone())).await?;
+                write_v2_msg(&wire,&mut writer, NetworkMessage::Block(blocks[height].clone())).await?;
                 observed.bodies.fetch_add(1, Ordering::SeqCst);
                 continue;
             }
-            result = read_v2_frame(&mut reader, Magic::REGTEST) => result?,
+            result = read_v2_frame(&mut reader, &wire) => result?,
         };
         let message = rbitcoin_net::msg_decode::decode_framed_offload(frame).await?;
         match message.payload() {
@@ -92,6 +93,7 @@ async fn serve(
                     .rposition(|block| request.locator_hashes.contains(&block.block_hash()))
                     .map_or(1, |height| height + 1);
                 write_v2_msg(
+                    &wire,
                     &mut writer,
                     NetworkMessage::Headers(
                         blocks[start..].iter().map(|block| block.header).collect(),
@@ -118,7 +120,7 @@ async fn serve(
                 }
             }
             NetworkMessage::Ping(nonce) => {
-                write_v2_msg(&mut writer, NetworkMessage::Pong(*nonce)).await?
+                write_v2_msg(&wire, &mut writer, NetworkMessage::Pong(*nonce)).await?
             }
             _ => {}
         }
@@ -156,7 +158,7 @@ async fn competing(count: u32) {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         Query::open_or_create_tiny(dir.join("store")).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

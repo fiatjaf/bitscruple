@@ -1,5 +1,6 @@
 #![no_main]
 
+use rbitcoin_consensus::ChainParams;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -40,7 +41,7 @@ fn base() -> &'static Base {
     BASE.get_or_init(|| {
         let (hub, core, store) =
             rbitcoin_fuzz::open_diff_hub("rbtc-diff-store", "rbtc-diff-core", harness_failure);
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         Base {
             hub,
             core,

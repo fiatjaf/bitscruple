@@ -6,8 +6,7 @@ Listener behavior, DoS limits, and the mempool.space nginx recipe stay in
 [`operator/interfaces.md`](./operator/interfaces.md). Method lists stay in
 [`COMPAT.md`](../COMPAT.md) and [`rpc.md`](./rpc.md).
 
-Chains the node actually runs: `mainnet` and `regtest`. SegWit addresses
-start with `bs1` and `bsrt1` there, so a wallet needs a network definition
+SegWit addresses start with `bs1` on every chain that the node runs, so a wallet needs a network definition
 with that prefix ([`sidechain.md`](./sidechain.md#wallets)).
 
 0.x. The Electrum and Esplora listeners are the wallet product. Core
@@ -70,7 +69,7 @@ printf '__cookie__:%s' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" |
 
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --rpc-listen 127.0.0.1:8332 \
   --rpc-cookie-file /run/rbitcoin/rpc.cookie \
   --rpc-cookie-perms group
@@ -95,7 +94,7 @@ balances and history.
 ```bash
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --sh-index \
   --electrum-listen 127.0.0.1:50001 \
   --esplora-listen 127.0.0.1:3000

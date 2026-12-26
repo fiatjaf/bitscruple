@@ -1,4 +1,3 @@
-use bitcoin::Network;
 use rbitcoin_esplora::server::{run_esplora, EsploraConfig, EsploraListen};
 use rbitcoin_query::testutil::tiny_query_labeled;
 use std::net::{Ipv6Addr, SocketAddr};
@@ -35,7 +34,7 @@ async fn esplora_caps_one_source_and_serves_another() {
         return;
     }
     let (_dir, q) = tiny_query_labeled("esplora-source-cap");
-    let mut cfg = EsploraConfig::with_network("[::]:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("[::]:0".parse().unwrap());
     cfg.limits.max_connections = 4;
     cfg.limits.max_connections_per_source = 2;
     cfg.limits.exempt_loopback = false;
@@ -79,7 +78,7 @@ async fn esplora_unix_listener_has_no_per_source_cap() {
     let sock = std::path::PathBuf::from(format!("/tmp/rbtc-es-cap-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&sock);
     let (_dir, q) = tiny_query_labeled("esplora-source-cap-unix");
-    let mut cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()), Network::Regtest);
+    let mut cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()));
     cfg.limits.max_connections = 4;
     cfg.limits.max_connections_per_source = 1;
     cfg.limits.exempt_loopback = false;

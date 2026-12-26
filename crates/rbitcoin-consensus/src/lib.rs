@@ -6,6 +6,9 @@ pub mod block;
 pub mod clock;
 #[doc(hidden)]
 pub mod error;
+#[doc(hidden)]
+#[cfg(feature = "testutil")]
+pub mod fake_scruple;
 pub mod header;
 #[doc(hidden)]
 pub mod id_map;
@@ -14,8 +17,6 @@ pub mod milestone;
 #[doc(hidden)]
 pub mod params;
 pub mod policy;
-#[doc(hidden)]
-pub mod regtest_pad;
 #[doc(hidden)]
 pub mod script;
 #[cfg(feature = "corpus")]
@@ -130,30 +131,32 @@ pub fn verify_tx_scripts_with_flags(
         .unwrap_or(Err(ConsensusError::BadBlock("script worker disconnected")))
 }
 
+#[cfg(feature = "testutil")]
+pub use block::check_block_wire;
 pub use block::validate_block_structure_hashed;
 pub use block::{
     bip34_height_script, bip68_active_for_tx, block_has_witness, block_mutated_without_coinbase,
-    block_subsidy, check_block_wire, is_final_tx, sequence_locks_satisfied, tx_has_relative_lock,
-    tx_sigop_cost, validate_block_structure, witness_commitment_script,
-    witness_commitment_vout_index, InputIndex, ScriptVerifyFlags, TxRules, ValidationContext,
-    MAX_BLOCK_TX_COUNT, MAX_BLOCK_WEIGHT, MIN_TX_WEIGHT, SEQUENCE_LOCKTIME_DISABLE_FLAG,
-    SEQUENCE_LOCKTIME_TYPE_FLAG,
+    is_final_tx, sequence_locks_satisfied, tx_has_relative_lock, tx_sigop_cost,
+    validate_block_structure, witness_commitment_script, witness_commitment_vout_index, InputIndex,
+    ScriptVerifyFlags, TxRules, ValidationContext, MAX_BLOCK_TX_COUNT, MAX_BLOCK_WEIGHT,
+    MIN_TX_WEIGHT, SEQUENCE_LOCKTIME_DISABLE_FLAG, SEQUENCE_LOCKTIME_TYPE_FLAG,
 };
 pub use clock::{with_now, NodeClock};
 pub use error::{block_reject_log_line, block_reject_reason, script_flag_paren, ConsensusError};
+#[cfg(feature = "testutil")]
+pub use fake_scruple::{
+    grind_regtest_pow, mine_empty_regtest, mine_regtest_paying, mine_regtest_paying_bits,
+    prepare_regtest_candidate, regtest_coinbase, try_mine_regtest_paying_bits, FakeScruple,
+    FAKE_DEPOSIT, REGTEST_BLOCK_SPACING, REGTEST_POW_BITS,
+};
 pub use header::{
-    check_header, next_work_bits, time_too_new, validate_header_on_parent, ParentHeader,
-    PeriodFirst, MAX_FUTURE_BLOCK_TIME,
+    check_header, headers_pow_ok, next_work_bits, time_too_new, validate_header_on_parent,
+    ParentHeader, MAX_FUTURE_BLOCK_TIME,
 };
 pub use id_map::{IdMap, OutPointHasher, OutPointSet, TxidHasher, TxidMap, TxidSet};
 pub use milestone::{Milestone, MilestoneAnchor};
 pub use params::{genesis_block, ChainParams};
 pub use policy::PolicyResult;
-pub use regtest_pad::{
-    grind_regtest_pow, mine_empty_regtest, mine_regtest_paying, mine_regtest_paying_bits,
-    prepare_regtest_candidate, regtest_coinbase, try_mine_regtest_paying_bits,
-    REGTEST_BLOCK_SPACING, REGTEST_POW_BITS,
-};
 pub use script_pool::unpark_script_publisher;
 pub use silent_payments::{taproot_matches_scan, tweak_from_tx, TaprootOut, TxTweak};
 pub use trust::{

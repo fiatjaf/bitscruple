@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rbitcoin_log::{info, warn, Level};
-use rbitcoin_primitives::{hex_decode, hex_encode, Network};
-use rbitcoin_scruple::Config as Scruple;
+use rbitcoin_primitives::{hex_decode, hex_encode, RPC_PORT};
+use rbitcoin_scruple::ScrupleNode;
 use scruple::crypto::{format_address_bech32m, generate_keypair_from_seed};
 use scruple::mergemine::{aux_leaf, aux_root, commitment_address, AuxProof};
 use scruple::params::{
@@ -32,7 +32,6 @@ const LONG_POLL_SECS: u64 = 30;
 
 const USAGE: &str = "bitscruple-miner --address ADDR [options]\n\n\
   --address ADDR        gets the fees of the sidechain's blocks\n\
-  --network NET         mainnet or regtest (default mainnet)\n\
   --rpc HOST:PORT       the rbitcoin-node to mine for (default: this computer)\n\
   --rpc-token-file PATH its token (default ./datadir/rpc.token)\n\
   --no-vote             don't vote on peg-out bundles\n\n\
@@ -49,7 +48,6 @@ Mining in a pool that speaks scruple-mm-hook-v1:\n\
 #[derive(Clone)]
 struct Args {
     address: String,
-    network: Network,
     rpc: String,
     token_file: PathBuf,
     vote: bool,
@@ -75,10 +73,6 @@ fn parse_args() -> Result<Args, String> {
         };
         options.insert(name.to_string(), value);
     }
-    let network = match options.remove("network") {
-        Some(network) => Network::parse(&network).map_err(|e| e.to_string())?,
-        None => Network::Mainnet,
-    };
     let pool = match (options.remove("pool"), options.remove("pool-token-file")) {
         (Some(url), Some(path)) => {
             let token = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -92,10 +86,9 @@ fn parse_args() -> Result<Args, String> {
     };
     let args = Args {
         address: options.remove("address").ok_or("--address is missing")?,
-        network,
         rpc: options
             .remove("rpc")
-            .unwrap_or_else(|| format!("127.0.0.1:{}", network.default_rpc_port())),
+            .unwrap_or_else(|| format!("127.0.0.1:{RPC_PORT}")),
         token_file: options
             .remove("rpc-token-file")
             .map_or_else(|| "datadir/rpc.token".into(), PathBuf::from),
@@ -243,7 +236,8 @@ fn read_or_create_seed(path: &Path) -> Result<[u8; 32], String> {
 
 struct Solo {
     node: Node,
-    scruple: Scruple,
+    scruple: ScrupleNode,
+    network: ScrupleNetwork,
     engine: RandomXEngine,
     miner_pk: [u8; 83],
 }
@@ -258,7 +252,7 @@ impl Solo {
             Some(address) => (address.clone(), Some(DUST_FLOOR)),
             None => {
                 let commitment = commitment_address(&self.miner_pk, &root);
-                let address = format_address_bech32m(self.scruple.network, 2, &commitment);
+                let address = format_address_bech32m(self.network, 2, &commitment);
                 (address, None)
             }
         };
@@ -283,10 +277,10 @@ impl Solo {
             ))
         };
         let (mut block, height, seed) = parse().ok_or("scruple node: bad block template")?;
-        if self.scruple.network == ScrupleNetwork::Devnet {
+        if self.network == ScrupleNetwork::Devnet {
             // Devnet blocks come much faster than every 5 minutes. Pretend that they don't, or
             // the difficulty would rise.
-            let spacing = NetworkParams::for_network(self.scruple.network).target_block_time_secs;
+            let spacing = NetworkParams::for_network(self.network).target_block_time_secs;
             let tip = self.scruple.call("get_headers", json!({ "count": 1 }))?;
             let time = tip["headers"][0]["timestamp"].as_u64().unwrap_or(0) + spacing;
             if time + 60 <= unix_time() + MAX_FUTURE_BLOCK_TIME {
@@ -485,12 +479,13 @@ fn run() -> Result<(), String> {
         pool.push_work();
         return Ok(());
     }
-    // The slot only matters to the node.
-    let scruple = Scruple::new(args.network, 0, args.scruple_rpc, args.scruple_dir)?;
+    let scruple = ScrupleNode::new(args.scruple_rpc, args.scruple_dir);
+    let network = scruple.network()?;
     let (miner_pk, _) = generate_keypair_from_seed(read_or_create_seed(&args.key_file)?);
     let mut solo = Solo {
         node,
         scruple,
+        network,
         engine: RandomXEngine::new(),
         miner_pk,
     };

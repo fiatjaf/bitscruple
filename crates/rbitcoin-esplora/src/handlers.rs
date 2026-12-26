@@ -19,7 +19,7 @@ use axum::response::{IntoResponse, Response};
 use bitcoin::consensus::{deserialize, encode::serialize, Encodable};
 use bitcoin::hashes::Hash;
 use bitcoin::pow::{CompactTarget, Target};
-use bitcoin::{MerkleBlock, Network, OutPoint, Txid};
+use bitcoin::{MerkleBlock, OutPoint, Txid};
 use rbitcoin_consensus::address::{self, AddressError};
 use rbitcoin_net::{MempoolHub, RemovalReason};
 use rbitcoin_primitives::{Fk, Height};
@@ -439,7 +439,7 @@ pub fn block_txs_impl(st: AppState, hash_hex: &str, start: u32) -> Response {
     let mut out = Vec::with_capacity((end - start) as usize);
     for index in start..end {
         let fk = Fk(first.0 + u64::from(index));
-        match build_tx_json(&st.query, fk, st.network, None) {
+        match build_tx_json(&st.query, fk, None) {
             Ok(v) => out.push(v),
             Err(e) => return block_store_err(e),
         }
@@ -594,7 +594,6 @@ pub fn tx_merkleblock_proof_sync(st: AppState, txid_hex: String) -> Response {
 /// One confirmed output: script, value, boolean `spent`, creating-tx `status`.
 fn output_at_view(
     query: &Query,
-    network: Network,
     fk: Fk,
     txid: &[u8; 32],
     vout: u32,
@@ -602,7 +601,7 @@ fn output_at_view(
 ) -> Result<Value, StoreError> {
     let out = query.tx_output_at_fk(fk, vout)?;
     let spent = query.is_outpoint_spent_at(txid, vout, Some(view.height.0))?;
-    let mut obj = vout_fields(&out.script, out.value, network);
+    let mut obj = vout_fields(&out.script, out.value);
     obj["spent"] = json!(spent);
     obj["status"] = tx_status_json_in(query, fk, view)?;
     Ok(obj)
@@ -641,7 +640,7 @@ fn output_at_height(
         Err(e) => return Err(e),
     };
     let txid = st.query.store().txs.body_txid(fk)?;
-    match output_at_view(&st.query, st.network, fk, &txid, vout, view) {
+    match output_at_view(&st.query, fk, &txid, vout, view) {
         Ok(v) => Ok(Some(v)),
         Err(StoreError::NotFound) => Ok(None),
         Err(e) => Err(e),
@@ -671,7 +670,7 @@ pub async fn block_height_tx(
             Err(StoreError::NotFound) => return not_found(),
             Err(e) => return store_err(e),
         };
-        match build_tx_json(&st.query, fk, st.network, Some(&view)) {
+        match build_tx_json(&st.query, fk, Some(&view)) {
             Ok(v) => maybe_attach_view(json_reply_here(v), Some(view)),
             Err(e) => store_err(e),
         }
@@ -784,7 +783,7 @@ pub async fn tx_out(
             Ok(false) => {}
             Err(e) => return store_err(e),
         }
-        match output_at_view(&st.query, st.network, fk, &txid, vout, &view) {
+        match output_at_view(&st.query, fk, &txid, vout, &view) {
             Ok(v) => maybe_attach_view(json_reply_here(v), Some(view)),
             Err(e) => store_err(e),
         }
@@ -1479,7 +1478,7 @@ pub async fn address_info(
     AsOf(asof): AsOf,
     JoinClient(client): JoinClient,
 ) -> Response {
-    let sh = match address_sh_or_400(&addr_s, st.network) {
+    let sh = match address_sh_or_400(&addr_s) {
         Ok(sh) => sh,
         Err(r) => return r,
     };
@@ -1521,7 +1520,7 @@ pub async fn address_utxo(
     AsOf(asof): AsOf,
     JoinClient(client): JoinClient,
 ) -> Response {
-    match address_sh_or_400(&addr_s, st.network) {
+    match address_sh_or_400(&addr_s) {
         Ok(sh) => spawn_join(move || utxo_response(&st, &sh, asof, client.as_deref())).await,
         Err(r) => r,
     }
@@ -1581,8 +1580,8 @@ pub fn utxo_response(
 }
 
 #[allow(clippy::result_unit_err)] // a bad address is (); the caller decides the answer
-pub fn resolve_address_sh(addr_s: &str, network: Network) -> Result<[u8; 32], ()> {
-    address_sh_or_400(addr_s, network).map_err(|_| ())
+pub fn resolve_address_sh(addr_s: &str) -> Result<[u8; 32], ()> {
+    address_sh_or_400(addr_s).map_err(|_| ())
 }
 
 /// The scripthash of an `/address/:address` segment, or mempool/electrs'
@@ -1592,8 +1591,8 @@ pub fn resolve_address_sh(addr_s: &str, network: Network) -> Result<[u8; 32], ()
 /// `src/rest.rs:2088-2124`, and `From<bitcoin::address::ParseError>`,
 /// `:2175-2180`). The network check is Bitcoin Core's.
 #[allow(clippy::result_large_err)] // axum Response, same as the other handlers
-fn address_sh_or_400(addr_s: &str, network: Network) -> Result<[u8; 32], Response> {
-    let script = address::decode(addr_s, network).map_err(|e| match e {
+fn address_sh_or_400(addr_s: &str) -> Result<[u8; 32], Response> {
+    let script = address::decode(addr_s).map_err(|e| match e {
         AddressError::Invalid => bad_request("Invalid Bitcoin address"),
         AddressError::WrongNetwork => bad_request("Address on invalid network"),
     })?;
@@ -1702,7 +1701,7 @@ pub async fn address_txs_chain(
     AsOf(asof): AsOf,
     JoinClient(client): JoinClient,
 ) -> Response {
-    match address_sh_or_400(&addr_s, st.network) {
+    match address_sh_or_400(&addr_s) {
         Ok(sh) => spawn_join(move || chain_page_sh(&st, &sh, None, asof, client.as_deref())).await,
         Err(r) => r,
     }
@@ -1714,7 +1713,7 @@ pub async fn address_txs_chain_cursor(
     AsOf(asof): AsOf,
     JoinClient(client): JoinClient,
 ) -> Response {
-    let sh = match address_sh_or_400(&addr_s, st.network) {
+    let sh = match address_sh_or_400(&addr_s) {
         Ok(sh) => sh,
         Err(r) => return r,
     };
@@ -1754,7 +1753,7 @@ pub async fn address_txs(
         Ok(v) => v,
         Err(r) => return r,
     };
-    match address_sh_or_400(&addr_s, st.network) {
+    match address_sh_or_400(&addr_s) {
         Ok(sh) => spawn_join(move || combined_txs(&st, &sh, asof, after, client.as_deref())).await,
         Err(r) => r,
     }
@@ -1816,7 +1815,7 @@ pub async fn address_txs_summary(
         Ok(v) => v,
         Err(r) => return r,
     };
-    match address_sh_or_400(&addr_s, st.network) {
+    match address_sh_or_400(&addr_s) {
         Ok(sh) => {
             spawn_join(move || summary_page_sh(&st, &sh, after, asof, client.as_deref())).await
         }
@@ -1830,7 +1829,7 @@ pub async fn address_txs_summary_cursor(
     AsOf(asof): AsOf,
     JoinClient(client): JoinClient,
 ) -> Response {
-    let sh = match address_sh_or_400(&addr_s, st.network) {
+    let sh = match address_sh_or_400(&addr_s) {
         Ok(sh) => sh,
         Err(r) => return r,
     };
@@ -1970,7 +1969,7 @@ pub fn chain_page_sh(
     let Some(view) = view else {
         return json_reply_here(Vec::<Value>::new());
     };
-    match history_items_to_tx_json(&st.query, &items, st.network, &view) {
+    match history_items_to_tx_json(&st.query, &items, &view) {
         Ok(v) => attach_chain_view(json_reply_here(v), view),
         Err(e) => store_err(e),
     }
@@ -2042,7 +2041,7 @@ pub fn combined_txs(
     let Some(view) = view else {
         return json_reply_here(out);
     };
-    match history_items_to_tx_json(&st.query, &items, st.network, &view) {
+    match history_items_to_tx_json(&st.query, &items, &view) {
         Ok(chain) => {
             out.extend(chain);
             attach_chain_view(json_reply_here(out), view)
@@ -2064,11 +2063,7 @@ pub fn body_too_long() -> Response {
 
 #[allow(clippy::result_large_err)]
 #[doc(hidden)]
-pub fn parse_multi_scripts(
-    network: Network,
-    kind: MultiKind,
-    body: &[u8],
-) -> Result<Vec<[u8; 32]>, Response> {
+pub fn parse_multi_scripts(kind: MultiKind, body: &[u8]) -> Result<Vec<[u8; 32]>, Response> {
     let parsed: Vec<String> = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(e) => {
@@ -2082,7 +2077,7 @@ pub fn parse_multi_scripts(
     let mut out = Vec::new();
     for s in parsed {
         let sh = match kind {
-            MultiKind::Address => resolve_address_sh(&s, network).ok(),
+            MultiKind::Address => resolve_address_sh(&s).ok(),
             MultiKind::Scripthash => parse_scripthash(&s).ok(),
         };
         if let Some(sh) = sh {
@@ -2431,7 +2426,7 @@ pub fn multi_txs(
             } else {
                 Vec::new()
             };
-            let chain = history_items_to_tx_json(&st.query, &chain_items, st.network, view)?;
+            let chain = history_items_to_tx_json(&st.query, &chain_items, view)?;
             rows.extend(chain);
             Ok(BulkPage::Rows(rows))
         },
@@ -2499,7 +2494,7 @@ pub fn post_multi_body(
     if body.len() > st.max_body {
         return (StatusCode::PAYLOAD_TOO_LARGE, "body too large").into_response();
     }
-    let scripts = match parse_multi_scripts(st.network, kind, &body) {
+    let scripts = match parse_multi_scripts(kind, &body) {
         Ok(v) => v,
         Err(r) => return r,
     };
@@ -2652,7 +2647,7 @@ pub fn fee_estimates_sync(st: &AppState) -> Response {
         .as_ref()
         .map(|m| m.fee_estimates_btc_per_kb())
         .unwrap_or_default();
-    fee_estimates_response(&pairs, st.network)
+    fee_estimates_response(&pairs)
 }
 
 /// `Cache-Control` on a 200 `/fee-estimates`: electrs' `TTL_SHORT`
@@ -2660,15 +2655,14 @@ pub fn fee_estimates_sync(st: &AppState) -> Response {
 const FEE_ESTIMATES_CACHE_CONTROL: &str = "public, max-age=10";
 
 /// Esplora `/fee-estimates` answer for the estimator's `(target, BTC/kvB)`
-/// pairs. A 200, `{}` included, carries [`FEE_ESTIMATES_CACHE_CONTROL`] as
-/// electrs sends it; the mainnet 503 carries no `Cache-Control`, like
+/// pairs. A 200 carries [`FEE_ESTIMATES_CACHE_CONTROL`] as
+/// electrs sends it; the 503 carries no `Cache-Control`, like
 /// electrs' error answers.
 #[doc(hidden)]
-pub fn fee_estimates_response(pairs: &[(u32, f64)], network: Network) -> Response {
+pub fn fee_estimates_response(pairs: &[(u32, f64)]) -> Response {
     let mut resp = match fee_estimates_from(pairs) {
         Some(v) => json_reply_here(v),
         // LDK aborts startup on a failed fee update and must not be handed an invented rate.
-        None if network != Network::Bitcoin => json_reply_here(json!({})),
         None => {
             return (StatusCode::SERVICE_UNAVAILABLE, "fee estimates unavailable").into_response()
         }
@@ -2980,7 +2974,7 @@ pub async fn address_txs_mempool(
     State(st): State<AppState>,
     Path(addr_s): Path<String>,
 ) -> Response {
-    match address_sh_or_400(&addr_s, st.network) {
+    match address_sh_or_400(&addr_s) {
         Ok(sh) => spawn_join(move || mempool_txs_for_sh(&st, &sh)).await,
         Err(r) => r,
     }
@@ -3092,7 +3086,7 @@ pub fn push_mempool_tx_json(
             return Ok(());
         }
         (None, Some(fk)) => {
-            if let Ok(row) = build_tx_json(&st.query, fk, st.network, None) {
+            if let Ok(row) = build_tx_json(&st.query, fk, None) {
                 out.push(row);
                 return Ok(());
             }
@@ -3100,12 +3094,12 @@ pub fn push_mempool_tx_json(
         _ => {}
     }
     if let Some(tx) = mempool_tx {
-        if let Ok(row) = build_tx_json_from_tx(&st.query, &tx, st.network, Some(fee), Some(mp)) {
+        if let Ok(row) = build_tx_json_from_tx(&st.query, &tx, Some(fee), Some(mp)) {
             out.push(row);
         }
     } else if let (Some(v), Some(fk)) = (view, stored) {
         if st.query.store().is_confirmed_strong(fk)? {
-            if let Ok(row) = build_tx_json(&st.query, fk, st.network, Some(v)) {
+            if let Ok(row) = build_tx_json(&st.query, fk, Some(v)) {
                 out.push(row);
             }
         }

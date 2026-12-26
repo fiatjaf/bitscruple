@@ -24,7 +24,7 @@ pub async fn sync_cancellable(
 ) -> Result<u32, rbitcoin_net::NetError> {
     ibd::ibd_cancellable(
         std::sync::Arc::clone(&node.hub),
-        node.magic,
+        node.wire.clone(),
         node.local_addr,
         peers,
         cfg,
@@ -43,7 +43,7 @@ pub async fn sync_outcome_cancellable(
 ) -> Result<ibd::IbdOutcome, rbitcoin_net::NetError> {
     ibd::ibd_outcome_cancellable(
         std::sync::Arc::clone(&node.hub),
-        node.magic,
+        node.wire.clone(),
         node.local_addr,
         peers,
         cfg,

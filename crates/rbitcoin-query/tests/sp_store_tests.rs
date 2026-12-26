@@ -124,7 +124,7 @@ fn tweaks_for_height_unknown_is_empty() {
 #[test]
 fn live_connect_seals_tweaks_and_reorg_truncates() {
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     q.set_sptweaks_enabled(true, Height(0)).unwrap();
     prepare_live_indexes(&q).unwrap();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
@@ -154,7 +154,7 @@ fn live_connect_seals_tweaks_and_reorg_truncates() {
 #[test]
 fn live_connect_seals_tweaks_builder_leaves_them() {
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     q.set_sptweaks_enabled(true, Height(0)).unwrap();
     prepare_live_indexes(&q).unwrap();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();

@@ -3,7 +3,7 @@
 //! the same work. Core moves a peer's best known block on equal work
 //! (`UpdateBlockAvailability`), so `FindNextBlocksToDownload` asks for B.
 use bitcoin::hashes::Hash as _;
-use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory, Magic};
+use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory};
 use bitcoin::{Amount, Block, BlockHash, Txid};
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_ibd::ibd::IbdConfig;
@@ -141,7 +141,7 @@ async fn serve(
     let (_, mut reader, mut writer, _, _shutdown) = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         local,
         remote,
         CHAIN as i32 + 1,
@@ -158,7 +158,7 @@ async fn serve(
     let mut b_announced = false;
     let mut reannounced = 0usize;
     loop {
-        let frame = read_v2_frame(&mut reader, Magic::REGTEST)
+        let frame = read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake())
             .await
             .map_err(|e| e.to_string())?;
         let message = rbitcoin_net::msg_decode::decode_framed_offload(frame)
@@ -233,7 +233,7 @@ async fn serve(
             return Ok(());
         }
         for msg in send {
-            write_v2_msg(&mut writer, msg)
+            write_v2_msg(&rbitcoin_net::codec::Wire::fake(), &mut writer, msg)
                 .await
                 .map_err(|e| e.to_string())?;
         }
@@ -252,7 +252,7 @@ async fn run(sibling: Sibling) -> Outcome {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         Query::open_or_create_tiny(dir.join("store")).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

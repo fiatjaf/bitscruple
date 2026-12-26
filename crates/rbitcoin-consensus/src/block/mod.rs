@@ -141,11 +141,12 @@ pub fn block_mutated_without_coinbase(block: &Block) -> bool {
 /// Decode consensus-encoded block bytes and run archive-structure checks.
 ///
 /// Junk / truncated wire returns `Err`. Must not panic — fuzz entry.
+#[cfg(feature = "testutil")]
 pub fn check_block_wire(data: &[u8]) -> Result<(), ConsensusError> {
     use bitcoin::consensus::encode::deserialize;
     let block: Block =
         deserialize(data).map_err(|_| ConsensusError::BadBlock("block wire decode"))?;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     validate_block_structure(&block, &ValidationContext::archive_structure(&params))
 }
 
@@ -1385,30 +1386,30 @@ pub fn assemble_tx_value_out(
     }
 }
 
-pub fn check_coinbase_subsidy(
+/// What a coinbase pays, and the block's peg-outs. There is no subsidy: a coinbase
+/// pays out the deposits made on scruple, and the fees.
+pub fn check_coinbase_value(
     block: &Block,
     ctx: &ValidationContext<'_>,
     fees: i64,
 ) -> Result<(), ConsensusError> {
-    if ctx.params.sidechain.is_some() && ctx.height.0 > 0 {
-        let sidechain = crate::sidechain::get()
-            .ok_or(ConsensusError::Internal("no sidechain rules installed"))?;
-        return sidechain.check_block(block, fees);
+    if ctx.height.0 == 0 {
+        return Ok(());
     }
-    let subsidy = block_subsidy(ctx.height.0, ctx.params);
-    let mut coinbase_out = 0i64;
-    for o in &block.txdata[0].output {
-        coinbase_out = coinbase_out
-            .checked_add(o.value.to_sat() as i64)
-            .ok_or(ConsensusError::BadBlock("coinbase value overflow"))?;
+    // A coinbase can't peg out: its coins aren't mature.
+    let coinbase_pegs_out = block.txdata[0]
+        .output
+        .iter()
+        .any(|o| crate::sidechain::withdrawal(o.script_pubkey.as_bytes()).is_some());
+    if coinbase_pegs_out
+        || !block
+            .txdata
+            .iter()
+            .all(|tx| crate::sidechain::withdrawals_ok(&tx.output))
+    {
+        return Err(ConsensusError::BadBlock("bad-txns-pegout"));
     }
-    let max_cb = subsidy
-        .checked_add(fees)
-        .ok_or(ConsensusError::BadBlock("subsidy+fees overflow"))?;
-    if coinbase_out > max_cb {
-        return crate::trust::soften(ConsensusError::BadBlock("coinbase excess value"));
-    }
-    Ok(())
+    ctx.params.sidechain.check_block(block, fees)
 }
 
 /// BIP30: an earlier connected instance with an unspent spendable output may
@@ -1448,19 +1449,6 @@ pub fn reject_one_create(
 #[inline]
 pub fn verify_one_script_job(job: &ScriptCheckJob) -> Result<(), ConsensusError> {
     crate::script::verify_job_all_inputs(job)
-}
-
-/// Halving subsidy. Regtest interval is 150; other networks 210_000 (Core).
-pub fn block_subsidy(height: u32, params: &ChainParams) -> i64 {
-    if params.sidechain.is_some() && height > 0 {
-        return 0;
-    }
-    let interval = params.subsidy_halving_interval();
-    let halvings = height / interval;
-    if halvings >= 64 {
-        return 0;
-    }
-    50_0000_0000i64 >> halvings
 }
 
 /// BIP65/113 nLockTime threshold: values below are block heights, above are unix times.
@@ -1615,8 +1603,8 @@ pub use facts::{
     reject_genesis_coinbase_spend, reject_non_final, reject_prev_link, reject_prevout_spent,
     reject_same_block_create, reject_sequence_locks, reject_spend_cursor, reject_tx_without_inputs,
     reject_tx_without_outputs, reject_unresolved_spend, reject_unspendable_prevout,
-    reject_vout_past_n_out, require_linked_parent, require_next_work, require_retarget_first,
-    require_same_block_output, unresolved_parent_create, waived_output_residue,
+    reject_vout_past_n_out, require_linked_parent, require_next_work, require_same_block_output,
+    unresolved_parent_create, waived_output_residue,
 };
 
 pub use crate::TxPrecompute;

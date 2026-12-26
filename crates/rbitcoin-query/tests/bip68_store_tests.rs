@@ -42,7 +42,7 @@ fn bip68_height_zero_time_lock_uses_the_median() {
         )
         .unwrap();
     query.store().rebuild_height_fence().unwrap();
-    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::regtest()));
+    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::fake()));
     let ctx = ValidationContext::at(
         params,
         rbitcoin_primitives::Height(1),
@@ -138,7 +138,7 @@ fn csv_block(txs: Vec<Transaction>) -> bitcoin::Block {
 /// Three two-input txs must connect. `si * n_in` false-rejects the third.
 #[test]
 fn structural_bip68_multi_input_block_connects() {
-    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::regtest()));
+    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::fake()));
     let ctx = ValidationContext::at(
         params,
         rbitcoin_primitives::Height(1),
@@ -180,7 +180,7 @@ fn structural_bip68_multi_input_block_connects() {
 /// still pass when the block's own previous median is already cached.
 #[test]
 fn structural_bip68_height_lock_skips_missing_coin_mtp() {
-    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::regtest()));
+    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::fake()));
     let ctx = ValidationContext::at(
         params,
         rbitcoin_primitives::Height(6),
@@ -217,7 +217,7 @@ fn bip68_skips_a_coinbase_whose_relative_lock_would_fail() {
     use rbitcoin_primitives::Height;
 
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("bip68-coinbase");
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     rbitcoin_query::accept_and_connect_block(
         &q,
@@ -235,7 +235,7 @@ fn bip68_skips_a_coinbase_whose_relative_lock_would_fail() {
         .expect("coinbase sequence is not a BIP68 input");
     assert_eq!(q.tip_height(), Some(Height(1)));
 
-    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::regtest()));
+    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::fake()));
     let ctx = ValidationContext::at(params, Height(6), Milestone::NONE);
     let (_dir, query) = rbitcoin_query::testutil::tiny_query_labeled("bip68-noncb");
     let create = rbitcoin_primitives::Fk(3);
@@ -269,7 +269,7 @@ fn bip68_skips_a_coinbase_whose_relative_lock_would_fail() {
 #[test]
 fn structural_bip68_skips_when_every_sequence_is_disabled() {
     let (_dir, query) = rbitcoin_query::testutil::tiny_query_labeled("bip68-disabled");
-    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::regtest()));
+    let params = Box::leak(Box::new(rbitcoin_consensus::ChainParams::fake()));
     let ctx = ValidationContext::at(
         params,
         rbitcoin_primitives::Height(1),

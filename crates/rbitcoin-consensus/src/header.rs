@@ -15,28 +15,13 @@ pub struct ParentHeader {
     pub bits: CompactTarget,
 }
 
-/// The header that opens a difficulty period, at
-/// [`ChainParams::period_first_height`]. A retarget reads its time. BIP 54 reads its time for the period's last header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PeriodFirst {
-    pub time: u32,
-}
-
-impl PeriodFirst {
-    pub fn of(header: &Header) -> Self {
-        Self { time: header.time }
-    }
-}
-
 /// Header rules from the header bytes plus caller facts. No datadir.
 ///
-/// `mtp_times` ends at the parent (up to 11 timestamps). `period_first` is the
-/// header at [`ChainParams::period_first_height`]. `bits_at` supplies earlier
-/// `nBits` for the regtest min-difficulty walk.
+/// `mtp_times` ends at the parent (up to 11 timestamps). `grandparent_time` is of
+/// the header at [`ChainParams::grandparent_height`].
 ///
 /// On success the value is that parent median, sorted once. Genesis has no
 /// parent window and returns `0`.
-#[allow(clippy::too_many_arguments)] // each argument is one caller fact
 pub fn check_header(
     params: &ChainParams,
     height: Height,
@@ -44,8 +29,7 @@ pub fn check_header(
     hash: [u8; 32],
     parent: Option<ParentHeader>,
     mtp_times: &[u32],
-    period_first: Option<PeriodFirst>,
-    mut bits_at: impl FnMut(u32) -> Option<CompactTarget>,
+    grandparent_time: Option<u32>,
 ) -> Result<u32, ConsensusError> {
     let hash_bh = bitcoin::BlockHash::from_byte_array(hash);
     if height.0 == 0 {
@@ -56,7 +40,7 @@ pub fn check_header(
         if header.bits != expected {
             return Err(ConsensusError::BadHeader("incorrect proof of work bits"));
         }
-        // Bitcoin's own genesis block, also on a sidechain.
+        // Bitcoin's own genesis block, which was mined on Bitcoin.
         if !Target::from_compact(header.bits).is_met_by(hash_bh) {
             return Err(ConsensusError::InvalidPow);
         }
@@ -84,48 +68,27 @@ pub fn check_header(
             ConsensusError::BadHeader("timestamp <= median-time-past"),
         )?;
     }
-    check_period_times(params, height, parent.time, period_first, header)?;
     if let Err(e) = check_header_version_and_future_time(header) {
         crate::trust::soften_at(Some(height.0), e)?;
     }
 
-    let interval = params.difficulty_adjustment_interval();
-    if interval > 0
-        && height.0.is_multiple_of(interval)
-        && !params.no_pow_retargeting()
-        && period_first.is_none()
-    {
-        return Err(ConsensusError::BadHeader("missing retarget first header"));
-    }
-    let expected = next_work_bits(
-        params,
-        height.0,
-        parent.bits,
-        parent.time,
-        header.time,
-        period_first,
-        &mut bits_at,
-    )
-    .ok_or(ConsensusError::BadPrev)?;
+    let expected = next_work_bits(params, height.0, parent.bits, parent.time, grandparent_time)
+        .ok_or(ConsensusError::BadHeader("missing grandparent header"))?;
     if header.bits != expected {
         return Err(ConsensusError::BadHeader("incorrect proof of work bits"));
     }
-    pow_hash_meets_target(hash, header.bits, params.pow_limit)?;
+    pow_hash_meets_target(hash, header.bits, params)?;
     // A waived median comparison still returns the window it checked. `0` is
     // only the empty-window case above. Callers use this as the next cutoff.
     Ok(mtp)
 }
 
 /// Validate header linkage, MTP, difficulty bits, and proof-of-work.
-/// `period_first` is the header at [`ChainParams::period_first_height`].
-#[allow(clippy::too_many_arguments)] // each argument is one caller fact
 pub fn validate_header_on_parent(
     params: &ChainParams,
     height: Height,
     header: &Header,
     parent_mtp: u32,
-    parent_time: u32,
-    period_first: Option<PeriodFirst>,
     expected_bits: CompactTarget,
     hash: [u8; 32],
 ) -> Result<(), ConsensusError> {
@@ -135,69 +98,28 @@ pub fn validate_header_on_parent(
             ConsensusError::BadHeader("timestamp <= median-time-past"),
         )?;
     }
-    check_period_times(params, height, parent_time, period_first, header)?;
     if let Err(e) = check_header_version_and_future_time(header) {
         crate::trust::soften_at(Some(height.0), e)?;
     }
     if header.bits != expected_bits {
         return Err(ConsensusError::BadHeader("incorrect proof of work bits"));
     }
-    pow_hash_meets_target(hash, header.bits, params.pow_limit)?;
+    pow_hash_meets_target(hash, header.bits, params)?;
     Ok(())
 }
 
-/// Core `MAX_TIMEWARP_TESTNET4`: how far before its parent a block template
-/// puts a period's first header at most.
-pub const MAX_TIMEWARP_BIP94: u32 = 600;
-
-/// Core `MAX_TIMEWARP_BIP54`: how far before its parent a period's first
-/// header may be with BIP 54.
-pub const MAX_TIMEWARP_BIP54: u32 = 2 * 60 * 60;
-
-/// BIP 54 at the two ends of a difficulty period. The first header is at most
-/// [`MAX_TIMEWARP_BIP54`] seconds before its parent
-/// (`time-timewarp-attack`). The last header is not
-/// before `period_first`, the period's first header
-/// (`time-negative-interval`).
-pub fn check_period_times(
-    params: &ChainParams,
-    height: Height,
-    parent_time: u32,
-    period_first: Option<PeriodFirst>,
-    header: &Header,
-) -> Result<(), ConsensusError> {
-    if params.bip54_period_last(height.0) {
-        let first =
-            period_first.ok_or(ConsensusError::BadHeader("missing retarget first header"))?;
-        if header.time < first.time {
-            return Err(ConsensusError::BadHeader("time-negative-interval"));
-        }
-    }
-    let interval = params.difficulty_adjustment_interval();
-    if !params.enforce_bip54 || interval == 0 || !height.0.is_multiple_of(interval) {
-        return Ok(());
-    }
-    if header.time < parent_time.saturating_sub(MAX_TIMEWARP_BIP54) {
-        crate::trust::soften_at(
-            Some(height.0),
-            ConsensusError::BadHeader("time-timewarp-attack"),
-        )?;
-    }
-    Ok(())
-}
-
-/// POW vs a **caller-computed** header hash (no second SHA256d). On a sidechain
-/// the hash has to be backed by a merge-mining proof instead.
+/// POW vs a **caller-computed** header hash (no second SHA256d).
+/// The hash itself proves nothing: a merge-mining proof has to back it.
 pub fn pow_hash_meets_target(
     hash: [u8; 32],
     bits: CompactTarget,
-    pow_limit: Target,
+    params: &ChainParams,
 ) -> Result<(), ConsensusError> {
-    let target = Target::from_compact(bits);
-    if target > pow_limit {
+    if Target::from_compact(bits) > params.pow_limit {
         return Err(ConsensusError::BadHeader("target above pow limit"));
     }
-    if !crate::sidechain::hash_pow_ok(bitcoin::BlockHash::from_byte_array(hash), bits) {
+    let hash = bitcoin::BlockHash::from_byte_array(hash);
+    if !params.sidechain.check_pow(&[(hash, bits)]) {
         return Err(ConsensusError::InvalidPow);
     }
     Ok(())
@@ -229,172 +151,32 @@ pub fn check_header_version_and_future_time(header: &Header) -> Result<(), Conse
     Ok(())
 }
 
-/// Expected `nBits` for the header at `height`, from the parent and the period start.
-///
-/// `period_first` is the header `interval` blocks earlier when `height` is a
-/// retarget boundary. `bits_at` supplies earlier `nBits` for the regtest
-/// min-difficulty walk. `None` means an ancestor is missing. Median time is
-/// [`median_time_past_times`], not this function.
+/// Whether every header has the work that it claims.
+pub fn headers_pow_ok(params: &ChainParams, headers: &[Header]) -> bool {
+    let claims: Vec<_> = headers.iter().map(|h| (h.block_hash(), h.bits)).collect();
+    params.sidechain.check_pow(&claims)
+}
+
+/// Expected `nBits` for the header at `height`, from its parent and the time of
+/// the header at [`ChainParams::grandparent_height`]. `None` if that is missing.
 pub fn next_work_bits(
     params: &ChainParams,
     height: u32,
     prev_bits: CompactTarget,
     prev_time: u32,
-    header_time: u32,
-    period_first: Option<PeriodFirst>,
-    bits_at: impl FnMut(u32) -> Option<CompactTarget>,
-) -> Option<CompactTarget> {
-    if let Some(sidechain) = &params.sidechain {
-        return match height {
-            0 => None,
-            1 | 2 => Some(sidechain.initial_bits),
-            _ => {
-                let solve_time = i64::from(prev_time) - i64::from(period_first?.time);
-                Some(crate::sidechain::next_bits(
-                    sidechain, prev_bits, solve_time,
-                ))
-            }
-        };
-    }
-    let bits = next_work_bits_base(
-        params,
-        height,
-        prev_bits,
-        prev_time,
-        header_time,
-        period_first,
-        bits_at,
-    )?;
-    Some(apply_regtest_pow_overlay(
-        params,
-        height,
-        bits,
-        prev_time,
-        header_time,
-    ))
-}
-
-fn next_work_bits_base(
-    params: &ChainParams,
-    height: u32,
-    prev_bits: CompactTarget,
-    prev_time: u32,
-    header_time: u32,
-    period_first: Option<PeriodFirst>,
-    mut bits_at: impl FnMut(u32) -> Option<CompactTarget>,
+    grandparent_time: Option<u32>,
 ) -> Option<CompactTarget> {
     if height == 0 {
         return None;
     }
-    let interval = params.difficulty_adjustment_interval();
-    if interval == 0 || !height.is_multiple_of(interval) {
-        return min_diff_bits(
-            params,
-            height,
-            prev_bits,
-            prev_time,
-            header_time,
-            &mut bits_at,
-        );
+    if params.grandparent_height(height).is_none() {
+        return Some(params.initial_bits);
     }
-    if params.no_pow_retargeting() {
-        return Some(prev_bits);
-    }
-    Some(retarget_bits(params, prev_bits, prev_time, period_first?))
-}
-
-/// Core `CalculateNextWorkRequired` at a retarget height, from the parent and
-/// the period's first header.
-pub fn retarget_bits(
-    params: &ChainParams,
-    prev_bits: CompactTarget,
-    prev_time: u32,
-    first: PeriodFirst,
-) -> CompactTarget {
-    let timespan = u64::from(prev_time.saturating_sub(first.time));
-    let bits = CompactTarget::from_next_work_required(prev_bits, timespan, &params.btc);
-    // Integer division rounds a tiny target to zero, which no hash meets.
-    match params.regtest_retarget {
-        Some(r) if Target::from_compact(bits) <= r.floor => r.floor.to_compact_lossy(),
-        _ => bits,
-    }
-}
-
-/// Core min-difficulty rule: a block more than 2 spacings after its parent may
-/// use the `pow_limit` bits.
-#[doc(hidden)]
-pub fn min_diff_gap(params: &ChainParams, prev_time: u32, header_time: u32) -> bool {
-    let spacing = params.btc.pow_target_spacing;
-    u64::from(header_time) > u64::from(prev_time).saturating_add(spacing.saturating_mul(2))
-}
-
-/// With the regtest difficulty overlay set, `bits` equal to the `pow_limit`
-/// bits become the overlay unless Core would still require those bits. That is
-/// the min-difficulty time gap, or a retarget boundary: regtest does not
-/// retarget, so the parent bits stand, including the pow limit. Ignored unless
-/// `params` is regtest. With regtest retargeting on, heights 1 through the
-/// first retarget height carry the start bits and later heights keep `bits`.
-/// Every next-work path must end here.
-#[doc(hidden)]
-pub fn apply_regtest_pow_overlay(
-    params: &ChainParams,
-    height: u32,
-    bits: CompactTarget,
-    prev_time: u32,
-    header_time: u32,
-) -> CompactTarget {
-    if params.network != bitcoin::Network::Regtest {
-        return bits;
-    }
-    if let Some(retarget) = params.regtest_retarget {
-        let first_retarget = params.difficulty_adjustment_interval();
-        return if (1..=first_retarget).contains(&height) {
-            retarget.start_bits
-        } else {
-            bits
-        };
-    }
-    let Some(overlay) = params.regtest_pow_bits_overlay else {
-        return bits;
-    };
-    if height == 0 || bits != params.pow_limit.to_compact_lossy() {
-        return bits;
-    }
-    let interval = params.difficulty_adjustment_interval();
-    if interval != 0 && height.is_multiple_of(interval) {
-        return bits;
-    }
-    if params.allow_min_difficulty_blocks() && min_diff_gap(params, prev_time, header_time) {
-        return bits;
-    }
-    overlay
-}
-
-#[doc(hidden)]
-pub fn min_diff_bits(
-    params: &ChainParams,
-    height: u32,
-    prev_bits: CompactTarget,
-    prev_time: u32,
-    header_time: u32,
-    bits_at: &mut impl FnMut(u32) -> Option<CompactTarget>,
-) -> Option<CompactTarget> {
-    if !params.allow_min_difficulty_blocks() {
-        return Some(prev_bits);
-    }
-    let limit = params.pow_limit.to_compact_lossy();
-    if min_diff_gap(params, prev_time, header_time) {
-        return Some(limit);
-    }
-    let interval = params.difficulty_adjustment_interval();
-    let mut h = height - 1;
-    let mut bits = prev_bits;
-    while interval > 0 && !h.is_multiple_of(interval) && bits == limit {
-        if h == 0 {
-            break;
-        }
-        h -= 1;
-        bits = bits_at(h)?;
-    }
-    Some(bits)
+    let solve_time = i64::from(prev_time) - i64::from(grandparent_time?);
+    Some(crate::sidechain::next_bits(
+        params.block_time,
+        params.max_bits,
+        prev_bits,
+        solve_time,
+    ))
 }

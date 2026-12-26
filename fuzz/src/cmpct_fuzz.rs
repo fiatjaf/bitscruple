@@ -14,6 +14,7 @@ use bitcoin::{
 use rbitcoin_consensus::{
     genesis_block, grind_regtest_pow, mine_regtest_paying, ChainParams, REGTEST_BLOCK_SPACING,
 };
+use rbitcoin_net::codec::Wire;
 use rbitcoin_net::peer::PeerFollowState;
 use rbitcoin_net::send_queue::peer_out_channel;
 use rbitcoin_net::{
@@ -29,32 +30,38 @@ use crate::block_diff::{
 
 /// BIP324 application contents for `cmpctblock`.
 pub fn encode_cmpctblock_v2(hsi: &HeaderAndShortIds) -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::CmpctBlock(CmpctBlock {
-        compact_block: hsi.clone(),
-    }))
+    encode_v2_contents(
+        &Wire::fake(),
+        NetworkMessage::CmpctBlock(CmpctBlock {
+            compact_block: hsi.clone(),
+        }),
+    )
 }
 
 /// High-bandwidth BIP152 v2 `sendcmpct(1, 2)`.
 pub fn encode_sendcmpct_hb_v2() -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::SendCmpct(SendCmpct {
-        send_compact: true,
-        version: 2,
-    }))
+    encode_v2_contents(
+        &Wire::fake(),
+        NetworkMessage::SendCmpct(SendCmpct {
+            send_compact: true,
+            version: 2,
+        }),
+    )
 }
 
 /// BIP324 `ping`.
 pub fn encode_ping_v2(nonce: u64) -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::Ping(nonce))
+    encode_v2_contents(&Wire::fake(), NetworkMessage::Ping(nonce))
 }
 
 /// BIP324 `pong`.
 pub fn encode_pong_v2(nonce: u64) -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::Pong(nonce))
+    encode_v2_contents(&Wire::fake(), NetworkMessage::Pong(nonce))
 }
 
 /// BIP324 `verack`.
 pub fn encode_verack_v2() -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::Verack)
+    encode_v2_contents(&Wire::fake(), NetworkMessage::Verack)
 }
 
 /// BIP324 `getheaders` with empty locator (Core stays connected).
@@ -66,20 +73,21 @@ pub fn encode_getheaders_empty_v2() -> Result<Vec<u8>, NetError> {
 pub fn encode_feefilter_payload(payload: &[u8]) -> Option<Vec<u8>> {
     let bytes: [u8; 8] = payload.try_into().ok()?;
     let amt = i64::from_le_bytes(bytes);
-    encode_v2_contents(NetworkMessage::FeeFilter(amt)).ok()
+    encode_v2_contents(&Wire::fake(), NetworkMessage::FeeFilter(amt)).ok()
 }
 
 /// BIP324 `inv` when `payload` is a consensus-encoded inventory vector.
 pub fn encode_inv_payload(payload: &[u8]) -> Option<Vec<u8>> {
     let inv = deserialize::<Vec<bitcoin::p2p::message_blockdata::Inventory>>(payload).ok()?;
-    encode_v2_contents(NetworkMessage::Inv(inv)).ok()
+    encode_v2_contents(&Wire::fake(), NetworkMessage::Inv(inv)).ok()
 }
 
 /// BIP324 `getheaders` for a locator and stop hash.
 pub fn encode_getheaders_v2(locator: Vec<BlockHash>, stop: BlockHash) -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::GetHeaders(GetHeadersMessage::new(
-        locator, stop,
-    )))
+    encode_v2_contents(
+        &Wire::fake(),
+        NetworkMessage::GetHeaders(GetHeadersMessage::new(locator, stop)),
+    )
 }
 
 fn decode_cmpct_hsi(raw: &[u8]) -> Option<HeaderAndShortIds> {
@@ -88,7 +96,7 @@ fn decode_cmpct_hsi(raw: &[u8]) -> Option<HeaderAndShortIds> {
 
 /// Height-1 compact: prev is regtest genesis and header meets its own bits.
 pub fn cmpct_hsi_regtest_connectable(hsi: &HeaderAndShortIds) -> bool {
-    let genesis = genesis_block(&ChainParams::regtest());
+    let genesis = genesis_block(&ChainParams::fake());
     if hsi.header.prev_blockhash != genesis.block_hash() {
         return false;
     }
@@ -111,14 +119,14 @@ fn cmpct_header_time(genesis_time: u32, extra: u32) -> u32 {
 /// Hub accept uses this clock. Wall time would accept a 2011 stamp Core's
 /// mocktime calls `time-too-new`.
 fn pin_cmpct_hub_clock(hub: &ChainHub) {
-    let t = genesis_block(&ChainParams::regtest()).header.time;
+    let t = genesis_block(&ChainParams::fake()).header.time;
     hub.clock.set_mock(i64::from(t));
 }
 
 /// Decode a compact announcement and restamp a unique grinded height-1 header.
 pub fn prepare_cmpct_fuzz_hsi(data: &[u8]) -> Option<HeaderAndShortIds> {
     let mut hsi = decode_cmpct_hsi(data)?;
-    let genesis = genesis_block(&ChainParams::regtest());
+    let genesis = genesis_block(&ChainParams::fake());
     hsi.header.prev_blockhash = genesis.block_hash();
     hsi.header.bits = genesis.header.bits;
     let mix = sha256::Hash::hash(data);
@@ -350,7 +358,7 @@ pub fn cmpct_missing_for_case(case: &CmpctFuzzCase) -> Option<Vec<u64>> {
 
 /// BIP324 application contents for `tx`.
 pub fn encode_tx_v2(tx: &Transaction) -> Result<Vec<u8>, NetError> {
-    encode_v2_contents(NetworkMessage::Tx(tx.clone()))
+    encode_v2_contents(&Wire::fake(), NetworkMessage::Tx(tx.clone()))
 }
 
 fn cmpct_fuzz_dummy_tx(mix: sha256::Hash, i: usize) -> Transaction {
@@ -422,7 +430,7 @@ fn structured_cmpct_case(data: &[u8]) -> CmpctFuzzCase {
     } else {
         Vec::new()
     };
-    let genesis = genesis_block(&ChainParams::regtest());
+    let genesis = genesis_block(&ChainParams::fake());
     let extra_time = u32::from_le_bytes(mix.to_byte_array()[..4].try_into().unwrap_or([0; 4]));
     let time = cmpct_header_time(genesis.header.time, extra_time);
     let block = mine_regtest_paying(
@@ -476,7 +484,7 @@ mod tests {
         }
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow");
-        let params = crate::block_diff::ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -517,7 +525,7 @@ mod tests {
         }
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow-reject");
-        let params = crate::block_diff::ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -577,7 +585,7 @@ mod tests {
         use rbitcoin_net::ChainHub;
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-        let params = crate::block_diff::ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);
@@ -693,7 +701,7 @@ mod tests {
         assert_eq!(block.txdata[1].input[0].previous_output.vout, 0);
 
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-seen-invalid");
-        let params = crate::block_diff::ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params, Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let oracle = HeavierTipDuplicate {
@@ -782,7 +790,7 @@ mod tests {
     /// stamp past genesis + 2h. Core's mocktime is genesis.
     #[test]
     fn prepare_cmpct_stamp_stays_inside_core_mock_window() {
-        let genesis = genesis_block(&ChainParams::regtest());
+        let genesis = genesis_block(&ChainParams::fake());
         let cap = genesis.header.time + 2 * 60 * 60;
         for data in [&[1u8, 0, 0, 0][..], &[253, 16][..]] {
             let case = prepare_cmpct_fuzz_case(data).expect("case");
@@ -807,7 +815,7 @@ mod tests {
             after: OracleReply::Reason("time-too-new".into()),
         };
         let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("cmpct-follow-future");
-        let params = crate::block_diff::ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let genesis = genesis_block(&params);

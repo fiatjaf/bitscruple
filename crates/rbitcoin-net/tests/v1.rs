@@ -1,6 +1,6 @@
 use crate::Admit;
 use crate::Mine;
-use bitcoin::consensus::encode::{deserialize, serialize};
+use bitcoin::consensus::encode::serialize;
 use bitcoin::p2p::address::Address;
 use bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::message_blockdata::Inventory;
@@ -42,9 +42,16 @@ async fn v1_read(s: &mut TcpStream) -> std::io::Result<NetworkMessage> {
     let len = u32::from_le_bytes([whole[16], whole[17], whole[18], whole[19]]) as usize;
     whole.resize(24 + len, 0);
     s.read_exact(&mut whole[24..]).await?;
-    let raw: RawNetworkMessage = deserialize(&whole).expect("a v1 frame rust-bitcoin accepts");
-    assert_eq!(*raw.magic(), Magic::REGTEST);
-    Ok(raw.payload().clone())
+    assert_eq!(
+        whole[..4],
+        rbitcoin_net::codec::Wire::fake().magic.to_bytes()
+    );
+    let frame = rbitcoin_net::codec::FramedMessage {
+        wire: rbitcoin_net::codec::Wire::fake(),
+        command: whole[4..16].try_into().unwrap(),
+        payload: whole[24..].to_vec(),
+    };
+    Ok(frame.decode().payload().clone())
 }
 
 /// Next message `keep` accepts. Every message passed over is returned too.
@@ -114,7 +121,10 @@ async fn v1_handshake_split(
 ) -> TcpStream {
     let mut s = TcpStream::connect(v1_bind).await.unwrap();
     let ours = s.local_addr().unwrap();
-    let version = v1_frame(Magic::REGTEST, v1_version(v1_bind, ours, version));
+    let version = v1_frame(
+        rbitcoin_net::codec::Wire::fake().magic,
+        v1_version(v1_bind, ours, version),
+    );
     let mut from = 0;
     for &cut in cuts {
         s.write_all(&version[from..cut]).await.unwrap();
@@ -123,9 +133,12 @@ async fn v1_handshake_split(
     }
     s.write_all(&version[from..]).await.unwrap();
     for feature in features {
-        s.write_all(&v1_frame(Magic::REGTEST, feature.clone()))
-            .await
-            .unwrap();
+        s.write_all(&v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            feature.clone(),
+        ))
+        .await
+        .unwrap();
     }
     let (theirs, _) = v1_until(&mut s, |m| matches!(m, NetworkMessage::Version(_))).await;
     let NetworkMessage::Version(theirs) = theirs else {
@@ -139,9 +152,12 @@ async fn v1_handshake_split(
             .all(|m| matches!(m, NetworkMessage::WtxidRelay | NetworkMessage::SendAddrV2)),
         "{between:?}"
     );
-    s.write_all(&v1_frame(Magic::REGTEST, NetworkMessage::Verack))
-        .await
-        .unwrap();
+    s.write_all(&v1_frame(
+        rbitcoin_net::codec::Wire::fake().magic,
+        NetworkMessage::Verack,
+    ))
+    .await
+    .unwrap();
     s
 }
 
@@ -155,7 +171,7 @@ async fn p2p_v1_wallet_sync_listener() {
         let mut node = rbitcoin_net::P2PNode::start_with_agent(
             "127.0.0.1:0".parse().unwrap(),
             q,
-            ChainParams::regtest(),
+            ChainParams::fake(),
             Milestone::NONE,
             "/rbitcoin:test/".into(),
             rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -179,7 +195,7 @@ async fn p2p_v1_wallet_sync_listener() {
         let ours = primary.local_addr().unwrap();
         primary
             .write_all(&v1_frame(
-                Magic::REGTEST,
+                rbitcoin_net::codec::Wire::fake().magic,
                 v1_version(node.local_addr, ours, 70016),
             ))
             .await
@@ -190,7 +206,10 @@ async fn p2p_v1_wallet_sync_listener() {
         let mut wallet = v1_handshake_split(v1_bind, &[20, 34], 70016, &[]).await;
         let (pong, _) = {
             wallet
-                .write_all(&v1_frame(Magic::REGTEST, NetworkMessage::Ping(7)))
+                .write_all(&v1_frame(
+                    rbitcoin_net::codec::Wire::fake().magic,
+                    NetworkMessage::Ping(7),
+                ))
                 .await
                 .unwrap();
             v1_until(&mut wallet, |m| matches!(m, NetworkMessage::Pong(_))).await
@@ -220,7 +239,7 @@ async fn p2p_v1_wallet_sync_listener() {
             payload: vec![7, 7],
         };
         wallet
-            .write_all(&v1_frame(Magic::REGTEST, made_up))
+            .write_all(&v1_frame(rbitcoin_net::codec::Wire::fake().magic, made_up))
             .await
             .unwrap();
         v1_ping(&mut wallet, 10).await;
@@ -235,11 +254,17 @@ async fn p2p_v1_wallet_sync_listener() {
         assert_eq!(recv.get("*other*").copied(), Some(24 + 2), "{recv:?}");
 
         // A bad checksum drops that message only. The next one is answered.
-        let mut bad = v1_frame(Magic::REGTEST, NetworkMessage::Ping(8));
+        let mut bad = v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            NetworkMessage::Ping(8),
+        );
         bad[20] ^= 0xff;
         wallet.write_all(&bad).await.unwrap();
         wallet
-            .write_all(&v1_frame(Magic::REGTEST, NetworkMessage::Ping(9)))
+            .write_all(&v1_frame(
+                rbitcoin_net::codec::Wire::fake().magic,
+                NetworkMessage::Ping(9),
+            ))
             .await
             .unwrap();
         let (pong, skipped) = v1_until(&mut wallet, |m| matches!(m, NetworkMessage::Pong(_))).await;
@@ -270,7 +295,7 @@ async fn p2p_v1_wallet_sync_listener() {
         );
         wallet
             .write_all(&v1_frame(
-                Magic::REGTEST,
+                rbitcoin_net::codec::Wire::fake().magic,
                 NetworkMessage::GetData(vec![Inventory::WitnessBlock(hash)]),
             ))
             .await
@@ -298,7 +323,10 @@ async fn p2p_v1_wallet_sync_listener() {
 
         // A length past MAX_PROTOCOL_MESSAGE_LENGTH ends the session before any payload.
         let mut big = v1_handshake(v1_bind).await;
-        let mut head = v1_frame(Magic::REGTEST, NetworkMessage::Ping(11));
+        let mut head = v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            NetworkMessage::Ping(11),
+        );
         head.truncate(24);
         let over = rbitcoin_net::codec::MAX_PROTOCOL_MESSAGE_LENGTH + 1;
         head[16..20].copy_from_slice(&u32::try_from(over).unwrap().to_le_bytes());
@@ -307,7 +335,10 @@ async fn p2p_v1_wallet_sync_listener() {
 
         // A command with a control byte ends the session.
         let mut junk = v1_handshake(v1_bind).await;
-        let mut frame = v1_frame(Magic::REGTEST, NetworkMessage::Ping(12));
+        let mut frame = v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            NetworkMessage::Ping(12),
+        );
         frame[4] = 0x01;
         junk.write_all(&frame).await.unwrap();
         closed(&mut junk).await;
@@ -315,7 +346,10 @@ async fn p2p_v1_wallet_sync_listener() {
         // Dropped frames count like v2 decoys: a flood of them ends the
         // session, noban or not.
         let mut flood = v1_handshake(v1_bind).await;
-        let mut empty = v1_frame(Magic::REGTEST, NetworkMessage::Ping(13));
+        let mut empty = v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            NetworkMessage::Ping(13),
+        );
         empty.truncate(24);
         empty[16..24].fill(0);
         let burst: Vec<u8> = empty.iter().copied().cycle().take(24 * 9_000).collect();
@@ -324,7 +358,7 @@ async fn p2p_v1_wallet_sync_listener() {
 
         let unknown_frame = |cmd: &'static str, payload: Vec<u8>| {
             v1_frame(
-                Magic::REGTEST,
+                rbitcoin_net::codec::Wire::fake().magic,
                 NetworkMessage::Unknown {
                     command: bitcoin::p2p::message::CommandString::try_from_static(cmd).expect(cmd),
                     payload,
@@ -341,7 +375,10 @@ async fn p2p_v1_wallet_sync_listener() {
         let mut early = TcpStream::connect(v1_bind).await.unwrap();
         let ours = early.local_addr().unwrap();
         early
-            .write_all(&v1_frame(Magic::REGTEST, v1_version(v1_bind, ours, 70016)))
+            .write_all(&v1_frame(
+                rbitcoin_net::codec::Wire::fake().magic,
+                v1_version(v1_bind, ours, 70016),
+            ))
             .await
             .unwrap();
         let (theirs, _) = v1_until(&mut early, |m| matches!(m, NetworkMessage::Version(_))).await;
@@ -363,7 +400,7 @@ async fn p2p_v1_wallet_sync_listener() {
             NetworkMessage::Ping(77),
         ] {
             early
-                .write_all(&v1_frame(Magic::REGTEST, msg))
+                .write_all(&v1_frame(rbitcoin_net::codec::Wire::fake().magic, msg))
                 .await
                 .unwrap();
         }
@@ -390,7 +427,7 @@ async fn p2p_v1_wallet_sync_listener() {
         let quiet_q = Query::open_or_create_tiny(quiet_dir.path().join("store")).unwrap();
         let mut quiet = rbitcoin_net::P2PNode::start_outbound_only(
             quiet_q,
-            ChainParams::regtest(),
+            ChainParams::fake(),
             Milestone::NONE,
             "/rbitcoin:test/".into(),
             rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -409,9 +446,12 @@ async fn p2p_v1_wallet_sync_listener() {
             .push(parse_whitebind(&format!("v1,noban@{only}")).unwrap());
         quiet.peers.set_net_perms(perms);
         let mut kept = v1_handshake(only).await;
-        kept.write_all(&v1_frame(Magic::REGTEST, NetworkMessage::Ping(14)))
-            .await
-            .unwrap();
+        kept.write_all(&v1_frame(
+            rbitcoin_net::codec::Wire::fake().magic,
+            NetworkMessage::Ping(14),
+        ))
+        .await
+        .unwrap();
         let (pong, _) = v1_until(&mut kept, |m| matches!(m, NetworkMessage::Pong(_))).await;
         assert!(matches!(pong, NetworkMessage::Pong(14)), "{pong:?}");
     };
@@ -423,9 +463,12 @@ async fn p2p_v1_wallet_sync_listener() {
 /// A pong for `nonce` proves the session loop runs, and so hears mempool
 /// announces.
 async fn v1_ping(s: &mut TcpStream, nonce: u64) {
-    s.write_all(&v1_frame(Magic::REGTEST, NetworkMessage::Ping(nonce)))
-        .await
-        .unwrap();
+    s.write_all(&v1_frame(
+        rbitcoin_net::codec::Wire::fake().magic,
+        NetworkMessage::Ping(nonce),
+    ))
+    .await
+    .unwrap();
     let (pong, _) = v1_until(s, |m| matches!(m, NetworkMessage::Pong(_))).await;
     assert!(
         matches!(pong, NetworkMessage::Pong(n) if n == nonce),
@@ -453,7 +496,7 @@ async fn v1_tx_inv(s: &mut TcpStream, tx: &bitcoin::Transaction) -> Vec<Inventor
 
 async fn v1_getdata_tx(s: &mut TcpStream, item: Inventory) -> bitcoin::Transaction {
     s.write_all(&v1_frame(
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake().magic,
         NetworkMessage::GetData(vec![item]),
     ))
     .await
@@ -485,7 +528,7 @@ async fn p2p_v1_tx_inv_follows_wtxidrelay() {
         let mut node = rbitcoin_net::P2PNode::start_with_agent(
             "127.0.0.1:0".parse().unwrap(),
             q,
-            ChainParams::regtest(),
+            ChainParams::fake(),
             Milestone::NONE,
             "/rbitcoin:test/".into(),
             rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -590,7 +633,7 @@ async fn p2p_v1_tx_inv_follows_wtxidrelay() {
 
 fn v1_len_head(len: u32) -> Vec<u8> {
     let mut head = Vec::with_capacity(24);
-    head.extend_from_slice(&Magic::REGTEST.to_bytes());
+    head.extend_from_slice(&rbitcoin_net::codec::Wire::fake().magic.to_bytes());
     head.extend_from_slice(&rbitcoin_net::v2::command_to_12("ping"));
     head.extend_from_slice(&len.to_le_bytes());
     head.extend_from_slice(&[0u8; 4]);
@@ -608,7 +651,7 @@ async fn v1_reader_accepts_max_payload_and_rejects_one_past() {
     let over = v1_len_head((MAX_PROTOCOL_MESSAGE_LENGTH + 1) as u32);
     let mut reader = V1Reader::new(over.as_slice());
     match reader
-        .read_frame(Magic::REGTEST, |_| Ok(()))
+        .read_frame(&rbitcoin_net::codec::Wire::fake(), |_| Ok(()))
         .await
         .unwrap_err()
     {
@@ -618,7 +661,10 @@ async fn v1_reader_accepts_max_payload_and_rejects_one_past() {
 
     let at = v1_len_head(MAX_PROTOCOL_MESSAGE_LENGTH as u32);
     let mut reader = V1Reader::new(at.as_slice());
-    if let Err(NetError::MessageTooLarge(_)) = reader.read_frame(Magic::REGTEST, |_| Ok(())).await {
+    if let Err(NetError::MessageTooLarge(_)) = reader
+        .read_frame(&rbitcoin_net::codec::Wire::fake(), |_| Ok(()))
+        .await
+    {
         panic!("a payload at the cap must be read")
     }
 }

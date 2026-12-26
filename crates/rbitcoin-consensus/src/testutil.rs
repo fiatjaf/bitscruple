@@ -103,7 +103,7 @@ pub fn seal_merkle(block: &mut Block) {
         .unwrap_or(TxMerkleNode::from_byte_array([0u8; 32]));
 }
 
-/// Regtest genesis block.
+/// The genesis block of every chain: Bitcoin's.
 pub fn regtest_genesis() -> Block {
     bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest)
 }

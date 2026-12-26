@@ -40,10 +40,6 @@ fn block_reject_reason_bip113_and_bip112_needles() {
         "bad-cb-missing"
     );
     assert_eq!(
-        block_reject_reason(&ConsensusError::BadBlock("coinbase excess value")),
-        "bad-cb-amount"
-    );
-    assert_eq!(
         block_reject_reason(&ConsensusError::BadTx("no inputs")),
         "bad-txns-vin-empty"
     );
@@ -123,8 +119,6 @@ fn trust_reason_class() {
         ConsensusError::BadBlock("bip34 height encoding"),
         ConsensusError::BadBlock("bip34 coinbase script empty"),
         ConsensusError::BadBlock("bad-blk-sigops"),
-        ConsensusError::BadBlock("coinbase excess value"),
-        ConsensusError::BadBlock("bad-cb-amount"),
         ConsensusError::BadTx("not final"),
         ConsensusError::BadTx("bad-txns-nonfinal"),
         ConsensusError::BadTx("coinbase immature"),
@@ -149,6 +143,9 @@ fn trust_reason_class() {
         ConsensusError::BadTx("in < out"),
         ConsensusError::BadBlock("duplicate txid"),
         ConsensusError::BadBlock("no transactions"),
+        ConsensusError::BadBlock("bad-cb-amount"),
+        ConsensusError::BadBlock("bad-cb-deposits"),
+        ConsensusError::BadBlock("bad-txns-pegout"),
     ];
     for err in &apply {
         let reason = block_reject_reason(err);

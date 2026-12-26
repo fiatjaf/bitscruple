@@ -4,17 +4,18 @@ use bitcoin::address::Address;
 use bitcoin::{CompactTarget, Network, ScriptBuf, Target};
 use rbitcoin_consensus::sidechain::{
     deposit_destination, deposit_script, next_bits, withdrawal, withdrawal_script, MainRef,
-    SidechainParams, BLOCK_TIME_SECS, HALF_LIFE_SECS,
+    DEFAULT_BLOCK_TIME_SECS as BLOCK_TIME, HALF_LIFE_BLOCKS,
 };
 
-const SPACING: i64 = BLOCK_TIME_SECS as i64;
+const SPACING: i64 = BLOCK_TIME as i64;
+const HALF_LIFE_SECS: i64 = HALF_LIFE_BLOCKS * SPACING;
 
-fn params() -> SidechainParams {
-    SidechainParams {
-        magic: *b"test",
-        initial_bits: CompactTarget::from_consensus(0x1e0f_ffff),
-        max_bits: CompactTarget::from_consensus(0x1f7f_ffff),
-    }
+fn initial_bits() -> CompactTarget {
+    CompactTarget::from_consensus(0x1e0f_ffff)
+}
+
+fn max_bits() -> CompactTarget {
+    CompactTarget::from_consensus(0x1f7f_ffff)
 }
 
 fn ratio(new: CompactTarget, old: CompactTarget) -> f64 {
@@ -23,9 +24,8 @@ fn ratio(new: CompactTarget, old: CompactTarget) -> f64 {
 
 #[test]
 fn difficulty_follows_the_solve_time() {
-    let params = params();
-    let bits = params.initial_bits;
-    assert_eq!(next_bits(&params, bits, SPACING), bits);
+    let bits = initial_bits();
+    assert_eq!(next_bits(BLOCK_TIME, max_bits(), bits, SPACING), bits);
     for (late, expected) in [
         (HALF_LIFE_SECS, 2.0),
         (-HALF_LIFE_SECS, 0.5),
@@ -33,7 +33,7 @@ fn difficulty_follows_the_solve_time() {
         (3 * HALF_LIFE_SECS, 8.0),
         (-10 * HALF_LIFE_SECS, 1.0 / 1024.0),
     ] {
-        let next = next_bits(&params, bits, SPACING + late);
+        let next = next_bits(BLOCK_TIME, max_bits(), bits, SPACING + late);
         let got = ratio(next, bits);
         assert!((got / expected - 1.0).abs() < 1e-3, "{late}: {got}");
     }
@@ -41,33 +41,31 @@ fn difficulty_follows_the_solve_time() {
 
 #[test]
 fn difficulty_stays_in_range() {
-    let params = params();
     for solve_time in [i64::from(u32::MAX), 1 << 40] {
-        let bits = next_bits(&params, params.initial_bits, solve_time);
-        assert_eq!(bits, params.max_bits);
+        let bits = next_bits(BLOCK_TIME, max_bits(), initial_bits(), solve_time);
+        assert_eq!(bits, max_bits());
     }
-    let mut bits = params.initial_bits;
+    let mut bits = initial_bits();
     for _ in 0..50 {
-        bits = next_bits(&params, bits, -i64::from(u32::MAX));
+        bits = next_bits(BLOCK_TIME, max_bits(), bits, -i64::from(u32::MAX));
         assert_ne!(Target::from_compact(bits), Target::ZERO);
     }
     // And it recovers from there.
     for _ in 0..50 {
-        bits = next_bits(&params, bits, i64::from(u32::MAX));
+        bits = next_bits(BLOCK_TIME, max_bits(), bits, i64::from(u32::MAX));
     }
-    assert_eq!(bits, params.max_bits);
+    assert_eq!(bits, max_bits());
 }
 
 /// A block with a false timestamp only borrows from the next one.
 #[test]
 fn false_timestamps_cancel_out() {
-    let params = params();
-    let honest = (0..20).fold(params.initial_bits, |bits, _| {
-        next_bits(&params, bits, SPACING)
+    let honest = (0..20).fold(initial_bits(), |bits, _| {
+        next_bits(BLOCK_TIME, max_bits(), bits, SPACING)
     });
-    let lying = (0..20).fold(params.initial_bits, |bits, i| {
+    let lying = (0..20).fold(initial_bits(), |bits, i| {
         let lie = if i % 2 == 0 { 7_000 } else { -7_000 };
-        next_bits(&params, bits, SPACING + lie)
+        next_bits(BLOCK_TIME, max_bits(), bits, SPACING + lie)
     });
     let drift = ratio(lying, honest);
     assert!((drift - 1.0).abs() < 1e-2, "{drift}");
@@ -137,35 +135,25 @@ fn withdrawal_is_an_op_return_with_the_scruple_address() {
 #[test]
 fn segwit_addresses_have_their_own_prefix() {
     use rbitcoin_consensus::address::{decode, encode, AddressError};
-    let mainnet = [
+    for address in [
         "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u",
         "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2",
         "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
-    ];
-    for address in mainnet {
-        let script = decode(address, Network::Bitcoin).unwrap();
-        assert_eq!(encode(&script, Network::Bitcoin).unwrap(), address);
-        let other = encode(&script, Network::Regtest).unwrap();
-        assert_ne!(other, address);
-        assert_eq!(decode(&other, Network::Regtest), Ok(script));
-        let wrong = Err(AddressError::WrongNetwork);
-        assert_eq!(decode(address, Network::Regtest), wrong);
-        assert_eq!(decode(&other, Network::Bitcoin), wrong);
+    ] {
+        let script = decode(address).unwrap();
+        assert_eq!(encode(&script).unwrap(), address);
     }
     let taproot = ScriptBuf::from_bytes([&[0x51, 0x20], &[7u8; 32][..]].concat());
-    for (network, prefix) in [(Network::Bitcoin, "bs1p"), (Network::Regtest, "bsrt1p")] {
-        let address = encode(&taproot, network).unwrap();
-        assert!(address.starts_with(prefix), "{address}");
-        assert_eq!(decode(&address, network), Ok(taproot.clone()));
-        assert_eq!(
-            decode(&address.to_uppercase(), network),
-            Ok(taproot.clone())
-        );
-    }
-    // The same script on Bitcoin.
-    let bitcoin = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
-    for network in [Network::Bitcoin, Network::Regtest] {
-        assert_eq!(decode(bitcoin, network), Err(AddressError::WrongNetwork));
+    let address = encode(&taproot).unwrap();
+    assert!(address.starts_with("bs1p"), "{address}");
+    assert_eq!(decode(&address), Ok(taproot.clone()));
+    assert_eq!(decode(&address.to_uppercase()), Ok(taproot));
+    // The same script on Bitcoin, and an address of its test networks.
+    for other in [
+        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+        "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn",
+    ] {
+        assert_eq!(decode(other), Err(AddressError::WrongNetwork), "{other}");
     }
     for invalid in [
         "",
@@ -173,21 +161,15 @@ fn segwit_addresses_have_their_own_prefix() {
         "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
         "hello",
     ] {
-        assert_eq!(
-            decode(invalid, Network::Bitcoin),
-            Err(AddressError::Invalid)
-        );
+        assert_eq!(decode(invalid), Err(AddressError::Invalid));
     }
-    assert_eq!(
-        encode(&withdrawal_script(1, &[7; 32]), Network::Bitcoin),
-        None
-    );
+    assert_eq!(encode(&withdrawal_script(1, &[7; 32])), None);
 }
 
 #[test]
 fn main_ref_follows_the_height_in_the_coinbase() {
     use bitcoin::blockdata::constants::genesis_block;
-    let mut block = genesis_block(Network::Regtest);
+    let mut block = genesis_block(Network::Bitcoin);
     assert_eq!(MainRef::of(&block), None);
     let main_ref = MainRef {
         height: 123_456,
@@ -199,5 +181,22 @@ fn main_ref_follows_the_height_in_the_coinbase() {
         script.extend([9; 20]);
         block.txdata[0].input[0].script_sig = ScriptBuf::from_bytes(script);
         assert_eq!(MainRef::of(&block), Some(main_ref), "{height}");
+    }
+}
+
+#[test]
+fn the_block_time_scales_the_difficulty_rule() {
+    let bits = initial_bits();
+    for block_time in [1, 30, BLOCK_TIME] {
+        let time = i64::from(block_time);
+        let next = |solve_time| next_bits(block_time, max_bits(), bits, solve_time);
+        assert_eq!(next(time), bits, "{block_time}");
+        // As late as 36 blocks take: twice as easy, however long that is.
+        assert_eq!(
+            next(time + HALF_LIFE_BLOCKS * time),
+            next_bits(BLOCK_TIME, max_bits(), bits, SPACING + HALF_LIFE_SECS),
+            "{block_time}"
+        );
+        assert_ne!(next(0), bits, "{block_time}");
     }
 }

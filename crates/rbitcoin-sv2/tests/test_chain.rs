@@ -44,7 +44,7 @@ pub(crate) struct TestChain {
 /// Regtest chain padded to `100 + spendable` with an attached relaying mempool.
 /// The node clock is wall time, so the stale tip keeps `in_ibd()` true.
 pub(crate) fn padded_chain(label: &str, spendable: u32) -> TestChain {
-    padded_chain_with(label, 100 + spendable, ChainParams::regtest())
+    padded_chain_with(label, 100 + spendable, ChainParams::fake())
 }
 
 /// [`padded_chain`] to height `tip` under `params`, which must accept the
@@ -56,7 +56,7 @@ pub(crate) fn padded_chain_with(label: &str, tip: u32, params: ChainParams) -> T
 /// A padded regtest chain whose attached pool has not started maintenance, so
 /// it has no recorded stripped tip yet.
 pub(crate) fn unmaintained_regtest(label: &str) -> TestChain {
-    padded_chain_builder(label, 100, ChainParams::regtest(), false)
+    padded_chain_builder(label, 100, ChainParams::fake(), false)
 }
 
 fn padded_chain_builder(

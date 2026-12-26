@@ -61,7 +61,7 @@ fn opt_in_if<R>(trust: bool, body: impl FnOnce() -> R) -> R {
 #[test]
 fn trust_peer_script_above_milestone() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-script");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -175,26 +175,23 @@ fn trust_peer_script_above_milestone() {
         check_block.header.time + 600,
     );
     capture_logs(true);
-    opt_in(|| accept_and_connect_block(&q, &params, Height(two_h), &two, ms_check))
-        .expect("script and subsidy faults both apply");
-    let both = log_text();
-    let two_hash = two.block_hash();
-    let two_needle = format!("trust-peer: applied block {two_hash} height {two_h}:");
-    assert_eq!(
-        both.matches(&two_needle).count(),
-        2,
-        "two warnable faults, two lines: {both}"
+    let err = opt_in(|| accept_and_connect_block(&q, &params, Height(two_h), &two, ms_check))
+        .expect_err("coins without a deposit stay invalid");
+    assert_eq!(err.to_string(), "bad block: bad-cb-amount");
+    let not_applied = format!(
+        "trust-peer: not applied block {} height {two_h}:",
+        two.block_hash()
     );
-    assert!(both.contains("block-script-verify-flag-failed"), "{both}");
-    assert!(both.contains("bad-cb-amount"), "{both}");
-    assert_eq!(q.tip_height(), Some(Height(two_h)));
+    let both = log_text();
+    assert!(both.contains(&not_applied), "{both}");
+    assert_eq!(q.tip_height(), Some(Height(check_h)));
     capture_logs(false);
 }
 
 #[test]
 fn trust_peer_missing_prevout_not_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-missing");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -255,7 +252,7 @@ fn trust_peer_missing_prevout_not_applied() {
 #[test]
 fn trust_peer_script_then_spent_input_is_not_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-script-spent");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -343,7 +340,7 @@ fn connect_staged(
 fn trust_peer_staged_two_scripts() {
     use bitcoin::WPubkeyHash;
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-staged");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -440,13 +437,13 @@ fn trust_peer_load_warn_is_quiet_until_write() {
         confirm_write_phase, ScriptPreverified,
     };
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-load-quiet");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
-    let subsidy = rbitcoin_consensus::block_subsidy(2, &params) as u64;
-    let block = same_block_coinbase_spend(&b1, 2, subsidy + 1, subsidy + 1);
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
+    let block = same_block_coinbase_spend(&b1, 2, subsidy, subsidy);
     let hash = block.block_hash();
     q.set_trust_peer(true);
     let ms = Milestone::NONE;
@@ -479,7 +476,6 @@ fn trust_peer_load_warn_is_quiet_until_write() {
     let on = log_text();
     let needle = format!("trust-peer: applied block {hash} height 2:");
     assert!(on.contains("bad-txns-premature-spend-of-coinbase"), "{on}");
-    assert!(on.contains("bad-cb-amount"), "{on}");
     assert!(on.contains(&needle), "{on}");
     capture_logs(false);
 }
@@ -492,7 +488,7 @@ fn trust_peer_lookup_sigops_is_quiet_until_write() {
         confirm_write_phase, ScriptPreverified,
     };
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-sigops-quiet");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let mut block = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -535,12 +531,12 @@ fn trust_peer_lookup_sigops_is_quiet_until_write() {
 #[test]
 fn trust_peer_same_block_coinbase_keeps_subsidy() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-cb");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
-    let subsidy = rbitcoin_consensus::block_subsidy(2, &params) as u64;
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
     let cb_value = subsidy + 1;
     let block = same_block_coinbase_spend(&b1, 2, cb_value, cb_value);
     capture_logs(false);
@@ -557,17 +553,19 @@ fn trust_peer_same_block_coinbase_keeps_subsidy() {
 
     q.set_trust_peer(true);
     capture_logs(true);
+    let err = opt_in(|| accept_and_connect_block(&q, &params, Height(2), &block, Milestone::NONE))
+        .expect_err("waived coinbase spend still checks the coinbase value");
+    assert!(err.to_string().contains("bad-cb-amount"), "{err}");
+    assert_eq!(q.tip_height(), Some(Height(1)));
+
+    let block = same_block_coinbase_spend(&b1, 2, subsidy, subsidy);
+    capture_logs(true);
     opt_in(|| accept_and_connect_block(&q, &params, Height(2), &block, Milestone::NONE))
-        .expect("waived coinbase spend still checks subsidy");
+        .expect("waived coinbase spend");
     let on = log_text();
-    let hash = block.block_hash();
-    let needle = format!("trust-peer: applied block {hash} height 2:");
+    let needle = format!("trust-peer: applied block {} height 2:", block.block_hash());
     assert!(on.contains("bad-txns-premature-spend-of-coinbase"), "{on}");
-    assert!(on.contains("bad-cb-amount"), "{on}");
-    assert!(
-        on.matches(&needle).count() >= 2,
-        "premature and subsidy are both lines: {on}"
-    );
+    assert!(on.contains(&needle), "{on}");
     assert_eq!(q.tip_height(), Some(Height(2)));
     let fees = q
         .block_txstat_rows(Height(2))
@@ -584,12 +582,12 @@ fn trust_peer_same_block_coinbase_keeps_subsidy() {
 #[test]
 fn trust_peer_same_block_coinbase_inflation_is_not_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-cb-inflate");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
-    let subsidy = rbitcoin_consensus::block_subsidy(2, &params) as u64;
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
     let block = same_block_coinbase_spend(&b1, 2, subsidy, subsidy + 1);
     capture_logs(false);
     capture_logs(true);
@@ -618,7 +616,7 @@ fn trust_peer_same_block_coinbase_inflation_is_not_applied() {
 #[test]
 fn trust_peer_bip30_overwrite_is_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-bip30");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -653,7 +651,7 @@ fn trust_peer_bip30_overwrite_is_applied() {
 #[test]
 fn trust_peer_merkle_mismatch_is_not_applied() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-merkle");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -692,16 +690,16 @@ fn trust_peer_merkle_mismatch_is_not_applied() {
 }
 
 /// A child that burns the forwarded coinbase must not turn that value into a
-/// fee. Otherwise subsidy+fee covers the excess coinbase.
+/// fee. Otherwise that fee covers the excess coinbase.
 #[test]
 fn trust_peer_forwarded_coinbase_is_not_a_fee() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("trust-peer-cb-fwd");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
     accept_and_connect_block(&q, &params, Height(1), &b1, Milestone::NONE).unwrap();
-    let subsidy = rbitcoin_consensus::block_subsidy(2, &params) as u64;
+    let subsidy = rbitcoin_consensus::FAKE_DEPOSIT;
     let excess = 1_000u64;
     let cb_value = subsidy + excess;
     let mut block = mine_empty_regtest(b1.block_hash(), b1.header.time + 600, 2);
@@ -721,25 +719,10 @@ fn trust_peer_forwarded_coinbase_is_not_a_fee() {
     capture_logs(false);
     capture_logs(true);
     q.set_trust_peer(true);
-    opt_in(|| accept_and_connect_block(&q, &params, Height(2), &block, Milestone::NONE))
-        .expect("forwarded coinbase still connects");
-    let on = log_text();
-    let hash = block.block_hash();
-    let needle = format!("trust-peer: applied block {hash} height 2:");
-    assert!(on.contains("bad-txns-premature-spend-of-coinbase"), "{on}");
-    assert!(
-        on.contains("bad-cb-amount"),
-        "burning the forward must not pay the excess: {on}"
-    );
-    assert!(on.contains(&needle), "{on}");
-    let fees = q
-        .block_txstat_rows(Height(2))
-        .unwrap()
-        .expect("txstat")
-        .rows
-        .expect("stamped fees");
-    assert_eq!(fees[0].0, 0, "direct spend fee: {fees:?}");
-    assert_eq!(fees[1].0, 0, "child must not fee the coinbase: {fees:?}");
+    let err = opt_in(|| accept_and_connect_block(&q, &params, Height(2), &block, Milestone::NONE))
+        .expect_err("burning the forward must not pay the excess");
+    assert!(err.to_string().contains("bad-cb-amount"), "{err}");
+    assert_eq!(q.tip_height(), Some(Height(1)));
     capture_logs(false);
 }
 
@@ -757,7 +740,7 @@ fn loaded_two_bad_scripts(
         confirm_wire_load_from_plan, confirm_wire_lookup_stamp, ScriptPreverified,
     };
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -843,7 +826,7 @@ fn loaded_clean_height1(
         confirm_wire_load_from_plan, confirm_wire_lookup_stamp, ScriptPreverified,
     };
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let mut b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -864,7 +847,7 @@ fn write_script_ok(
     q: &rbitcoin_query::Query,
     batch: rbitcoin_query::confirm_run::ScriptOkBatch,
 ) -> Result<Vec<rbitcoin_primitives::Fk>, rbitcoin_query::ConfirmError> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     opt_in(|| rbitcoin_query::confirm_run::confirm_write_phase(q, &params, Milestone::NONE, batch))
 }
 

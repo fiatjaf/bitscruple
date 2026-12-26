@@ -4,8 +4,8 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
 
+use rbitcoin_consensus::ChainParams;
 use rbitcoin_node::{NodeConfig, NodeError};
-use rbitcoin_primitives::Network;
 use serde_json::json;
 use tokio::task::JoinHandle;
 
@@ -17,14 +17,13 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Captured `(level, line)` entries from one `run_p2p` run.
 pub type RunLogs = Vec<(rbitcoin_log::Level, String)>;
 
-/// Default tiny-head regtest [`NodeConfig`] with ephemeral P2P bind and seeds off.
+/// Default tiny-head [`NodeConfig`] with ephemeral P2P bind.
 pub fn regtest_node_cfg(datadir: &Path) -> NodeConfig {
     let mut cfg = NodeConfig::default()
         .with_datadir(datadir)
-        .with_network(Network::Regtest)
+        .with_test_chain(ChainParams::fake())
         .with_tiny_heads()
         .with_p2p_listen(any_port());
-    cfg.listen.use_seeds = false;
     cfg.listen.connect.clear();
     cfg
 }

@@ -92,7 +92,7 @@ async fn blindbit_v1_routes_serve_the_thin_tweak_index() {
     std::fs::create_dir_all(&mp_dir).unwrap();
     let hub = rbitcoin_net::MempoolHub::open(&mp_dir, Arc::clone(&q)).unwrap();
     hub.set_relay_enabled(true);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), Some(Arc::clone(&hub)))
         .await
         .expect("listen");
@@ -112,7 +112,7 @@ async fn blindbit_v1_routes_serve_the_thin_tweak_index() {
     let tweak_hex = rbitcoin_primitives::hex_encode(tweak);
 
     let info = get_json("/info").await;
-    assert_eq!(info["network"], "regtest", "a Core chain name, as spdk parses it");
+    assert_eq!(info["network"], "main", "a Core chain name, as spdk parses it");
     assert_eq!(info["height"], 2);
     assert_eq!(info["tweaks_only"], false);
     assert_eq!(get_json("/block-height").await, json!({ "block_height": 2 }));
@@ -337,7 +337,7 @@ async fn blindbit_v1_routes_need_the_tweak_index() {
     let (_dir, q) = temp_query("blindbit-v1-off");
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None)
         .await
         .expect("listen");
@@ -393,7 +393,7 @@ async fn blindbit_v1_routes_before_and_below_the_index() {
     let (h3, cb3) = coinbase(3, fk2, Some(h2.hash));
     q.connect_block(Height(3), &h3, &[cb3]).unwrap();
 
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), None)
         .await
         .expect("listen");
@@ -466,7 +466,7 @@ async fn blindbit_v1_routes_share_one_inflight_limit() {
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     let fk0 = q.connect_block(Height(0), &h0, &[cb0]).unwrap();
     q.put_sp_tweaks_block(Height(0), fk0, &[None]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.blindbit_max_inflight = MAX;
     // One listener slot beyond what BlindBit can hold.
     cfg.limits.max_connections = MAX + 1;
@@ -619,7 +619,7 @@ async fn stalled_forward_tx_body_holds_no_blindbit_permit() {
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     let fk0 = q.connect_block(Height(0), &h0, &[cb0]).unwrap();
     q.put_sp_tweaks_block(Height(0), fk0, &[None]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.blindbit_max_inflight = 1;
     let handle = run_esplora(cfg, Arc::new(q), None)
         .await
@@ -655,7 +655,7 @@ async fn dropped_blindbit_waiter_clears_waiting() {
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     let fk0 = q.connect_block(Height(0), &h0, &[cb0]).unwrap();
     q.put_sp_tweaks_block(Height(0), fk0, &[None]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.blindbit_max_inflight = 1;
     cfg.limits.max_connections = 2;
     // The held ask waits on the one store permit the test holds, inside its
@@ -752,7 +752,7 @@ async fn blindbit_forward_tx_holds_its_permit_through_the_admit() {
     let mp_dir = dir.join("mp");
     std::fs::create_dir_all(&mp_dir).unwrap();
     let hub = rbitcoin_net::MempoolHub::open(&mp_dir, Arc::clone(&q)).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.blindbit_max_inflight = 1;
     cfg.limits.idle_timeout = Duration::from_secs(1);
     let handle = run_esplora(cfg, Arc::clone(&q), Some(Arc::clone(&hub)))

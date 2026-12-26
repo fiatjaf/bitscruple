@@ -299,7 +299,7 @@ fn lan_frame(block: &bitcoin::Block) -> FramedMessage {
         0,
     );
     FramedMessage {
-        magic: bitcoin::p2p::Magic::from(bitcoin::Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command: *b"block\0\0\0\0\0\0\0",
         payload,
     }
@@ -928,7 +928,7 @@ async fn ibd_dial_of_a_connect_target_is_manual() {
     let seed = rbitcoin_net::service::P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -954,7 +954,7 @@ async fn ibd_dial_of_a_connect_target_is_manual() {
     ] {
         rbitcoin_log::capture_logs(true);
         let mut dials = Dials::new(DialEnv {
-            magic: seed.magic,
+            wire: seed.wire().clone(),
             local_addr: "127.0.0.1:0".parse().unwrap(),
             sinks: sinks.clone(),
             connect_timeout: Duration::from_secs(5),

@@ -934,12 +934,15 @@ async fn shorter_higher_work_rejected_by_the_store_is_not_fetched(
     );
 }
 
-/// Tip work below 0x65 serves nothing. The next block crosses and is served.
+/// Tip work below the floor serves nothing. The next block crosses and is served.
 fn mine_across_the_work_floor(hub: &rbitcoin_net::chain::ChainHub) {
     let height = hub.tip_height().unwrap();
     assert!(height < 49, "floor cross starts below height 49");
     hub.confirm_empty_regtest(49 - height).unwrap();
     assert_eq!(hub.tip_height(), Some(49));
+    let mut floor = hub.chain_work().unwrap().to_be_bytes();
+    floor[31] += 1;
+    hub.set_minimum_chain_work(Some(floor));
     assert!(!hub.meets_minimum_chain_work());
     let h49 = hub.tip_hash().unwrap();
     let below =
@@ -2814,7 +2817,7 @@ fn assert_getaddr_omits_own() {
 #[tokio::test]
 async fn peer_header_dos_and_self_announce() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("hdr-dos");
-    let hub = Arc::new(ChainHub::new(q, ChainParams::regtest(), Milestone::NONE));
+    let hub = Arc::new(ChainHub::new(q, ChainParams::fake(), Milestone::NONE));
     hub.ensure_genesis().unwrap();
     let peers = rbitcoin_net::peers::PeerHub::new();
 
@@ -3493,14 +3496,13 @@ async fn full_pending_below_floor_batch_answers_getheaders() {
     let (out_tx, _out_rx) = peer_out_channel();
     let mut follow = PeerFollowState::new();
     let batch = MAX_HEADERS_RESULTS as u32;
-    let mut prev = hub.tip_hash().unwrap();
+    let prev = hub.tip_hash().unwrap();
     // The next `on_headers` is the batch under test. The cap is already in the map.
     let setup = regtest_header_chain(prev, MAX_PENDING_HEADERS as u32);
     fill_pending(&mut follow, &setup);
-    prev = setup.last().unwrap().block_hash();
     assert_eq!(follow.pending_headers.len(), MAX_PENDING_HEADERS);
     peer.note_awaiting_headers();
-    let chain = regtest_header_chain(prev, batch);
+    let chain = regtest_headers_after(setup.last().unwrap(), batch);
     push(
         &hub,
         &out_tx,
@@ -3652,7 +3654,7 @@ fn regtest_headers_after(parent: &bitcoin::block::Header, n: u32) -> Vec<bitcoin
             version: bitcoin::block::Version::from_consensus(4),
             prev_blockhash: prev.block_hash(),
             merkle_root: bitcoin::TxMerkleNode::from_byte_array([0x70 ^ i as u8; 32]),
-            time: prev.time + 1,
+            time: prev.time + 600,
             bits: bitcoin::CompactTarget::from_consensus(0x207fffff),
             nonce: 0,
         };
@@ -4219,7 +4221,7 @@ async fn a_block_left_unserved_is_asked_of_the_other_announcer() {
         assert!(heartbeat_asks(hub, &second, &mut follow).await.is_empty());
 
         if silent {
-            let late = first.clock_now() + 2 * hub.params.btc.pow_target_spacing;
+            let late = first.clock_now() + 2 * 600;
             peers.set_mock_now(late);
             heartbeat_asks(hub, &first, &mut first_follow).await;
             assert!(first.stop.load(Ordering::SeqCst), "timed out");
@@ -4538,7 +4540,9 @@ async fn failure_walk_does_not_spend_the_work_walk_cache() {
     let (_dir, hub) = rbitcoin_net::chain::tiny_regtest_hub_labeled("parked-walk-split-cap");
     let hub = std::sync::Arc::new(hub);
     hub.ensure_genesis().unwrap();
+    hub.clock.set_mock(1_400_000_000);
     hub.mine(1, op_true(), vec![]).unwrap();
+    hub.clock.set_mock(1_500_000_000);
     let tip = hub.tip_header().unwrap();
     let peers = rbitcoin_net::peers::PeerHub::new();
     let peer = live_peer(&peers, 18625, 65, true);
@@ -4994,7 +4998,9 @@ async fn refused_room_for_a_batch_restores_the_pending_map() {
     let (_dir, hub) = rbitcoin_net::chain::tiny_regtest_hub_labeled("pending-no-copy-evict");
     let hub = std::sync::Arc::new(hub);
     hub.ensure_genesis().unwrap();
+    hub.clock.set_mock(1_400_000_000);
     hub.mine(1, op_true(), vec![]).unwrap();
+    hub.clock.set_mock(1_500_000_000);
     let tip = hub.tip_header().unwrap();
     let peers = rbitcoin_net::peers::PeerHub::new();
     let peer = live_peer(&peers, 18625, 65, true);

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from hashlib import sha256
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +42,8 @@ SCRUPLE_POOL = os.environ.get(
 BIN = Path(os.environ.get("BIN", ROOT / "target/debug"))
 SLOT = 1
 COIN = 100_000_000
+# Bitcoin's
+GENESIS = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
 START = time.monotonic()
 processes = []
 
@@ -166,7 +169,7 @@ class Node:
 
     def start(self):
         args = [
-            BIN / "rbitcoin-node", "--network", "regtest", "--slot", SLOT,
+            BIN / "rbitcoin-node", "--slot", SLOT, "--block-time", "10s",
             "--scruple-rpc", self.scruple.rpc, "--scruple-dir", self.scruple.dir,
             "--datadir", self.dir, "--listen", f"127.0.0.1:{self.p2p}",
             "--rpc-listen", f"127.0.0.1:{self.rpc}",
@@ -181,7 +184,7 @@ class Node:
 
     def cli(self, *args):
         """Bitcoin Core's bitcoin-cli"""
-        out = run(["bitcoin-cli", "-regtest", f"-rpcport={self.rpc}",
+        out = run(["bitcoin-cli", f"-rpcport={self.rpc}",
                    f"-rpccookiefile={self.dir / '.cookie'}", *args])  # fmt: skip
         try:
             return json.loads(out)
@@ -192,7 +195,7 @@ class Node:
         """The CLI's process, and the address it waits at for a payment"""
         with open(self.dir.parent / "pegout.log", "ab") as err:
             process = subprocess.Popen(
-                [BIN / "rbitcoin-cli", "--network", "regtest", "--datadir",
+                [BIN / "rbitcoin-cli", "--datadir",
                  self.dir, "--rpc-url", f"127.0.0.1:{self.rpc}", "pegout",
                  receiver],
                 stdout=subprocess.PIPE, stderr=err, text=True,
@@ -255,7 +258,7 @@ CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 def with_prefix(address, prefix):
     """The same bech32 address with another prefix. Others have none."""
     old, separator, data = address.rpartition("1")
-    if old not in ("bcrt", "bsrt") or not separator:
+    if old not in ("bcrt", "bs") or not separator:
         return address
 
     def polymod(prefix, values):
@@ -280,8 +283,25 @@ def with_prefix(address, prefix):
     return prefix + "1" + "".join(CHARSET[v] for v in values)
 
 
+BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
 def ours(address):
-    return with_prefix(address, "bsrt")
+    """The same address on the sidechain, which has Bitcoin's version bytes for
+    base58 addresses"""
+    if address.startswith("bcrt1"):
+        return with_prefix(address, "bs")
+    n = 0
+    for c in address:
+        n = n * 58 + BASE58.index(c)
+    old = n.to_bytes(25, "big")
+    new = bytes([{111: 0, 196: 5}[old[0]]]) + old[1:21]
+    new += sha256(sha256(new).digest()).digest()[:4]
+    n, encoded = int.from_bytes(new, "big"), ""
+    while n:
+        n, digit = divmod(n, 58)
+        encoded = BASE58[digit] + encoded
+    return "1" * (len(new) - len(new.lstrip(b"\0"))) + encoded
 
 
 def btc(sat):
@@ -342,7 +362,7 @@ def test_pool(dir):
     token.write_text(json.loads(config.read_text())["hooks"][SLOT]["token"])
     fees_address = ours("bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080")
     spawn("bitscruple-miner", [
-        BIN / "bitscruple-miner", "--network", "regtest",
+        BIN / "bitscruple-miner",
         "--rpc", f"127.0.0.1:{alice.rpc}",
         "--rpc-token-file", alice.dir / "rpc.token",
         "--address", fees_address, "--pool", f"http://{listen}",
@@ -366,7 +386,7 @@ def test_chain(dir):
     def start_miner(scruple):
         return spawn(
             "bitscruple-miner",
-            [BIN / "bitscruple-miner", "--network", "regtest",
+            [BIN / "bitscruple-miner",
              "--rpc", f"127.0.0.1:{alice.rpc}",
              "--rpc-token-file", alice.dir / "rpc.token",
              "--address", fees_address, "--scruple-rpc", scruple.rpc,
@@ -429,7 +449,7 @@ def test_chain(dir):
         bob.electrum_call("blockchain.scripthash.listunspent", scripthash))
     assert unspent["value"] == amounts["bech32"], unspent
     genesis = bob.electrum_call("server.features")["genesis_hash"]
-    assert genesis == core.cli("getblockhash", "0"), genesis
+    assert genesis == GENESIS, genesis
     stats = json.load(urlopen(
         f"http://127.0.0.1:{bob.esplora}/address/{addresses['bech32']}"))
     assert stats["chain_stats"]["funded_txo_sum"] == amounts["bech32"], stats

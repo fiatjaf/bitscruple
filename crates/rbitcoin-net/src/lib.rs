@@ -101,10 +101,9 @@ pub use ban::{
 pub use broadcast_reject::BroadcastReject;
 pub use cache::BlockCache;
 pub use chain::{AcceptOutcome, ChainHub, ChainTipInfo, TipEvent};
-pub use compact::{
-    classify_v2_cmpct_peer, cmpct_init_data_ok, shortid_map_from_txs, try_reconstruct,
-    v2_header_hashes, CmpctPeerFrame,
-};
+#[cfg(feature = "testutil")]
+pub use compact::{classify_v2_cmpct_peer, v2_header_hashes, CmpctPeerFrame};
+pub use compact::{cmpct_init_data_ok, shortid_map_from_txs, try_reconstruct};
 pub use ephemeral::spawn_isolated_broadcast_loop;
 pub use error::NetError;
 pub use eviction::{select_inbound_eviction, InboundEvictCandidate};
@@ -126,9 +125,11 @@ pub use net_permissions::{
 pub use net_totals::CountersHandle;
 pub use netaddr::{is_cjdns_ip, NetAddr, OnlyNet};
 pub use netgroup::{netgroup, netgroup_net};
+#[cfg(feature = "testutil")]
+pub use peer::V2PlainSession;
 pub use peer::{
     drain_pending_now, flush_tx_invs, force_announce_txid, local_service_flags, run_feeler_timed,
-    PendingBlocks, V2PlainSession, MAX_SERVE_BLOCKS,
+    PendingBlocks, MAX_SERVE_BLOCKS,
 };
 pub use peer_dos::DEFAULT_MAX_INBOUND;
 pub use peers::{
@@ -150,10 +151,7 @@ pub use reactor::{
 };
 #[cfg(all(debug_assertions, feature = "testutil"))]
 pub use reactor::{with_store_budget_waiters, StoreBudgetWait};
-pub use seeds::{
-    default_port, default_rpc_port, dns_seeds, resolve_dns_seeds, socks_dns_seed_dests, AddrMan,
-    PeerEntry, PeerFlags, MAX_ADDR_MAN,
-};
+pub use seeds::{AddrMan, PeerEntry, PeerFlags, MAX_ADDR_MAN};
 pub use serve_perf::{
     format_serve_perf, sample_reset_serve_perf, serve_perf_totals, ServePerfSample,
 };
@@ -170,7 +168,9 @@ pub use tx_relay::{
     MempoolTxSnapEntry, MempoolTxSnapshot, PoolOutpoint, QueryUtxoProvider, SettleWaitMeter,
     TemplateBuildSample, TxOrigin, SETTLE_WAITS, SETTLE_WAIT_MAX,
 };
-pub use v2::{encode_v2_contents, parse_v2_regtest, parse_v2_regtest_named};
+pub use v2::encode_v2_contents;
+#[cfg(feature = "testutil")]
+pub use v2::{parse_v2_regtest, parse_v2_regtest_named};
 pub use versionbits_warn::{trust_warning_line, versionbit_warning_strings};
 
 /// Default number of **live download peers** during IBD

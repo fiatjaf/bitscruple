@@ -630,7 +630,8 @@ async fn hostile_peer_session() {
     assert!(block_n > 64, "a block is not the fallback size");
     assert_eq!(
         rbitcoin_net::peers::outbound_msg_bytes(&NetworkMessage::Block(block.clone())),
-        block_n
+        block_n + 1_000,
+        "a proof may take a thousand bytes"
     );
     let v2 = NetworkMessage::AddrV2(vec![AddrV2Message {
         time: 1,
@@ -733,7 +734,7 @@ async fn script_failures_disconnect_a_relay_peer_and_policy_rejects_do_not() {
         "script-reject-score",
         0,
         &["/rbitcoin:test(script-reject)/"],
-        ChainParams::regtest(),
+        ChainParams::fake(),
     )
     .await;
     let hub = Arc::clone(&t.node.hub);
@@ -1984,7 +1985,7 @@ async fn version_user_agent_cap_journey() {
     let mut node = rbitcoin_net::P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -2043,14 +2044,14 @@ async fn version_user_agent_cap_journey() {
 
     for (len, nonce) in [(MAX_SUBVERSION_LENGTH + 1, 101u64), (1_000_000, 102)] {
         let stream = TcpStream::connect(node.local_addr).await.unwrap();
-        let (mut r, mut w, _, _) = open_v2(stream, Magic::REGTEST, false, rbitcoin_net::CountersHandle::detached()).await.unwrap();
+        let (mut r, mut w, _, _) = open_v2(stream, &rbitcoin_net::codec::Wire::fake(), false, rbitcoin_net::CountersHandle::detached()).await.unwrap();
         let ver = make_ver(node.local_addr, ua_of(len, 'a'), nonce);
         write_v2_contents(&mut w, raw_v2_version(&ver))
             .await
             .unwrap();
         let reply = tokio::time::timeout(
             Duration::from_secs(5),
-            read_v2_frame(&mut r, Magic::REGTEST),
+            read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()),
         )
         .await
         .expect("server must close on oversize user_agent");
@@ -2063,14 +2064,14 @@ async fn version_user_agent_cap_journey() {
 
     let ua_cap = ua_of(MAX_SUBVERSION_LENGTH, 'b');
     let stream = TcpStream::connect(node.local_addr).await.unwrap();
-    let (mut r, mut w, _, _) = open_v2(stream, Magic::REGTEST, false, rbitcoin_net::CountersHandle::detached()).await.unwrap();
+    let (mut r, mut w, _, _) = open_v2(stream, &rbitcoin_net::codec::Wire::fake(), false, rbitcoin_net::CountersHandle::detached()).await.unwrap();
     let ver_cap = make_ver(node.local_addr, ua_cap.clone(), 103);
     write_v2_contents(&mut w, raw_v2_version(&ver_cap))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = read_v2_frame(&mut r, Magic::REGTEST).await.unwrap();
+            let frame = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await.unwrap();
             if framed_cmd(&frame) == "verack" {
                 break;
             }
@@ -2082,11 +2083,11 @@ async fn version_user_agent_cap_journey() {
     write_v2_contents(&mut w, raw_v2_version(&pre_verack_over))
         .await
         .unwrap();
-    write_v2_msg(&mut w, NetworkMessage::Verack).await.unwrap();
-    write_v2_msg(&mut w, NetworkMessage::Ping(42)).await.unwrap();
+    write_v2_msg(&rbitcoin_net::codec::Wire::fake(),&mut w, NetworkMessage::Verack).await.unwrap();
+    write_v2_msg(&rbitcoin_net::codec::Wire::fake(),&mut w, NetworkMessage::Ping(42)).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let frame = read_v2_frame(&mut r, Magic::REGTEST).await.unwrap();
+            let frame = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await.unwrap();
             if matches!(frame.decode().payload(), NetworkMessage::Pong(42)) {
                 break;
             }
@@ -2102,12 +2103,12 @@ async fn version_user_agent_cap_journey() {
     write_v2_contents(&mut w, raw_v2_version(&ver_over))
         .await
         .unwrap();
-    write_v2_msg(&mut w, NetworkMessage::Ping(43))
+    write_v2_msg(&rbitcoin_net::codec::Wire::fake(),&mut w, NetworkMessage::Ping(43))
         .await
         .unwrap();
     let got_pong = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            match read_v2_frame(&mut r, Magic::REGTEST).await {
+            match read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await {
                 Ok(frame) => {
                     if matches!(frame.decode().payload(), NetworkMessage::Pong(43)) {
                         return true;
@@ -2131,7 +2132,7 @@ async fn version_user_agent_cap_journey() {
 
     let mut v1_conn = TcpStream::connect(v1_bind).await.unwrap();
     let v1_bytes = v1_frame(
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         *b"version\0\0\0\0\0",
         &serialize(&make_ver(v1_bind, ua_of(MAX_SUBVERSION_LENGTH + 1, 'd'), 105)),
     )
@@ -2157,10 +2158,10 @@ async fn version_user_agent_cap_journey() {
     ));
     let fake_peer = tokio::spawn(async move {
         let (srv, _) = fake_listener.accept().await.unwrap();
-        let (mut r, mut w, _, _) = open_v2(srv, Magic::REGTEST, true, rbitcoin_net::CountersHandle::detached()).await.unwrap();
-        let _ = read_v2_frame(&mut r, Magic::REGTEST).await.unwrap();
+        let (mut r, mut w, _, _) = open_v2(srv, &rbitcoin_net::codec::Wire::fake(), true, rbitcoin_net::CountersHandle::detached()).await.unwrap();
+        let _ = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await.unwrap();
         write_v2_contents(&mut w, fake_payload).await.unwrap();
-        let _ = read_v2_frame(&mut r, Magic::REGTEST).await;
+        let _ = read_v2_frame(&mut r, &rbitcoin_net::codec::Wire::fake()).await;
     });
     let out_stream = TcpStream::connect(fake_addr).await.unwrap();
     let local_out = out_stream.local_addr().unwrap();
@@ -2174,7 +2175,7 @@ async fn version_user_agent_cap_journey() {
     let out_res = connect_and_handshake_timed(
         Duration::from_secs(5),
         out_stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         local_out,
         fake_addr,
         0,

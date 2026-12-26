@@ -1861,7 +1861,7 @@ fn open_reads_each_confirmed_parent_once_for_its_spent_outputs() {
     use rbitcoin_consensus::{ChainParams, Milestone};
     use rbitcoin_store::script_hash;
     let (_store, q, cbs) = pad_cbs(2);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let rec = q
         .get_header(q.tip_header_fk().unwrap().expect("tip header"))
@@ -2138,7 +2138,7 @@ fn coinbase_read_and_resolved_prevout_tip_changes() {
     // 1. Coinbase table error, height-0 flag=false, unset vs named genesis coinbase.
     let dir = tmp();
     let q = Query::open_or_create_tiny(&dir).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     let accept = |q: &Query, height: u32, block: &bitcoin::Block| {
         accept_and_connect_block(q, &params, Height(height), block, Milestone::NONE).unwrap();
@@ -2253,7 +2253,7 @@ fn get_coin_decodes_once_and_skips_mtp_without_time_lock() {
     use rbitcoin_query::accept_and_connect_block;
     use rbitcoin_store::script_hash;
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let fk = q.tip_header_fk().unwrap().expect("tip header");
     let rec = q.get_header(fk).unwrap();
@@ -2581,7 +2581,7 @@ fn child_failure_restores_the_replaced_conflict() {
     );
     accept_and_connect_block(
         &q,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         Height(entered + 1),
         &block,
         Milestone::NONE,
@@ -3048,7 +3048,7 @@ fn purge_confirmed_drops_relay_maps() {
     use rbitcoin_store::script_hash;
 
     let (_store, q, cbs) = copy_maturity_pad(3);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let empty_dir = tmp();
     let empty = MempoolHub::open(&empty_dir, Arc::clone(&q)).unwrap();
     let watch_empty = empty.subscribe_template();
@@ -3173,7 +3173,7 @@ fn purge_fault_unindexes_txs_that_already_left() {
     use rbitcoin_query::accept_and_connect_block;
 
     let (_store, q, cbs) = copy_maturity_pad(3);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let dir = tmp();
     let hub = MempoolHub::open(&dir, Arc::clone(&q)).unwrap();
     let confirmed = spend_true(cbs[0], 1_000, op_true_script());
@@ -3257,7 +3257,7 @@ fn a_cached_create_holding_another_txid_is_not_trusted() {
     );
     accept_and_connect_block(
         &q,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         Height(tip_h + 1),
         &block,
         Milestone::NONE,
@@ -3362,7 +3362,7 @@ fn maintenance_keeps_a_child_whose_confirmed_parent_the_head_lost() {
         );
         accept_and_connect_block(
             q,
-            &ChainParams::regtest(),
+            &ChainParams::fake(),
             Height(tip_h + 1),
             &block,
             Milestone::NONE,
@@ -3442,7 +3442,7 @@ fn maintenance_drops_reloaded_txs_whose_parent_is_gone() {
     use rbitcoin_query::accept_and_connect_block;
 
     let (_store, q, cbs) = copy_maturity_pad(12);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let spk = op_true_script();
     let connect = |txs: Vec<Transaction>| {
         let tip_h = q.tip_height().unwrap().0;
@@ -4947,7 +4947,7 @@ fn build_maturity_pad(n: u32) -> MaturityPad {
     use rbitcoin_query::accept_and_connect_block;
     let dir = tmp();
     let q = Query::open_or_create_tiny(&dir).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let last = n + params.coinbase_maturity();
@@ -6089,7 +6089,7 @@ fn fee_history_preload_empty_chain_and_reuses_held_heights() {
 
     // 2. Populated chain scans once and retains heights on repeat.
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled("txrelay-feehist");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     rbitcoin_query::pad_empty_from(
@@ -6135,7 +6135,7 @@ fn fee_history_file_survives_a_restart_and_drops_heights_off_the_chain() {
 
     let store_dir = tmp();
     let q = Query::open_or_create_tiny(&store_dir).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (tip, tip_time, _) = rbitcoin_query::pad_empty_from(
@@ -7622,7 +7622,7 @@ fn wide_parent_pad() -> (rbitcoin_store::testutil::TempDir, Arc<Query>, Transact
     use rbitcoin_primitives::Height;
     use rbitcoin_query::accept_and_connect_block;
     let (store, q, cbs) = copy_maturity_pad(3);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let fk = q.tip_header_fk().unwrap().expect("tip header");
     let rec = q.get_header(fk).unwrap();
@@ -8318,7 +8318,7 @@ impl<F: Fn()> UtxoProvider for ReorgBeforeCommit<'_, F> {
 fn connect_regtest_block(q: &Query, extra_txs: Vec<Transaction>, ts_bump: u32) {
     use rbitcoin_consensus::{ChainParams, Milestone};
     use rbitcoin_query::accept_and_connect_block;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let fk = q.tip_header_fk().unwrap().expect("tip header");
     let rec = q.get_header(fk).unwrap();
@@ -9284,7 +9284,7 @@ fn trusted_spend_of_a_skipped_script_stays_out_of_its_scripthash_view() {
     use rbitcoin_store::script_hash;
 
     let (_store, q, cbs) = copy_maturity_pad(3);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let fk = q.tip_header_fk().unwrap().expect("tip header");
     let rec = q.get_header(fk).unwrap();
@@ -9429,7 +9429,7 @@ fn open_indexes_a_marked_spend_whose_confirmed_parent_the_head_lost() {
     );
     accept_and_connect_block(
         &q,
-        &ChainParams::regtest(),
+        &ChainParams::fake(),
         Height(tip_h + 1),
         &block,
         Milestone::NONE,

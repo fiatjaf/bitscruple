@@ -1,6 +1,5 @@
 use crate::Mine;
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use bitcoin::Transaction;
 use rbitcoin_net::ephemeral::*;
 use rbitcoin_net::msg_decode::decode_framed_offload;
@@ -317,7 +316,7 @@ async fn sam_recipient(
             let (_ver, mut reader, mut writer, _counters, _tcp) = connect_and_handshake_timed(
                 Duration::from_secs(5),
                 s,
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 here,
                 from,
                 0,
@@ -363,7 +362,7 @@ async fn isolated_i2p_send_opens_its_own_transient_session() {
         &proxies,
         &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
         target,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx.clone(),
         Duration::from_secs(5),
     )
@@ -415,7 +414,7 @@ async fn isolated_i2p_send_waits_out_a_slow_session_create() {
             dest: [7; 32],
             port: 0,
         },
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx.clone(),
         Duration::from_millis(300),
         Duration::from_secs(5),
@@ -462,7 +461,7 @@ async fn isolated_i2p_send_gives_up_on_a_silent_sam() {
                     dest: [6; 32],
                     port: 0,
                 },
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 dummy_tx(),
                 Duration::from_secs(5),
                 Duration::from_millis(300),
@@ -486,7 +485,7 @@ async fn ephemeral_broadcast_one_shot_tx_and_new_socks_creds() {
         let (_ver, mut reader, mut writer, _counters, _tcp) = connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             peer_addr,
             from,
             0,
@@ -500,7 +499,7 @@ async fn ephemeral_broadcast_one_shot_tx_and_new_socks_creds() {
         receive_offered_tx(&mut reader, &mut writer).await;
         let eof = tokio::time::timeout(
             Duration::from_secs(5),
-            read_v2_frame(&mut reader, Magic::REGTEST),
+            read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake()),
         )
         .await
         .ok()
@@ -530,7 +529,7 @@ async fn ephemeral_broadcast_one_shot_tx_and_new_socks_creds() {
         &dialer.clone().into(),
         &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
         NetAddr::Ip(peer_addr),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx,
         Duration::from_secs(5),
     )
@@ -569,7 +568,7 @@ async fn gated_recipient(
         let (_ver, mut reader, mut writer, _counters, _tcp) = connect_and_handshake_timed(
             Duration::from_secs(5),
             s,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             here,
             from,
             0,
@@ -594,20 +593,28 @@ async fn receive_offered_tx(
     loop {
         let frame = tokio::time::timeout(
             Duration::from_secs(5),
-            read_v2_frame(reader, Magic::REGTEST),
+            read_v2_frame(reader, &rbitcoin_net::codec::Wire::fake()),
         )
         .await
         .expect("offer frame")
         .expect("offer decrypt");
         match decode_framed_offload(frame).await.unwrap().into_payload() {
-            NetworkMessage::Inv(inv) => write_v2_msg(writer, NetworkMessage::GetData(inv))
-                .await
-                .unwrap(),
+            NetworkMessage::Inv(inv) => write_v2_msg(
+                &rbitcoin_net::codec::Wire::fake(),
+                writer,
+                NetworkMessage::GetData(inv),
+            )
+            .await
+            .unwrap(),
             NetworkMessage::Tx(tx) => got = Some(tx),
             NetworkMessage::Ping(nonce) => {
-                write_v2_msg(writer, NetworkMessage::Pong(nonce))
-                    .await
-                    .unwrap();
+                write_v2_msg(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    writer,
+                    NetworkMessage::Pong(nonce),
+                )
+                .await
+                .unwrap();
                 return got.expect("tx before the ping");
             }
             other => panic!("unexpected {other:?}"),
@@ -650,7 +657,7 @@ async fn ephemeral_broadcast() {
             Dialer::Direct.into(),
             rbitcoin_net::PeerHub::new(),
             Arc::new(Mutex::new(am)),
-            Magic::REGTEST,
+            rbitcoin_net::codec::Wire::fake(),
             ISOLATED_RESEND_SWEEP,
         )
     };
@@ -704,7 +711,7 @@ async fn ephemeral_broadcast() {
         Dialer::socks(proxy, true).into(),
         rbitcoin_net::PeerHub::new(),
         Arc::new(Mutex::new(am)),
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake(),
         ISOLATED_RESEND_SWEEP,
     );
     submit(&locals[0]).await;
@@ -765,7 +772,7 @@ async fn ephemeral_broadcast() {
         Dialer::socks(proxy, true).into(),
         rbitcoin_net::PeerHub::new(),
         Arc::new(Mutex::new(am)),
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake(),
         ISOLATED_RESEND_SWEEP,
     );
     let gone = &locals[BURST as usize + 3];
@@ -811,7 +818,7 @@ async fn ephemeral_broadcast() {
         Dialer::socks(proxy, true).into(),
         rbitcoin_net::PeerHub::new(),
         Arc::new(Mutex::new(am)),
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake(),
         ISOLATED_RESEND_SWEEP,
     );
     let [first, held, after, idle] = [5, 6, 7, 8].map(|i| &locals[BURST as usize + i]);
@@ -921,7 +928,7 @@ async fn ephemeral_broadcast() {
         &Dialer::Direct.into(),
         &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
         NetAddr::Ip(dest),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         local.clone(),
         Duration::from_millis(200),
     )
@@ -966,7 +973,7 @@ async fn ephemeral_broadcast() {
         Dialer::socks(proxy, true).into(),
         rbitcoin_net::PeerHub::new(),
         Arc::new(Mutex::new(am)),
-        Magic::REGTEST,
+        rbitcoin_net::codec::Wire::fake(),
         Duration::from_millis(50),
     );
     let retried = &locals[BURST as usize + 9];
@@ -1014,7 +1021,7 @@ async fn ephemeral_broadcast_known_tx_one_shot() {
         let (_ver, mut reader, mut writer, _counters, _tcp) = connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             peer_addr,
             from,
             0,
@@ -1042,7 +1049,7 @@ async fn ephemeral_broadcast_known_tx_one_shot() {
         &Dialer::socks(proxy, true).into(),
         &rbitcoin_net::PeerHub::new(),
         &Mutex::new(am),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx.compute_txid(),
         tx,
         || true,
@@ -1097,7 +1104,7 @@ async fn a_stalled_proxy_and_refused_rows_do_not_hold_the_broadcast() {
             &dialer.into(),
             &peers,
             &Mutex::new(am),
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             tx.compute_txid(),
             tx,
             || true,
@@ -1125,7 +1132,7 @@ async fn onion_only_isolated_broadcast_never_reaches_clearnet() {
         &Dialer::with_proxies(None, Some(onion_proxy.local_addr().unwrap()), true).into(),
         &rbitcoin_net::PeerHub::new(),
         &Mutex::new(am),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx.compute_txid(),
         tx,
         || true,
@@ -1163,13 +1170,14 @@ async fn recording_recipient(
     use rbitcoin_net::v2::{open_v2, write_v2_msg};
 
     let (stream, from) = l.accept().await.unwrap();
-    let (mut reader, mut writer, _, _tcp) = open_v2(stream, Magic::REGTEST, true, counters)
-        .await
-        .unwrap();
+    let (mut reader, mut writer, _, _tcp) =
+        open_v2(stream, &rbitcoin_net::codec::Wire::fake(), true, counters)
+            .await
+            .unwrap();
     let mut seen = Vec::new();
     while let Ok(Ok(frame)) = tokio::time::timeout(
         Duration::from_secs(5),
-        read_v2_frame(&mut reader, Magic::REGTEST),
+        read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake()),
     )
     .await
     {
@@ -1191,23 +1199,39 @@ async fn recording_recipient(
                 start_height: 0,
                 relay,
             };
-            write_v2_msg(&mut writer, NetworkMessage::Version(ours))
-                .await
-                .unwrap();
-            write_v2_msg(&mut writer, NetworkMessage::Verack)
-                .await
-                .unwrap();
+            write_v2_msg(
+                &rbitcoin_net::codec::Wire::fake(),
+                &mut writer,
+                NetworkMessage::Version(ours),
+            )
+            .await
+            .unwrap();
+            write_v2_msg(
+                &rbitcoin_net::codec::Wire::fake(),
+                &mut writer,
+                NetworkMessage::Verack,
+            )
+            .await
+            .unwrap();
         }
         match &msg {
             NetworkMessage::Inv(inv) if answer != Answer::NoGetData => {
-                write_v2_msg(&mut writer, NetworkMessage::GetData(inv.clone()))
-                    .await
-                    .unwrap();
+                write_v2_msg(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    &mut writer,
+                    NetworkMessage::GetData(inv.clone()),
+                )
+                .await
+                .unwrap();
             }
             NetworkMessage::Ping(nonce) if answer == Answer::Core => {
-                write_v2_msg(&mut writer, NetworkMessage::Pong(*nonce))
-                    .await
-                    .unwrap();
+                write_v2_msg(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    &mut writer,
+                    NetworkMessage::Pong(*nonce),
+                )
+                .await
+                .unwrap();
             }
             _ => {}
         }
@@ -1260,7 +1284,7 @@ async fn isolated_broadcast_bytes_count_in_net_totals() {
         &dialer.clone().into(),
         &net_totals,
         NetAddr::Ip(peer_addr),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         dummy_tx(),
         Duration::from_secs(5),
     )
@@ -1302,7 +1326,7 @@ async fn isolated_broadcast_sends_core_private_broadcast_version() {
         &dialer.clone().into(),
         &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
         NetAddr::Ip(peer_addr),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         tx.clone(),
         Duration::from_secs(5),
     )
@@ -1346,7 +1370,7 @@ async fn isolated_broadcast_sends_core_private_broadcast_version() {
     let (_ver, reader, writer, _counters, tcp) = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         our,
         normal_addr,
         7,
@@ -1390,7 +1414,7 @@ async fn isolated_broadcast_skips_a_peer_that_does_not_relay() {
         &dialer.clone().into(),
         &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
         NetAddr::Ip(peer_addr),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         dummy_tx(),
         Duration::from_secs(5),
     )
@@ -1424,7 +1448,7 @@ async fn isolated_broadcast_needs_getdata_and_pong() {
             &dialer.clone().into(),
             &rbitcoin_net::net_totals::NetTotals::new(Arc::default()),
             NetAddr::Ip(peer_addr),
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             dummy_tx(),
             Duration::from_millis(300),
         )

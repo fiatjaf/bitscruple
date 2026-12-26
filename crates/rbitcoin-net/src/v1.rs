@@ -4,6 +4,7 @@
 //! [`crate::NetPermissionFlags::V1`] gets here. Every other listener and every
 //! outbound dial stay BIP324 v2 ([`crate::v2`]).
 
+use crate::codec::Wire;
 use crate::codec::{command_bytes_ok, FramedMessage, MAX_PROTOCOL_MESSAGE_LENGTH};
 use crate::error::NetError;
 use crate::net_permissions::NetPermissionFlags;
@@ -13,7 +14,6 @@ use crate::v2::{
     wait_v1_prefix_mismatch, write_v2_contents, write_v2_msg, PrefixedRead, V2Reader, V2Writer,
 };
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use rbitcoin_primitives::sha256::sha256d;
 use std::future::Future;
 use std::sync::Arc;
@@ -34,10 +34,10 @@ fn checksum(payload: &[u8]) -> [u8; 4] {
 
 /// One v1 frame for `command` and `payload`.
 #[doc(hidden)]
-pub fn v1_frame(magic: Magic, command: [u8; 12], payload: &[u8]) -> Result<Vec<u8>, NetError> {
+pub fn v1_frame(wire: &Wire, command: [u8; 12], payload: &[u8]) -> Result<Vec<u8>, NetError> {
     let len = u32::try_from(payload.len()).map_err(|_| NetError::MessageTooLarge(payload.len()))?;
     let mut frame = Vec::with_capacity(V1_HEADER_LEN + payload.len());
-    frame.extend_from_slice(&magic.to_bytes());
+    frame.extend_from_slice(&wire.magic.to_bytes());
     frame.extend_from_slice(&command);
     frame.extend_from_slice(&len.to_le_bytes());
     frame.extend_from_slice(&checksum(payload));
@@ -66,14 +66,14 @@ impl<R: AsyncRead + Unpin + Send> V1Reader<R> {
         }
     }
 
-    /// Next frame. A wrong magic, a bad command, or a length over
+    /// Next frame. A wrong wire, a bad command, or a length over
     /// [`MAX_PROTOCOL_MESSAGE_LENGTH`] is an error before any body byte is
     /// read. A bad checksum drops that message and reads on, as Core does;
     /// `on_drop` counts it the way the session counts a v2 decoy. The
     /// checksum runs inline, as the v2 reader decrypts inline.
     pub async fn read_frame<D>(
         &mut self,
-        magic: Magic,
+        wire: &Wire,
         mut on_drop: D,
     ) -> Result<FramedMessage, NetError>
     where
@@ -82,7 +82,7 @@ impl<R: AsyncRead + Unpin + Send> V1Reader<R> {
         loop {
             if self.body.is_none() {
                 self.fill_head().await?;
-                let len = self.check_head(magic)?;
+                let len = self.check_head(wire)?;
                 self.body = Some(vec![0u8; len]);
                 self.body_read = 0;
             }
@@ -109,7 +109,7 @@ impl<R: AsyncRead + Unpin + Send> V1Reader<R> {
                 continue;
             }
             return Ok(FramedMessage {
-                magic,
+                wire: wire.clone(),
                 command,
                 payload,
             });
@@ -127,8 +127,8 @@ impl<R: AsyncRead + Unpin + Send> V1Reader<R> {
         Ok(())
     }
 
-    fn check_head(&self, magic: Magic) -> Result<usize, NetError> {
-        if self.head[..4] != magic.to_bytes() {
+    fn check_head(&self, wire: &Wire) -> Result<usize, NetError> {
+        if self.head[..4] != wire.magic.to_bytes() {
             return Err(NetError::BadMagic);
         }
         let mut command = [0u8; 12];
@@ -153,20 +153,23 @@ fn eof(what: &'static str) -> NetError {
 /// (short id or long command, then payload) and frames them for v1.
 pub struct V1Writer<W> {
     inner: W,
-    magic: Magic,
+    wire: Wire,
 }
 
 impl<W: AsyncWrite + Unpin + Send> V1Writer<W> {
-    pub fn new(inner: W, magic: Magic) -> Self {
-        Self { inner, magic }
+    pub fn new(inner: W, wire: &Wire) -> Self {
+        Self {
+            inner,
+            wire: wire.clone(),
+        }
     }
 
     pub async fn write_contents(&mut self, contents: Vec<u8>) -> Result<(), NetError> {
-        let magic = self.magic;
         let frame = if contents.len() < V1_OFFLOAD_LEN {
-            contents_to_v1(magic, &contents)?
+            contents_to_v1(&self.wire, &contents)?
         } else {
-            rbitcoin_consensus::script_pool::run_cpu(move || contents_to_v1(magic, &contents))
+            let wire = self.wire.clone();
+            rbitcoin_consensus::script_pool::run_cpu(move || contents_to_v1(&wire, &contents))
                 .await
                 .ok_or(NetError::Protocol("encode task join failed"))??
         };
@@ -176,9 +179,9 @@ impl<W: AsyncWrite + Unpin + Send> V1Writer<W> {
     }
 }
 
-fn contents_to_v1(magic: Magic, contents: &[u8]) -> Result<Vec<u8>, NetError> {
+fn contents_to_v1(wire: &Wire, contents: &[u8]) -> Result<Vec<u8>, NetError> {
     let (command, prefix) = crate::v2::v2_command(contents)?;
-    v1_frame(magic, command, &contents[prefix..])
+    v1_frame(wire, command, &contents[prefix..])
 }
 
 pub type V1SessionReader = V1Reader<PrefixedRead<BufReader<CountRead<OwnedReadHalf>>>>;
@@ -213,7 +216,7 @@ impl From<V2Writer> for PeerWriter {
 /// [`NetPermissionFlags::V1`], and [`NetError::V1Peer`] otherwise.
 pub async fn open_inbound(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     counters_handle: CountersHandle,
     perms: NetPermissionFlags,
 ) -> Result<
@@ -227,23 +230,23 @@ pub async fn open_inbound(
 > {
     let counters = counters_handle.counters();
     let (mut reader, writer, tcp_shutdown) = counted_halves(stream, counters_handle)?;
-    let prefix = match wait_v1_prefix_mismatch(&mut reader, magic.to_bytes()).await {
+    let prefix = match wait_v1_prefix_mismatch(&mut reader, wire.magic.to_bytes()).await {
         Err(NetError::V1Peer) if perms.has(NetPermissionFlags::V1) => {
             let reader = PrefixedRead {
-                prefix: v1_prefix(magic.to_bytes()).to_vec(),
+                prefix: v1_prefix(wire.magic.to_bytes()).to_vec(),
                 pos: 0,
                 inner: reader,
             };
             return Ok((
                 PeerReader::V1(V1Reader::new(reader)),
-                PeerWriter::V1(V1Writer::new(writer, magic)),
+                PeerWriter::V1(V1Writer::new(writer, wire)),
                 counters,
                 tcp_shutdown,
             ));
         }
         other => other?,
     };
-    let (r, w) = bip324_halves(reader, writer, prefix, magic, true).await?;
+    let (r, w) = bip324_halves(reader, writer, prefix, wire, true).await?;
     Ok((PeerReader::V2(r), PeerWriter::V2(w), counters, tcp_shutdown))
 }
 
@@ -268,7 +271,7 @@ impl PeerReader {
     /// message dropped for a bad checksum.
     pub async fn read_frame_with_progress<F, D>(
         &mut self,
-        magic: Magic,
+        wire: &Wire,
         on_progress: F,
         on_decoy: D,
     ) -> Result<FramedMessage, NetError>
@@ -277,8 +280,8 @@ impl PeerReader {
         D: FnMut(usize) -> Result<(), NetError>,
     {
         match self {
-            Self::V2(r) => read_v2_frame_with_progress(r, magic, on_progress, on_decoy).await,
-            Self::V1(r) => r.read_frame(magic, on_decoy).await,
+            Self::V2(r) => read_v2_frame_with_progress(r, wire, on_progress, on_decoy).await,
+            Self::V1(r) => r.read_frame(wire, on_decoy).await,
         }
     }
 }
@@ -296,7 +299,7 @@ impl PeerWriter {
 pub trait FrameRead: Send {
     fn read_frame<D>(
         &mut self,
-        magic: Magic,
+        wire: &Wire,
         on_decoy: D,
     ) -> impl Future<Output = Result<FramedMessage, NetError>> + Send
     where
@@ -307,6 +310,7 @@ pub trait FrameRead: Send {
 pub trait FrameWrite: Send {
     fn write_msg(
         &mut self,
+        wire: &Wire,
         msg: NetworkMessage,
     ) -> impl Future<Output = Result<(), NetError>> + Send;
 }
@@ -314,41 +318,42 @@ pub trait FrameWrite: Send {
 impl FrameRead for V2Reader {
     fn read_frame<D>(
         &mut self,
-        magic: Magic,
+        wire: &Wire,
         on_decoy: D,
     ) -> impl Future<Output = Result<FramedMessage, NetError>> + Send
     where
         D: FnMut(usize) -> Result<(), NetError> + Send,
     {
-        read_v2_frame_with_progress(self, magic, |_, _| {}, on_decoy)
+        read_v2_frame_with_progress(self, wire, |_, _| {}, on_decoy)
     }
 }
 
 impl FrameWrite for V2Writer {
     fn write_msg(
         &mut self,
+        wire: &Wire,
         msg: NetworkMessage,
     ) -> impl Future<Output = Result<(), NetError>> + Send {
-        write_v2_msg(self, msg)
+        write_v2_msg(wire, self, msg)
     }
 }
 
 impl FrameRead for PeerReader {
     fn read_frame<D>(
         &mut self,
-        magic: Magic,
+        wire: &Wire,
         on_decoy: D,
     ) -> impl Future<Output = Result<FramedMessage, NetError>> + Send
     where
         D: FnMut(usize) -> Result<(), NetError> + Send,
     {
-        self.read_frame_with_progress(magic, |_, _| {}, on_decoy)
+        self.read_frame_with_progress(wire, |_, _| {}, on_decoy)
     }
 }
 
 impl FrameWrite for PeerWriter {
-    async fn write_msg(&mut self, msg: NetworkMessage) -> Result<(), NetError> {
-        let contents = encode_v2_contents(msg)?;
+    async fn write_msg(&mut self, wire: &Wire, msg: NetworkMessage) -> Result<(), NetError> {
+        let contents = encode_v2_contents(wire, msg)?;
         self.write_contents(contents).await
     }
 }

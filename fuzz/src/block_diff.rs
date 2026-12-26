@@ -304,11 +304,7 @@ pub fn reopen_store_hub(hub: ChainHub, store_path: &Path) -> Result<ChainHub, St
     // Without this the reopened store has forgotten them.
     rbitcoin_query::replay_spend_annotations(&q)
         .map_err(|e| format!("spend annotation replay: {e}"))?;
-    let next = ChainHub::new(
-        q,
-        ChainParams::regtest(),
-        rbitcoin_consensus::Milestone::NONE,
-    );
+    let next = ChainHub::new(q, ChainParams::fake(), rbitcoin_consensus::Milestone::NONE);
     if next.tip_hash() != Some(tip) {
         return Err("tip hash changed across reopen".into());
     }
@@ -332,7 +328,7 @@ pub fn mine_diff_pad(hub: &ChainHub, last: u32) -> Result<DiffPad, &'static str>
     if last < 1 {
         return Err("pad last");
     }
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let g = genesis_block(&params);
     let mut hash = g.block_hash();
     let mut time = g.header.time;
@@ -2181,7 +2177,7 @@ mod tests {
         static LOCK: Mutex<()> = Mutex::new(());
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled("diff");
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let tip = genesis_diff_tip(&params);
@@ -2195,7 +2191,7 @@ mod tests {
     }
 
     fn different_height1() -> Vec<u8> {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let spk = ScriptBuf::from_bytes(vec![0x51, 0x51]);
         let b = mine_regtest_paying(
@@ -2314,7 +2310,7 @@ mod tests {
     fn odd_count_duplicate_keeps_the_merkle_root() {
         use bitcoin::hashes::Hash;
         use rbitcoin_consensus::genesis_block;
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = genesis_block(&params);
         let mut extras = Vec::new();
         for n in 1u8..=2 {
@@ -2558,7 +2554,7 @@ mod tests {
         use rbitcoin_query::testutil::tiny_query_labeled;
         let (dir, q) = tiny_query_labeled("reopen-respend");
         let path = dir.path().to_path_buf();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis().unwrap();
         let g = genesis_block(&params);
@@ -2644,7 +2640,7 @@ mod tests {
     fn store_reorg_extend_after_sibling_may_accept_past_next_height() {
         let (dir, hub, _tip) = tmp_diff_hub();
         store_reorg_apply(&hub, &[0]).expect("h1");
-        let g = genesis_block(&ChainParams::regtest());
+        let g = genesis_block(&ChainParams::fake());
         let mut s1 = mine_empty_regtest(
             g.block_hash(),
             g.header.time.saturating_add(REGTEST_BLOCK_SPACING + 1),
@@ -2677,7 +2673,7 @@ mod tests {
     #[test]
     fn accept_received_block_random_prev_is_skip() {
         let (dir, hub, _tip) = tmp_diff_hub();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mut b = mine_empty_regtest(g.block_hash(), g.header.time + 600, 1);
         b.header.prev_blockhash = BlockHash::from_byte_array([0x11; 32]);
@@ -2783,7 +2779,7 @@ mod tests {
         let _ = fs::remove_dir_all(dir);
 
         let (dir, hub, mut tip) = tmp_diff_hub();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mut held = mine_empty_regtest(g.block_hash(), g.header.time + 600, 1);
         held.header.prev_blockhash = BlockHash::from_byte_array([0x22; 32]);
@@ -2897,7 +2893,7 @@ mod tests {
 
     #[test]
     fn default_spend_without_tx1_gets_unique_txid() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mature = height1_mature_out();
         let dummy = DiffTip {
@@ -2926,7 +2922,7 @@ mod tests {
 
     #[test]
     fn stamp_diff_coinbase_changes_txid_and_keeps_scriptsig_bound() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mut a = mine_empty_regtest(g.block_hash(), g.header.time + REGTEST_BLOCK_SPACING, 1);
         let mut b = a.clone();
@@ -2947,7 +2943,7 @@ mod tests {
     }
 
     fn height1_mature_out() -> OutPoint {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let h1 = mine_empty_regtest(g.block_hash(), g.header.time + REGTEST_BLOCK_SPACING, 1);
         OutPoint {
@@ -2957,7 +2953,7 @@ mod tests {
     }
 
     fn spend_seed_block() -> Block {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let spend = super::default_op_true_spend(height1_mature_out(), 0);
         mine_regtest_paying(
@@ -3018,7 +3014,7 @@ mod tests {
 
     #[test]
     fn prepare_spend_candidate_forces_prevout() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mature = height1_mature_out();
         let dummy = DiffTip {
@@ -3072,7 +3068,7 @@ mod tests {
         assert_eq!(wit.txdata.len(), 2);
         assert!(rbitcoin_consensus::block_has_witness(&wit));
         let h1 = prepare_height1_candidate(
-            &genesis_diff_tip(&ChainParams::regtest()),
+            &genesis_diff_tip(&ChainParams::fake()),
             &[BLOCK_STRUCT_CTRL, 3, 1, 8],
         )
         .unwrap();
@@ -3082,7 +3078,7 @@ mod tests {
 
     #[test]
     fn prepare_spend_with_tx1_gets_unique_txid() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let mature = height1_mature_out();
         let dummy = DiffTip {
@@ -3113,7 +3109,7 @@ mod tests {
     }
 
     fn fork_child_seed_block() -> Block {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         mine_empty_regtest(g.block_hash(), g.header.time + REGTEST_BLOCK_SPACING, 1)
     }
@@ -3187,7 +3183,7 @@ mod tests {
     }
 
     fn fork_missing_prevout_seed_block() -> Block {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let g = genesis_block(&params);
         let spend = Transaction {
             version: TxVersion::ONE,

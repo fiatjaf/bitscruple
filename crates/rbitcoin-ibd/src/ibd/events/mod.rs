@@ -338,7 +338,7 @@ pub fn on_headers_batch(
 ) -> usize {
     // A block in this batch can fail while its headers are written outside
     // the lock. The retire already dropped that path.
-    if super::header_walk::refuse_invalid_batch(st, peer, &headers) {
+    if super::header_walk::refuse_invalid_batch(st, hub, peer, &headers) {
         return 0;
     }
     // Below the confirmed tip these take no path slot, but they were asked for.
@@ -720,7 +720,7 @@ pub fn plan_header_batch(
     // Failed proof disconnects in `plan_header_reply`. This mark is the
     // low-work miss, so a proof failure must not take it. Headers that do
     // not connect still have a target, and those are stored.
-    let bad_pow = !rbitcoin_consensus::sidechain::headers_pow_ok(&headers);
+    let bad_pow = !rbitcoin_consensus::headers_pow_ok(&hub.params, &headers);
     let plan = plan_header_reply(st, hub, peer, headers);
     if matches!(plan, HeaderPlan::Done) && !clock_refused && !bad_pow {
         finish_mark(st, hub, peer, &mark);
@@ -806,7 +806,7 @@ pub fn plan_header_reply(
 ) -> HeaderPlan {
     // Failed proof is not a low-work miss. Drop the sender and the ask so
     // the next live peer can walk. Leaving the ask in flight blocks that peer.
-    if !rbitcoin_consensus::sidechain::headers_pow_ok(&headers) {
+    if !rbitcoin_consensus::headers_pow_ok(&hub.params, &headers) {
         let _ = super::header_walk::take_lane_ask(st, peer);
         super::header_walk::forget_walk_peer(st, peer);
         super::header_walk::punish_header_peer(st, peer);
@@ -830,7 +830,7 @@ pub fn plan_header_reply(
     if super::header_walk::short_below_floor(st, hub, &headers) {
         return HeaderPlan::Done;
     }
-    let linked = super::header_walk::pow_linked(&headers);
+    let linked = super::header_walk::pow_linked(&hub.params, &headers);
     super::header_walk::note_header_witness(st, hub, peer, ask, &headers, linked);
     if super::header_walk::refuse_invalid_linked(st, peer, &headers, linked) {
         return HeaderPlan::Done;
@@ -1187,7 +1187,7 @@ fn answer_probe(
     // A failed target is not this peer's chain. Consuming it would leave
     // them connected and queue them as the next challenge. The reply path
     // drops that peer.
-    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
+    if !rbitcoin_consensus::headers_pow_ok(&hub.params, headers) {
         return false;
     }
     let tip = hub.tip_height().unwrap_or(0);
@@ -1225,7 +1225,7 @@ fn answer_probe(
         note_announcement(st, peer, headers.iter().map(|h| h.block_hash()));
         note_peer_headers(st, hub, peer, headers);
         if !st.header_walk.proven {
-            let linked = super::header_walk::pow_linked(headers);
+            let linked = super::header_walk::pow_linked(&hub.params, headers);
             super::header_walk::note_header_witness(
                 st,
                 hub,

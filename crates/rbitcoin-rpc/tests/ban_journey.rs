@@ -7,7 +7,7 @@ async fn start_ban_node(dir: &TempDir, label: &str) -> rbitcoin_net::P2PNode {
     rbitcoin_net::P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

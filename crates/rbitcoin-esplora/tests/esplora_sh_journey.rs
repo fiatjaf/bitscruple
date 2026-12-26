@@ -501,7 +501,7 @@ async fn template_cached_until_tip_moves(q: Arc<Query>, prev: Fk, parent: [u8; 3
     let calls = Arc::new(AtomicU64::new(0));
     let c = Arc::clone(&calls);
     let qh = Arc::clone(&q);
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
         let n = c.fetch_add(1, Ordering::Relaxed);
         let tip = qh.tip_height().expect("tip");
@@ -558,7 +558,7 @@ async fn template_build_is_shared_and_keeps_through_pool_churn() {
     let mp = Arc::new(rbitcoin_net::MempoolHub::open(&mp_dir, Arc::clone(&q)).unwrap());
     let calls = Arc::new(AtomicU64::new(0));
     let c = Arc::clone(&calls);
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
         let n = c.fetch_add(1, Ordering::Relaxed);
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -601,7 +601,7 @@ async fn template_waiter_holds_no_store_permit() {
     let started = Arc::new(tokio::sync::Notify::new());
     let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let (s, g) = (Arc::clone(&started), Arc::clone(&gate));
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
         rbitcoin_net::release_store_permit();
         s.notify_one();
@@ -694,7 +694,7 @@ async fn address_page_under_cap_matches_summary() {
     q.connect_block(Height(2), &h2, &[cb2, pay2, spend]).unwrap();
     q.set_max_sh_creates(2);
 
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let (st, body) = http_get(handle.local_addr, &format!("/address/{addr}")).await;
     assert_eq!(st, 503, "{body}");
@@ -780,7 +780,7 @@ async fn a_replaced_block_leaves_no_output_in_the_chain_stats() {
     q.connect_block(Height(4), &block_b, &[cb_b, kept, fresh])
         .unwrap();
 
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let (st, body) = http_get(handle.local_addr, &format!("/address/{addr}")).await;
     assert_eq!(st, 200, "{body}");
@@ -813,7 +813,7 @@ async fn torn_key_read_is_503_for_every_script_until_rebuilt() {
     use rbitcoin_query::testutil::{heavy_sh_extent_query, tear_sh_extent_head, SH_HEAVY_SCRIPT};
     let (_dir, q, key) = heavy_sh_extent_query("esplora-torn", 0);
     let q = Arc::new(q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, q.clone(), None).await.expect("listen");
     let heavy = format!("/scripthash/{}/txs", display(SH_HEAVY_SCRIPT));
     let other = format!("/scripthash/{}/txs", display(&[0x51]));
@@ -989,7 +989,7 @@ async fn output_cap_counts_outputs_not_transactions() {
     assert_eq!(q.scripthash_create_count(&script_hash(at)).unwrap(), 2);
     assert_eq!(q.scripthash_create_count(&script_hash(over)).unwrap(), 2);
 
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let (st, body) = http_get(handle.local_addr, &format!("/scripthash/{sh_at}")).await;
     assert_eq!(st, 200, "{body}");
@@ -1031,7 +1031,7 @@ async fn transaction_past_the_output_cap_is_503() {
     q.connect_block(Height(0), &h0, &[cb0, mixed]).unwrap();
     let sh = hex_encode(script_hash(paid));
 
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let (st, body) = http_get(handle.local_addr, &format!("/scripthash/{sh}")).await;
     assert_eq!(st, 503, "{body}");

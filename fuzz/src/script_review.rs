@@ -396,12 +396,8 @@ fn raw_spend(payload: &[u8]) -> Option<(Vec<TxOut>, Transaction)> {
 pub fn compare_in_block(spend_tx: (Vec<TxOut>, Transaction), prefix: &[u8]) -> KernelCmp {
     let (prevouts, tx) = spend_tx;
     let ours = our_verify_within_budget(prefix, || {
-        verify_tx_scripts_with_flags(
-            prevouts.clone(),
-            tx.clone(),
-            ScriptVerifyFlags::consensus(&crate::ChainParams::regtest()),
-        )
-        .is_ok()
+        verify_tx_scripts_with_flags(prevouts.clone(), tx.clone(), ScriptVerifyFlags::consensus())
+            .is_ok()
     });
     let core = core_accept(&prevouts, &tx, CORE_BLOCK_SCRIPT_FLAGS);
     classify(ours, core)

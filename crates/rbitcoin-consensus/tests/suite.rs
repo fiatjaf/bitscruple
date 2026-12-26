@@ -1,12 +1,12 @@
 mod block;
 mod clock;
 mod error;
+mod fake_scruple;
 mod header;
 mod id_map;
 mod milestone;
 mod params;
 mod policy;
-mod regtest_pad;
 mod script;
 mod script_edge_fixtures;
 mod script_pool;

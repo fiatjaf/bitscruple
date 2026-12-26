@@ -9,8 +9,8 @@ use bitcoin::{
 };
 use bitcoin::{CompactTarget, Target};
 use rbitcoin_consensus::{
-    bip34_height_script, block_subsidy, mine_empty_regtest, mine_regtest_paying,
-    witness_commitment_script, ChainParams,
+    bip34_height_script, mine_empty_regtest, mine_regtest_paying, witness_commitment_script,
+    ChainParams,
 };
 use rbitcoin_primitives::Height;
 use rbitcoin_query::{confirm_scripts_phase, expected_next_bits, median_time_past};
@@ -100,10 +100,7 @@ async fn check_template(
         (2, u32::MAX, 0)
     );
     assert_eq!(t.coinbase_prefix.as_ref(), bip34_height_script(next_h));
-    assert_eq!(
-        t.coinbase_tx_value_remaining,
-        block_subsidy(next_h, &tc.chain.params) as u64 + fees
-    );
+    assert_eq!(t.coinbase_tx_value_remaining, fees);
     let commitment = TxOut {
         value: Amount::ZERO,
         script_pubkey: ScriptBuf::from_bytes(witness_commitment_script(
@@ -143,13 +140,7 @@ async fn expect_prev_hash(c: &mut TpClient, tc: &TestChain, template_id: u64, ne
     let mtp = median_time_past(&tc.chain.query, Height(next_h - 1)).unwrap();
     assert!(p.ntime_start > mtp, "ntime_start above MTP");
     assert!(u64::from(p.ntime_start) <= tc.chain.clock.now_secs());
-    let bits = expected_next_bits(
-        &tc.chain.query,
-        &tc.chain.params,
-        Height(next_h),
-        p.ntime_start,
-    )
-    .unwrap();
+    let bits = expected_next_bits(&tc.chain.query, &tc.chain.params, Height(next_h)).unwrap();
     assert_eq!(p.n_bits, bits.to_consensus());
     let target = Target::from_compact(CompactTarget::from_consensus(p.n_bits));
     assert_eq!(p.target.as_ref(), target.to_le_bytes());
@@ -558,7 +549,7 @@ async fn first_template_every(tc: &TestChain, template_interval: Duration) -> Fi
 /// one block under the template is the hub's own, retimed.
 #[tokio::test(flavor = "multi_thread")]
 async fn bip54_template_timelocks_the_coinbase() {
-    let mut params = ChainParams::regtest();
+    let mut params = ChainParams::fake();
     params.enforce_bip54 = true;
     let tc = padded_chain_with("sv2-bip54", 0, params);
     let mut first = tc
@@ -927,50 +918,6 @@ async fn silent_session_outlives_the_setup_timeout_and_gets_the_next_tip() {
     tp.shutdown().await;
 }
 
-/// sv2-spec 07 §7.4: nBits comes with `SetNewPrevHash`, once per prev hash.
-/// Past prev + 2 × spacing a min-difficulty network's expected bits follow
-/// the header time to the pow limit; a rebuild on the same prev hash must
-/// still assemble solutions with the bits the client was sent.
-#[tokio::test(flavor = "multi_thread")]
-async fn same_prev_hash_template_keeps_the_sent_bits() {
-    // Regtest padding at 0x207fffff, under a pow limit above it: a header
-    // past prev + 20 min expects the limit, an earlier one the padding bits.
-    let mut params = ChainParams::regtest();
-    params.pow_limit = Target::from_compact(CompactTarget::from_consensus(0x2100_ffff));
-    let tc = padded_chain_with("sv2-sent-bits", 100, params);
-    let FirstTemplate {
-        tp,
-        mut c,
-        template_id,
-        version,
-        mut header,
-        coinbase,
-    } = first_template(&tc).await;
-
-    let spacing = tc.chain.params.btc.pow_target_spacing as u32;
-    tc.chain
-        .clock
-        .set_mock(i64::from(tc.tip_time + 2 * spacing + 1));
-    c.coinbase_output_constraints(0, 1).await.unwrap();
-    let rebuilt = expect_template(&mut c, &tc, &[], false).await;
-    assert!(rebuilt > template_id);
-
-    while header.validate_pow(header.target()).is_err() {
-        header.nonce += 1;
-    }
-    c.submit_solution(rebuilt, version, header.time, header.nonce, &coinbase)
-        .await
-        .unwrap();
-    let f = recv_in_time(&mut c).await;
-    assert_eq!(f.msg_type, MESSAGE_TYPE_NEW_TEMPLATE);
-    assert_eq!(
-        tc.chain.tip_header().unwrap().block_hash(),
-        header.block_hash()
-    );
-
-    tp.shutdown().await;
-}
-
 /// With the tip unchanged, a rebuild whose fees reach the last sent
 /// template's plus the delta is pushed once the interval has passed, with no
 /// `SetNewPrevHash`. The delta is against the last sent template, so gains
@@ -1054,13 +1001,9 @@ async fn fee_push_after_the_interval_past_the_delta() {
     let mut f = recv_in_time(&mut c).await;
     assert_eq!(f.msg_type, MESSAGE_TYPE_NEW_TEMPLATE);
     let t: NewTemplate = binary_sv2::from_bytes(&mut f.payload).expect("decode");
-    let next_h = tc.chain.query.tip_height().expect("tip").0 + 1;
     assert!(!t.future_template);
     assert!(t.template_id > next, "template_id must increase");
-    assert_eq!(
-        t.coinbase_tx_value_remaining,
-        block_subsidy(next_h, &tc.chain.params) as u64 + 3_000
-    );
+    assert_eq!(t.coinbase_tx_value_remaining, 3_000);
     let extra = tokio::time::timeout(Duration::from_millis(200), c.recv()).await;
     assert!(extra.is_err(), "one template for the deferred budget");
 
@@ -1269,50 +1212,21 @@ fn template_builds_on_the_stripped_tip() {
     assert_ne!(built.prev_hash, best.block_hash().to_byte_array());
 }
 
-/// Core `GetMinimumTime`: on a clock behind a period's first block, the
-/// template for that period's last block is stamped at the first block's time.
-#[test]
-fn template_time_holds_the_last_of_period_floor() {
-    let mut params = ChainParams::regtest();
-    params.btc.pow_target_timespan = 16 * params.btc.pow_target_spacing;
-    assert_eq!(params.difficulty_adjustment_interval(), 16);
-    let tc = padded_chain_with("sv2-period-floor", 100, params);
-    let genesis = tc.tip_time - 600 * 100;
-    let first_time = genesis + 200_000;
-    let mut prev = tc.chain.tip_header().expect("tip").block_hash();
-    for h in 101..=126u32 {
-        let time = if h == 112 {
-            first_time
-        } else {
-            genesis + 600 * h
-        };
-        let block = mine_empty_regtest(prev, time, h);
-        prev = block.block_hash();
-        assert_eq!(
-            tc.chain.accept_block(block).unwrap(),
-            rbitcoin_net::AcceptOutcome::Accepted { height: h }
-        );
-    }
-    tc.chain.clock.set_mock(i64::from(first_time - 7_200));
-    let built = rbitcoin_sv2::template::build(&tc.chain, 0, 0)
-        .unwrap()
-        .expect("template");
-    assert_eq!(built.prev_hash, prev.to_byte_array());
-    assert_eq!(built.header_timestamp, first_time);
-}
-
 /// Core bitcoin/bitcoin#36192: with six blocks at the two-hour future limit
 /// the next block's floor is past it, so no template is built. One second
 /// later the template is stamped at the floor.
 #[test]
 fn template_holds_while_the_next_block_floor_is_past_the_future_limit() {
-    let tc = padded_chain_with("sv2-future-floor", 100, ChainParams::regtest());
+    let tc = padded_chain_with("sv2-future-floor", 100, ChainParams::fake());
     let now = tc.tip_time + 100_000;
     let limit = now + 7_200;
     tc.chain.clock.set_mock(i64::from(now));
     let mut prev = tc.chain.tip_header().expect("tip").block_hash();
     for h in 101..=106u32 {
-        let block = mine_empty_regtest(prev, limit, h);
+        let bits = expected_next_bits(&tc.chain.query, &tc.chain.params, Height(h)).unwrap();
+        let script = ScriptBuf::from_bytes(vec![0x51]);
+        let block =
+            rbitcoin_consensus::mine_regtest_paying_bits(prev, limit, h, script, vec![], bits);
         prev = block.block_hash();
         assert_eq!(
             tc.chain.accept_block(block).unwrap(),
@@ -1333,14 +1247,18 @@ fn template_holds_while_the_next_block_floor_is_past_the_future_limit() {
     assert_eq!(built.header_timestamp, limit + 1);
 }
 
-/// Under `regtest_pow_bits_overlay` the template carries the overlay target,
-/// and a solution ground against it becomes the tip.
+/// After a block that came at once the template carries the harder bits, and a
+/// solution ground against them becomes the tip.
 #[tokio::test(flavor = "multi_thread")]
-async fn template_target_follows_the_regtest_pow_overlay() {
-    const OVERLAY: u32 = 0x200f_ffff;
-    let mut params = ChainParams::regtest();
-    params.apply_regtest_pow_bits(OVERLAY).unwrap();
-    let tc = padded_chain_with("sv2-pow-overlay", 100, params);
+async fn template_target_follows_the_difficulty() {
+    let tc = {
+        let mut params = ChainParams::fake();
+        params.block_time = 600;
+        padded_chain_with("sv2-difficulty", 3, params)
+    };
+    let tip = tc.chain.tip_header().unwrap();
+    let fast = mine_empty_regtest(tip.block_hash(), tip.time + 1, 4);
+    tc.chain.accept_block(fast.clone()).unwrap();
     let FirstTemplate {
         tp,
         mut c,
@@ -1349,7 +1267,8 @@ async fn template_target_follows_the_regtest_pow_overlay() {
         mut header,
         coinbase,
     } = first_template(&tc).await;
-    assert_eq!(header.bits.to_consensus(), OVERLAY);
+    let harder = header.bits;
+    assert!(header.target() < fast.header.target());
 
     while header.validate_pow(header.target()).is_err() {
         header.nonce += 1;
@@ -1363,93 +1282,7 @@ async fn template_target_follows_the_regtest_pow_overlay() {
         tc.chain.tip_header().unwrap().block_hash(),
         header.block_hash()
     );
-    assert_eq!(tc.chain.tip_header().unwrap().bits.to_consensus(), OVERLAY);
-
-    tp.shutdown().await;
-}
-
-/// The template pinned the overlay bits for this prev hash. A timestamp past
-/// the min-difficulty gap needs the pow-limit bits, and `nBits` is inside the
-/// hash, so the solution is dropped before `accept_block`.
-#[tokio::test(flavor = "multi_thread")]
-async fn submit_solution_past_the_min_diff_gap_is_dropped() {
-    use template_distribution_sv2::MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS;
-
-    const OVERLAY: u32 = 0x200f_ffff;
-    let mut params = ChainParams::regtest();
-    params.apply_regtest_pow_bits(OVERLAY).unwrap();
-    let tc = padded_chain_with("sv2-pow-gap-drop", 100, params);
-    tc.chain.set_prefill_compact(true);
-    let FirstTemplate {
-        tp,
-        mut c,
-        template_id,
-        version,
-        mut header,
-        coinbase,
-    } = first_template(&tc).await;
-    assert_eq!(header.bits.to_consensus(), OVERLAY);
-    let tip = header.prev_blockhash;
-    let spacing = tc.chain.params.btc.pow_target_spacing as u32;
-    header.time = header.time.saturating_add(spacing.saturating_mul(2) + 1);
-    while header.validate_pow(header.target()).is_err() {
-        header.nonce = header.nonce.wrapping_add(1);
-    }
-    c.submit_solution(template_id, version, header.time, header.nonce, &coinbase)
-        .await
-        .unwrap();
-    c.request_transaction_data(template_id).await.unwrap();
-    let f = recv_in_time(&mut c).await;
-    assert_eq!(f.msg_type, MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS);
-    assert_eq!(tc.chain.tip_header().unwrap().block_hash(), tip);
-    assert_eq!(
-        tc.chain.cmpct_prefill_indexes(&header.block_hash()),
-        None,
-        "a gap timestamp must not reach accept_block"
-    );
-    tc.chain.set_prefill_compact(false);
-
-    tp.shutdown().await;
-}
-
-/// Under regtest retargeting the template at a retarget height carries the
-/// retargeted bits, and a solution ground against them becomes the tip. The
-/// pad's 600 s blocks are 60x the 10 s spacing, so height 4, the first
-/// height that retargets, takes the 4x clamp: `0x1f00ffff` becomes
-/// `0x1f03fffc`.
-#[tokio::test(flavor = "multi_thread")]
-async fn template_target_follows_a_regtest_retarget() {
-    const START: u32 = 0x1f00_ffff;
-    const EASIER: u32 = 0x1f03_fffc;
-    let mut params = ChainParams::regtest();
-    params.apply_regtest_pow_bits(START).unwrap();
-    params.apply_regtest_retarget(10, 2).unwrap();
-    let tc = padded_chain_with("sv2-retarget", 3, params);
-    assert_eq!(tc.chain.tip_height(), Some(3));
-    assert_eq!(tc.chain.tip_header().unwrap().bits.to_consensus(), START);
-    let FirstTemplate {
-        tp,
-        mut c,
-        template_id,
-        version,
-        mut header,
-        coinbase,
-    } = first_template(&tc).await;
-    assert_eq!(header.bits.to_consensus(), EASIER);
-
-    while header.validate_pow(header.target()).is_err() {
-        header.nonce += 1;
-    }
-    c.submit_solution(template_id, version, header.time, header.nonce, &coinbase)
-        .await
-        .unwrap();
-    let f = recv_in_time(&mut c).await;
-    assert_eq!(f.msg_type, MESSAGE_TYPE_NEW_TEMPLATE);
-    assert_eq!(
-        tc.chain.tip_header().unwrap().block_hash(),
-        header.block_hash()
-    );
-    assert_eq!(tc.chain.tip_header().unwrap().bits.to_consensus(), EASIER);
+    assert_eq!(tc.chain.tip_header().unwrap().bits, harder);
 
     tp.shutdown().await;
 }

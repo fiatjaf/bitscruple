@@ -1,9 +1,7 @@
 use axum::Router;
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_electrum::{run_electrum, ElectrumConfig, TipNotify, LISTEN_DOWN, LISTEN_UP};
 use rbitcoin_log::progress;
 use rbitcoin_node::health::*;
-use rbitcoin_primitives::Network;
 use rbitcoin_query::Query;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
@@ -121,7 +119,7 @@ fn phase_from_u8_is_the_bring_up_order() {
 /// `/metrics` answer from the node again.
 #[tokio::test(flavor = "multi_thread")]
 async fn health_gate_caps() {
-    let health = Health::new(NodeStatus::new(Network::Regtest, false));
+    let health = Health::new(NodeStatus::new(false));
     let addr = serve(router_for(health.clone(), true)).await;
     let gate = Arc::clone(&health.readyz);
 
@@ -223,7 +221,7 @@ fn progress_body_shapes() {
 /// the health router. `/readyz` keeps its reason text as is.
 #[tokio::test(flavor = "multi_thread")]
 async fn running_stage_is_visible_on_every_route() {
-    let addr = serve(router(NodeStatus::new(Network::Regtest, false), true)).await;
+    let addr = serve(router(NodeStatus::new(false), true)).await;
     // The registry is process-global and a store test in this binary may
     // start its own stage; retry a few times rather than flake.
     let mut last = String::new();
@@ -255,7 +253,7 @@ async fn running_stage_is_visible_on_every_route() {
 #[tokio::test(flavor = "multi_thread")]
 async fn settle_waits_are_on_metrics() {
     rbitcoin_net::SETTLE_WAITS.waits.note(1_500);
-    let addr = serve(router(NodeStatus::new(Network::Regtest, false), true)).await;
+    let addr = serve(router(NodeStatus::new(false), true)).await;
     let m = get_soon(addr, "/metrics").await;
     for name in [
         "rbitcoin_api_settle_waits_total",
@@ -270,7 +268,7 @@ async fn settle_waits_are_on_metrics() {
 /// `/metrics` is absent without `--metrics`.
 #[tokio::test]
 async fn metrics_route_needs_the_flag() {
-    let addr = serve(router(NodeStatus::new(Network::Regtest, false), false)).await;
+    let addr = serve(router(NodeStatus::new(false), false)).await;
     let m = get_soon(addr, "/metrics").await;
     assert!(m.starts_with("HTTP/1.1 404 Not Found|"), "{m}");
 }
@@ -284,7 +282,7 @@ async fn metrics_route_needs_the_flag() {
 /// real `REQUEST_TIMEOUT`. `pause` needs the current-thread runtime.
 #[tokio::test]
 async fn listener_cap_idle_health_is_closed() {
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     let handle = run_health("127.0.0.1:0".parse().unwrap(), status, false)
         .await
         .expect("health listen");
@@ -363,7 +361,7 @@ async fn listener_cap_idle_health_is_closed() {
 #[tokio::test]
 async fn health_client_that_never_reads_is_closed() {
     use tokio::io::AsyncWriteExt;
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     let handle = run_health("127.0.0.1:0".parse().unwrap(), status, false)
         .await
         .expect("health listen");
@@ -396,7 +394,7 @@ async fn health_client_that_never_reads_is_closed() {
 /// `/readyz` is not ok after the Electrum accept task stops on its own.
 #[tokio::test]
 async fn listener_cap_readyz_reports_electrum_down() {
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     status.enter(Phase::Following);
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -406,10 +404,9 @@ async fn listener_cap_readyz_reports_electrum_down() {
     let _ = std::fs::remove_dir_all(&dir);
     let q = Query::open_or_create_tiny(&dir).expect("query");
     let (tip_tx, _) = tokio::sync::broadcast::channel::<TipNotify>(4);
-    let mut cfg =
-        ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let mut cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.listen_state = Some(Arc::clone(&status.electrum_listen));
-    let mut electrum = run_electrum(cfg, Arc::new(q), ChainParams::regtest(), tip_tx, None)
+    let mut electrum = run_electrum(cfg, Arc::new(q), tip_tx, None)
         .await
         .expect("electrum");
     let health = run_health("127.0.0.1:0".parse().unwrap(), Arc::clone(&status), false)
@@ -494,7 +491,7 @@ async fn health_rejects_past_the_cap_log_fewer_lines_than_rejects() {
     rbitcoin_log::reset_repeated_info();
     rbitcoin_log::capture_logs(true);
     let _ = rbitcoin_log::take_logs();
-    let status = NodeStatus::new(Network::Regtest, false);
+    let status = NodeStatus::new(false);
     let handle = run_health("127.0.0.1:0".parse().unwrap(), status, false)
         .await
         .expect("health listen");

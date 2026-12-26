@@ -35,9 +35,9 @@ use std::sync::Arc;
 /// Core `feature_assumevalid.py` + `mempool_persist.py`.
 #[test]
 fn analog_milestone_and_mempool_persist() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let td = TestDatadir::new().unwrap();
-    let (q, chain) = open_mature_regtest_with_spend(td.store_path(), &params);
+    let (q, chain) = open_mature_regtest_with_spend(td.store_path());
 
     let spend_block = &chain.blocks[chain.spend_height as usize];
     let spend_txid = spend_block.txdata[1].compute_txid();
@@ -510,7 +510,7 @@ fn assert_query_rebuilds_from_class_a(store: &Path, b1: &bitcoin::Block, cb_txid
 #[test]
 fn analog_reconstruct_after_lost_head() {
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     let store = td.store_path();
     let b1;
@@ -603,9 +603,9 @@ fn analog_block_filters_from_class_a() {
     use bitcoin::bip158::BlockFilter;
     use std::collections::HashMap;
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let td = TestDatadir::new().unwrap();
-    let (q, chain) = open_mature_regtest_with_spend(td.store_path(), &params);
+    let (q, chain) = open_mature_regtest_with_spend(td.store_path());
     let mut blocks = chain.blocks.clone();
 
     let spend = &blocks[chain.spend_height as usize].txdata[1];

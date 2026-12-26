@@ -1,5 +1,6 @@
 //! One-shot isolated SOCKS broadcast of locally submitted transactions.
 
+use crate::codec::Wire;
 use crate::error::NetError;
 use crate::i2p_sam::{I2pSam, SAM_REPLY_TIMEOUT};
 use crate::msg_decode::decode_framed_offload;
@@ -16,7 +17,6 @@ use crate::v2::{read_v2_frame, write_v2_msg, V2Reader, V2Writer};
 use crate::{NetAddr, OnlyNet};
 use bitcoin::p2p::message::NetworkMessage;
 use bitcoin::p2p::message_blockdata::Inventory;
-use bitcoin::p2p::Magic;
 use bitcoin::{Transaction, Txid};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -68,17 +68,17 @@ pub async fn send_tx_isolated(
     proxies: &NetProxies,
     net_totals: &NetTotals,
     target: NetAddr,
-    magic: Magic,
+    wire: &Wire,
     tx: Transaction,
 ) -> Result<(), NetError> {
-    send_tx_isolated_timed(proxies, net_totals, target, magic, tx, HANDSHAKE_TIMEOUT).await
+    send_tx_isolated_timed(proxies, net_totals, target, wire, tx, HANDSHAKE_TIMEOUT).await
 }
 
 pub async fn send_tx_isolated_timed(
     proxies: &NetProxies,
     net_totals: &NetTotals,
     target: NetAddr,
-    magic: Magic,
+    wire: &Wire,
     tx: Transaction,
     limit: Duration,
 ) -> Result<(), NetError> {
@@ -86,7 +86,7 @@ pub async fn send_tx_isolated_timed(
         proxies,
         net_totals,
         target,
-        magic,
+        wire,
         tx,
         limit,
         SAM_REPLY_TIMEOUT,
@@ -98,7 +98,7 @@ pub async fn send_tx_isolated_bounded(
     proxies: &NetProxies,
     net_totals: &NetTotals,
     target: NetAddr,
-    magic: Magic,
+    wire: &Wire,
     tx: Transaction,
     limit: Duration,
     sam_reply: Duration,
@@ -114,7 +114,7 @@ pub async fn send_tx_isolated_bounded(
     let (_ver, mut reader, mut writer, _wire, tcp_shutdown) = connect_and_handshake_timed(
         limit,
         stream,
-        magic,
+        wire,
         our,
         their,
         0,
@@ -125,7 +125,7 @@ pub async fn send_tx_isolated_bounded(
     )
     .await?;
     let handed_over =
-        tokio::time::timeout_at(deadline, hand_over_tx(&mut reader, &mut writer, magic, tx)).await;
+        tokio::time::timeout_at(deadline, hand_over_tx(&mut reader, &mut writer, wire, tx)).await;
     let _ = tcp_shutdown.shutdown(std::net::Shutdown::Both);
     handed_over.map_err(|_| NetError::Timeout)?
 }
@@ -162,26 +162,27 @@ async fn dial_isolated(
 async fn hand_over_tx(
     reader: &mut V2Reader,
     writer: &mut V2Writer,
-    magic: Magic,
+    wire: &Wire,
     tx: Transaction,
 ) -> Result<(), NetError> {
     let txid = tx.compute_txid();
     write_v2_msg(
+        wire,
         writer,
         NetworkMessage::Inv(vec![Inventory::Transaction(txid)]),
     )
     .await?;
     loop {
-        if let NetworkMessage::GetData(asked) = next_message(reader, magic).await? {
+        if let NetworkMessage::GetData(asked) = next_message(reader, wire).await? {
             if asked.iter().any(|inv| asks_for(inv, txid)) {
                 break;
             }
         }
     }
-    write_v2_msg(writer, NetworkMessage::Tx(tx)).await?;
+    write_v2_msg(wire, writer, NetworkMessage::Tx(tx)).await?;
     let nonce = rand_nonce();
-    write_v2_msg(writer, NetworkMessage::Ping(nonce)).await?;
-    while next_message(reader, magic).await? != NetworkMessage::Pong(nonce) {}
+    write_v2_msg(wire, writer, NetworkMessage::Ping(nonce)).await?;
+    while next_message(reader, wire).await? != NetworkMessage::Pong(nonce) {}
     Ok(())
 }
 
@@ -198,8 +199,8 @@ fn asks_for(inv: &Inventory, txid: bitcoin::Txid) -> bool {
     matches!(inv, Inventory::Transaction(t) | Inventory::WitnessTransaction(t) if *t == txid)
 }
 
-async fn next_message(reader: &mut V2Reader, magic: Magic) -> Result<NetworkMessage, NetError> {
-    let frame = read_v2_frame(reader, magic).await?;
+async fn next_message(reader: &mut V2Reader, wire: &Wire) -> Result<NetworkMessage, NetError> {
+    let frame = read_v2_frame(reader, wire).await?;
     Ok(decode_framed_offload(frame).await?.into_payload())
 }
 
@@ -211,7 +212,7 @@ pub async fn isolated_broadcast_known_tx(
     proxies: &NetProxies,
     peers: &PeerHub,
     addrman: &Mutex<AddrMan>,
-    magic: Magic,
+    wire: &Wire,
     txid: bitcoin::Txid,
     tx: Transaction,
     in_pool: impl Fn() -> bool,
@@ -235,7 +236,7 @@ pub async fn isolated_broadcast_known_tx(
             rbitcoin_log::info!("isolated broadcast {txid}: left the mempool, not sent to {t}");
             return IsolatedBroadcast::Finished;
         }
-        match send_tx_isolated(proxies, peers.net_totals(), t, magic, tx.clone()).await {
+        match send_tx_isolated(proxies, peers.net_totals(), t, wire, tx.clone()).await {
             Ok(()) => rbitcoin_log::info!("isolated broadcast {txid} to {t}: sent"),
             // A failed dial is this target's attempt. The next target, or the
             // next queued tx, runs immediately. There is no poll interval.
@@ -268,7 +269,7 @@ pub fn spawn_isolated_broadcast_loop(
     proxies: NetProxies,
     peers: Arc<PeerHub>,
     addrman: Arc<Mutex<AddrMan>>,
-    magic: Magic,
+    wire: Wire,
     resend_sweep: Duration,
 ) -> JoinHandle<()> {
     if !mp.isolated_broadcast() {
@@ -319,7 +320,7 @@ pub fn spawn_isolated_broadcast_loop(
             // and this check never waits on the mempool lock.
             let in_pool = || mp.is_local_origin(&txid);
             let outcome =
-                isolated_broadcast_known_tx(&proxies, &peers, &addrman, magic, txid, tx, in_pool)
+                isolated_broadcast_known_tx(&proxies, &peers, &addrman, &wire, txid, tx, in_pool)
                     .await;
             mp.isolated_sent(&txid);
             if outcome == IsolatedBroadcast::NoTargets {

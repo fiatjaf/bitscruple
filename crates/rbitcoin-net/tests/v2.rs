@@ -2,7 +2,6 @@ use bip324::futures::Protocol;
 use bip324::io::Payload;
 use bip324::{PacketType, Role};
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use bitcoin::Network;
 use rbitcoin_net::error::NetError;
 use rbitcoin_net::v2::*;
@@ -10,8 +9,8 @@ use tokio::io::duplex;
 use tokio::io::AsyncWriteExt;
 use tokio::io::{AsyncReadExt, BufReader};
 
-fn mainnet_magic() -> Magic {
-    Magic::from(Network::Bitcoin)
+fn fake_wire() -> rbitcoin_net::codec::Wire {
+    rbitcoin_net::codec::Wire::fake()
 }
 
 /// Short-id table, encode/parse roundtrips, long-form digit acceptance,
@@ -90,7 +89,7 @@ fn v2_short_ids_encode_parse_and_error_contracts() {
 
 fn check_v2_roundtrips_and_errors() {
     use bitcoin::blockdata::constants::genesis_block;
-    let magic = mainnet_magic();
+    let magic = &*Box::leak(Box::new(fake_wire()));
     // Live short-id messages roundtrip with non-zero short-id prefix.
     for payload in [
         NetworkMessage::Ping(1),
@@ -101,19 +100,19 @@ fn check_v2_roundtrips_and_errors() {
             version: 2,
         }),
     ] {
-        let contents = encode_v2_contents(payload.clone()).unwrap();
+        let contents = encode_v2_contents(&fake_wire(), payload.clone()).unwrap();
         assert_ne!(contents[0], 0, "expected short id for {:?}", payload.cmd());
         let frame = parse_v2_contents(magic, &contents).unwrap();
         assert_eq!(frame.decode().payload().cmd(), payload.cmd());
     }
 
     // Ping short id specifics, long-form verack and sendaddrv2 (with digit).
-    let ping = encode_v2_contents(NetworkMessage::Ping(0xdead_beef)).unwrap();
+    let ping = encode_v2_contents(&fake_wire(), NetworkMessage::Ping(0xdead_beef)).unwrap();
     assert_eq!((ping[0], ping.len()), (18, 9));
     let frame = parse_v2_contents(magic, &ping).unwrap();
     assert!(frame.is_ping() && frame.ping_nonce() == Some(0xdead_beef));
 
-    let verack = encode_v2_contents(NetworkMessage::Verack).unwrap();
+    let verack = encode_v2_contents(&fake_wire(), NetworkMessage::Verack).unwrap();
     assert_eq!((verack[0], &verack[1..7]), (0, b"verack".as_slice()));
     assert!(matches!(
         parse_v2_contents(magic, &verack)
@@ -122,7 +121,7 @@ fn check_v2_roundtrips_and_errors() {
             .payload(),
         NetworkMessage::Verack
     ));
-    let sav2 = encode_v2_contents(NetworkMessage::SendAddrV2).unwrap();
+    let sav2 = encode_v2_contents(&fake_wire(), NetworkMessage::SendAddrV2).unwrap();
     assert_eq!((sav2[0], &sav2[1..11]), (0, b"sendaddrv2".as_slice()));
     assert!(matches!(
         parse_v2_contents(magic, &sav2)
@@ -135,9 +134,9 @@ fn check_v2_roundtrips_and_errors() {
     // v2 has no checksum; block decodes cleanly.
     let genesis = genesis_block(Network::Bitcoin);
     let want = genesis.block_hash();
-    let blk = encode_v2_contents(NetworkMessage::Block(genesis)).unwrap();
+    let blk = encode_v2_contents(&fake_wire(), NetworkMessage::Block(genesis)).unwrap();
     assert!(matches!(
-        parse_v2_contents(Magic::from(Network::Bitcoin), &blk)
+        parse_v2_contents(&fake_wire(), &blk)
             .unwrap()
             .decode()
             .payload(),
@@ -166,23 +165,30 @@ type DuplexHalf = tokio::io::DuplexStream;
 
 async fn handshake_role(
     stream: DuplexHalf,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
     role: Role,
 ) -> (
     bip324::futures::ProtocolReader<BufReader<tokio::io::ReadHalf<DuplexHalf>>>,
     bip324::futures::ProtocolWriter<tokio::io::WriteHalf<DuplexHalf>>,
 ) {
     let (rh, wh) = tokio::io::split(stream);
-    Protocol::new(magic.to_bytes(), role, None, None, BufReader::new(rh), wh)
-        .await
-        .expect("v2 handshake")
-        .into_split()
+    Protocol::new(
+        magic.magic.to_bytes(),
+        role,
+        None,
+        None,
+        BufReader::new(rh),
+        wh,
+    )
+    .await
+    .expect("v2 handshake")
+    .into_split()
 }
 
 /// Duplex ping/pong, IBD ciphertext buffer reuse, and v1-peer magic rejection.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
-    let magic = mainnet_magic();
+    let magic = &*Box::leak(Box::new(fake_wire()));
     let dur = std::time::Duration::from_secs(5);
 
     // 1. Duplex ping/pong roundtrip.
@@ -196,7 +202,7 @@ async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
                 assert!(frame.is_ping());
                 let n = frame.ping_nonce().unwrap();
                 w.write(&Payload::genuine(
-                    encode_v2_contents(NetworkMessage::Pong(n)).unwrap(),
+                    encode_v2_contents(&fake_wire(), NetworkMessage::Pong(n)).unwrap(),
                 ))
                 .await
                 .unwrap();
@@ -208,7 +214,7 @@ async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
         let (r, mut w) = handshake_role(client, magic, Role::Initiator).await;
         write_v2_contents(
             &mut w,
-            encode_v2_contents(NetworkMessage::Ping(42)).unwrap(),
+            encode_v2_contents(&fake_wire(), NetworkMessage::Ping(42)).unwrap(),
         )
         .await
         .unwrap();
@@ -230,7 +236,7 @@ async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
         let (_r, mut w) = handshake_role(server, magic, Role::Responder).await;
         for n in [1u64, 2, 3] {
             w.write(&Payload::genuine(
-                encode_v2_contents(NetworkMessage::Pong(n)).unwrap(),
+                encode_v2_contents(&fake_wire(), NetworkMessage::Pong(n)).unwrap(),
             ))
             .await
             .unwrap();
@@ -269,7 +275,7 @@ async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
     let server_task = tokio::spawn(async move {
         let (rh, wh) = tokio::io::split(server);
         Protocol::new(
-            magic.to_bytes(),
+            magic.magic.to_bytes(),
             Role::Responder,
             None,
             None,
@@ -281,7 +287,7 @@ async fn bip324_duplex_ping_ibd_buf_and_v1_reject() {
     let mut their_key = [0u8; 64];
     client.read_exact(&mut their_key).await.unwrap();
     let mut v1_key = [0u8; 64];
-    v1_key[..4].copy_from_slice(&magic.to_bytes());
+    v1_key[..4].copy_from_slice(&magic.magic.to_bytes());
     client.write_all(&v1_key).await.unwrap();
     client.flush().await.unwrap();
     let err = match tokio::time::timeout(dur, server_task)
@@ -303,7 +309,7 @@ async fn inbound_holds_ellswift_until_v1_prefix_mismatch() {
     use tokio::net::TcpStream;
     use tokio::time::{timeout, Duration};
 
-    let magic = Magic::from(Network::Regtest);
+    let magic = &*Box::leak(Box::new(fake_wire()));
     let (listener, addr) = rbitcoin_net::testutil::bind_loopback().await;
     let server = tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
@@ -317,7 +323,7 @@ async fn inbound_holds_ellswift_until_v1_prefix_mismatch() {
     });
 
     let mut client = TcpStream::connect(addr).await.unwrap();
-    client.write_all(&magic.to_bytes()).await.unwrap();
+    client.write_all(&magic.magic.to_bytes()).await.unwrap();
     client.flush().await.unwrap();
 
     let mut probe = [0u8; 8];
@@ -343,12 +349,12 @@ async fn inbound_holds_ellswift_until_v1_prefix_mismatch() {
 async fn garbage_read_by_v2_peer(
     stream: &mut tokio::net::TcpStream,
     role: Role,
-    magic: Magic,
+    magic: &rbitcoin_net::codec::Wire,
 ) -> usize {
     use bip324::{GarbageResult, Handshake, Initialized, ReceivedKey, VersionResult};
 
     let mut key = vec![0u8; Handshake::<Initialized>::send_key_len(None)];
-    let peer = Handshake::<Initialized>::new(magic.to_bytes(), role)
+    let peer = Handshake::<Initialized>::new(magic.magic.to_bytes(), role)
         .unwrap()
         .send_key(None, &mut key)
         .unwrap();
@@ -417,7 +423,7 @@ fn assert_garbage_lengths_vary(direction: &str, mut samples: Vec<usize>) {
 async fn v2_peer_reads_random_length_garbage_from_us() {
     use tokio::net::TcpStream;
 
-    let magic = Magic::from(Network::Regtest);
+    let magic = &*Box::leak(Box::new(fake_wire()));
     let mut outbound = Vec::new();
     let mut inbound = Vec::new();
     for _ in 0..4 {
@@ -465,7 +471,7 @@ async fn v2_oversized_prefix_and_decoy_rate_hook() {
     use rbitcoin_net::peer::BAN_SCORE_THRESHOLD;
     use rbitcoin_net::peer_dos::{decoy_stays, PeerRateLimiter, RATE_LIMIT_BAN_SCORE};
 
-    let magic = mainnet_magic();
+    let magic = &*Box::leak(Box::new(fake_wire()));
     let dur = std::time::Duration::from_secs(5);
     let encrypt_packet = |cipher: &mut OutboundCipher, plain: &[u8], kind: PacketType| {
         let mut packet = vec![0u8; OutboundCipher::encryption_buffer_len(plain.len())];
@@ -492,7 +498,7 @@ async fn v2_oversized_prefix_and_decoy_rate_hook() {
     assert!(matches!(res, Err(NetError::MessageTooLarge(n)) if n == too_big));
 
     // 2. Decoy reaches rate hook; progress reports following ping length.
-    let ping = encode_v2_contents(NetworkMessage::Ping(7)).unwrap();
+    let ping = encode_v2_contents(&fake_wire(), NetworkMessage::Ping(7)).unwrap();
     let ping_len = ping.len();
     let (client, server) = duplex(64 * 1024);
     let server_task = tokio::spawn(async move {
@@ -602,7 +608,11 @@ fn v2_fixtures_and_regtest_seeds_roundtrip() {
     for (name, msg) in cases {
         let path = v2_fixture_path(name);
         let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-        assert_eq!(raw, encode_v2_contents(msg).unwrap(), "{name}");
+        assert_eq!(
+            raw,
+            encode_v2_contents(&fake_wire(), msg).unwrap(),
+            "{name}"
+        );
         parse_v2_regtest(&raw).unwrap();
     }
     let addr = v2_fixture_path("addrv2_empty.bin");
@@ -709,26 +719,34 @@ fn encode_v2_payload_keeps_a_short_message_on_the_caller() {
     } else {
         Duration::from_millis(200)
     };
+    let wire = &fake_wire();
     let short = poll_until(
-        Box::pin(encode_v2_payload(NetworkMessage::Verack)),
+        Box::pin(encode_v2_payload(wire, NetworkMessage::Verack)),
         short_limit,
     )
     .unwrap();
-    assert_eq!(short, encode_v2_contents(NetworkMessage::Verack).unwrap());
+    assert_eq!(
+        short,
+        encode_v2_contents(&fake_wire(), NetworkMessage::Verack).unwrap()
+    );
     let one = rbitcoin_consensus::testutil::regtest_genesis().header;
     let headers = poll_until(
-        Box::pin(encode_v2_payload(NetworkMessage::Headers(vec![one; 8]))),
+        Box::pin(encode_v2_payload(
+            wire,
+            NetworkMessage::Headers(vec![one; 8]),
+        )),
         short_limit,
     )
     .unwrap();
     assert_eq!(
         headers,
-        encode_v2_contents(NetworkMessage::Headers(vec![one; 8])).unwrap()
+        encode_v2_contents(&fake_wire(), NetworkMessage::Headers(vec![one; 8])).unwrap()
     );
 
-    let mut heavy = Box::pin(encode_v2_payload(NetworkMessage::Block(genesis_block(
-        Network::Regtest,
-    ))));
+    let mut heavy = Box::pin(encode_v2_payload(
+        wire,
+        NetworkMessage::Block(genesis_block(Network::Regtest)),
+    ));
     use std::future::Future;
     let waker = {
         use std::sync::Arc;
@@ -750,9 +768,10 @@ fn encode_v2_payload_keeps_a_short_message_on_the_caller() {
     let got = poll_until(heavy, Duration::from_secs(2)).unwrap();
     assert_eq!(
         got,
-        encode_v2_contents(NetworkMessage::Block(
-            rbitcoin_consensus::testutil::regtest_genesis()
-        ))
+        encode_v2_contents(
+            &fake_wire(),
+            NetworkMessage::Block(rbitcoin_consensus::testutil::regtest_genesis())
+        )
         .unwrap()
     );
 }
@@ -776,10 +795,13 @@ fn encode_v2_contents_rejects_oversize_version_user_agent() {
         start_height: 0,
         relay: false,
     };
-    encode_v2_contents(NetworkMessage::Version(ver(MAX_SUBVERSION_LENGTH)))
-        .expect("256-byte user_agent encodes");
+    encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::Version(ver(MAX_SUBVERSION_LENGTH)),
+    )
+    .expect("256-byte user_agent encodes");
     assert!(matches!(
-        encode_v2_contents(NetworkMessage::Version(ver(MAX_SUBVERSION_LENGTH + 1))),
+        encode_v2_contents(&fake_wire(),NetworkMessage::Version(ver(MAX_SUBVERSION_LENGTH + 1))),
         Err(NetError::MessageTooLarge(n)) if n == MAX_SUBVERSION_LENGTH + 1
     ));
 }
@@ -797,70 +819,87 @@ fn v2_encode_parse_caps_and_unknown_command() {
 
     let hash = BlockHash::from_byte_array([7u8; 32]);
     let tx = Inventory::Transaction(Txid::all_zeros());
-    encode_v2_contents(NetworkMessage::Inv(vec![tx; MAX_INV_SIZE])).unwrap();
+    encode_v2_contents(&fake_wire(), NetworkMessage::Inv(vec![tx; MAX_INV_SIZE])).unwrap();
     assert!(matches!(
-        encode_v2_contents(NetworkMessage::Inv(vec![tx; MAX_INV_SIZE + 1])),
+        encode_v2_contents(&fake_wire(),NetworkMessage::Inv(vec![tx; MAX_INV_SIZE + 1])),
         Err(NetError::MessageTooLarge(n)) if n == MAX_INV_SIZE + 1
     ));
-    encode_v2_contents(NetworkMessage::GetData(vec![tx; MAX_INV_SIZE])).unwrap();
+    encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::GetData(vec![tx; MAX_INV_SIZE]),
+    )
+    .unwrap();
     assert!(matches!(
-        encode_v2_contents(NetworkMessage::GetData(vec![tx; MAX_INV_SIZE + 1])),
+        encode_v2_contents(
+            &fake_wire(),
+            NetworkMessage::GetData(vec![tx; MAX_INV_SIZE + 1])
+        ),
         Err(NetError::MessageTooLarge(_))
     ));
 
     let loc_ok = vec![hash; MAX_LOCATOR_SZ];
     let loc_over = vec![hash; MAX_LOCATOR_SZ + 1];
-    encode_v2_contents(NetworkMessage::GetHeaders(GetHeadersMessage::new(
-        loc_ok.clone(),
-        hash,
-    )))
+    encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::GetHeaders(GetHeadersMessage::new(loc_ok.clone(), hash)),
+    )
     .unwrap();
     assert!(matches!(
-        encode_v2_contents(NetworkMessage::GetHeaders(GetHeadersMessage::new(
+        encode_v2_contents(&fake_wire(),NetworkMessage::GetHeaders(GetHeadersMessage::new(
             loc_over.clone(),
             hash,
         ))),
         Err(NetError::MessageTooLarge(n)) if n == MAX_LOCATOR_SZ + 1
     ));
-    encode_v2_contents(NetworkMessage::GetBlocks(GetBlocksMessage::new(
-        loc_ok, hash,
-    )))
+    encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::GetBlocks(GetBlocksMessage::new(loc_ok, hash)),
+    )
     .unwrap();
     assert!(matches!(
-        encode_v2_contents(NetworkMessage::GetBlocks(GetBlocksMessage::new(
+        encode_v2_contents(&fake_wire(),NetworkMessage::GetBlocks(GetBlocksMessage::new(
             loc_over, hash,
         ))),
         Err(NetError::MessageTooLarge(n)) if n == MAX_LOCATOR_SZ + 1
     ));
 
     let cmd = CommandString::try_from("xyzzy").expect("command");
-    let contents = encode_v2_contents(NetworkMessage::Unknown {
-        command: cmd,
-        payload: vec![],
-    })
+    let contents = encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::Unknown {
+            command: cmd,
+            payload: vec![],
+        },
+    )
     .unwrap();
     assert_eq!(contents[0], 0);
     assert_eq!(&contents[1..6], b"xyzzy");
 
     let mut huge = vec![0u8; 1 + MAX_PROTOCOL_MESSAGE_LENGTH];
     huge[0] = 18;
-    parse_v2_contents(mainnet_magic(), &huge).unwrap();
+    parse_v2_contents(&fake_wire(), &huge).unwrap();
     huge.push(0);
     assert!(matches!(
-        parse_v2_contents(mainnet_magic(), &huge),
+        parse_v2_contents( &fake_wire(), &huge),
         Err(NetError::MessageTooLarge(n)) if n == MAX_PROTOCOL_MESSAGE_LENGTH + 1
     ));
 
-    let over_body = encode_v2_contents(NetworkMessage::Unknown {
-        command: CommandString::try_from("xyzzy").expect("command"),
-        payload: vec![0u8; MAX_PROTOCOL_MESSAGE_LENGTH + 1],
-    });
+    let over_body = encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::Unknown {
+            command: CommandString::try_from("xyzzy").expect("command"),
+            payload: vec![0u8; MAX_PROTOCOL_MESSAGE_LENGTH + 1],
+        },
+    );
     assert!(matches!(over_body, Err(NetError::MessageTooLarge(_))));
     // Equality with the cap is a legal body. `>` to `>=` rejects it.
-    let at_cap = encode_v2_contents(NetworkMessage::Unknown {
-        command: CommandString::try_from("xyzzy").expect("command"),
-        payload: vec![0u8; MAX_PROTOCOL_MESSAGE_LENGTH],
-    });
+    let at_cap = encode_v2_contents(
+        &fake_wire(),
+        NetworkMessage::Unknown {
+            command: CommandString::try_from("xyzzy").expect("command"),
+            payload: vec![0u8; MAX_PROTOCOL_MESSAGE_LENGTH],
+        },
+    );
     assert!(at_cap.is_ok(), "{at_cap:?}");
 
     let verack = command_to_12("verack");
@@ -874,8 +913,8 @@ fn v2_encode_parse_caps_and_unknown_command() {
 async fn max_size_v2_packet_is_not_too_large() {
     use bip324::OutboundCipher;
 
-    let magic = mainnet_magic();
-    let magic_b = magic.to_bytes();
+    let magic = &*Box::leak(Box::new(fake_wire()));
+    let magic_b = magic.magic.to_bytes();
     let (client, server) = duplex(64 * 1024);
 
     let server_task = tokio::spawn(async move {

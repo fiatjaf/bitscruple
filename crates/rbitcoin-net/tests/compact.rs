@@ -484,7 +484,7 @@ fn apply_rejects_oob_filled_slot_duplicate_and_leftover_hole() {
 
 fn mined_h1_two_tx_hsi() -> HeaderAndShortIds {
     use rbitcoin_consensus::{genesis_block, mine_regtest_paying, ChainParams};
-    let genesis = genesis_block(&ChainParams::regtest());
+    let genesis = genesis_block(&ChainParams::fake());
     let block = mine_regtest_paying(
         genesis.block_hash(),
         genesis.header.time + 600,
@@ -505,18 +505,27 @@ fn cmpct_fixture_path(name: &str) -> std::path::PathBuf {
 fn v2_cmpct_framing_and_mined_h1_fixture() {
     use rbitcoin_consensus::{genesis_block, ChainParams};
 
-    let ping = rbitcoin_net::v2::encode_v2_contents(NetworkMessage::Ping(7)).unwrap();
+    let ping = rbitcoin_net::v2::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Ping(7),
+    )
+    .unwrap();
     assert_eq!(classify_v2_cmpct_peer(&ping), CmpctPeerFrame::Ping(7));
-    let pong = rbitcoin_net::v2::encode_v2_contents(NetworkMessage::Pong(7)).unwrap();
+    let pong = rbitcoin_net::v2::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Pong(7),
+    )
+    .unwrap();
     assert_eq!(classify_v2_cmpct_peer(&pong), CmpctPeerFrame::Pong(7));
-    let get = rbitcoin_net::v2::encode_v2_contents(NetworkMessage::GetBlockTxn(
-        bitcoin::p2p::message_compact_blocks::GetBlockTxn {
+    let get = rbitcoin_net::v2::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::GetBlockTxn(bitcoin::p2p::message_compact_blocks::GetBlockTxn {
             txs_request: bitcoin::bip152::BlockTransactionsRequest {
                 block_hash: BlockHash::from_byte_array([7; 32]),
                 indexes: vec![1, 4],
             },
-        },
-    ))
+        }),
+    )
     .unwrap();
     assert_eq!(
         classify_v2_cmpct_peer(&get),
@@ -524,10 +533,12 @@ fn v2_cmpct_framing_and_mined_h1_fixture() {
     );
     assert_eq!(classify_v2_cmpct_peer(&[]), CmpctPeerFrame::Other);
 
-    let genesis = genesis_block(&ChainParams::regtest());
-    let hdr_frame =
-        rbitcoin_net::v2::encode_v2_contents(NetworkMessage::Headers(vec![genesis.header]))
-            .unwrap();
+    let genesis = genesis_block(&ChainParams::fake());
+    let hdr_frame = rbitcoin_net::v2::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Headers(vec![genesis.header]),
+    )
+    .unwrap();
     assert_eq!(
         v2_header_hashes(&hdr_frame),
         Some(vec![genesis.block_hash()])
@@ -555,7 +566,7 @@ const COLLISION_WINNER_TIME: u32 = 1_300_060_001;
 
 fn collision_parents() -> (Block, Block) {
     use rbitcoin_consensus::{genesis_block, mine_empty_regtest, ChainParams};
-    let genesis = genesis_block(&ChainParams::regtest());
+    let genesis = genesis_block(&ChainParams::fake());
     let stale = mine_empty_regtest(genesis.block_hash(), COLLISION_STALE_TIME, 1);
     let mut winner = mine_empty_regtest(genesis.block_hash(), COLLISION_WINNER_TIME, 1);
     if winner.block_hash() == stale.block_hash() {

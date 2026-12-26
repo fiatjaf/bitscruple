@@ -9,8 +9,9 @@ use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
 use bitcoin::p2p::message::NetworkMessage;
 use bitcoin::p2p::message_blockdata::{GetHeadersMessage, Inventory};
-use bitcoin::p2p::{Magic, ServiceFlags};
+use bitcoin::p2p::ServiceFlags;
 use bitcoin::BlockHash;
+use rbitcoin_net::codec::Wire;
 use rbitcoin_net::codec::{FramedMessage, MAX_INV_SIZE};
 use rbitcoin_net::error::NetError;
 use rbitcoin_net::msg_decode::spawn_decode_then_with_err;
@@ -758,7 +759,7 @@ pub fn note_open_block(
     contents_len: usize,
     buffered: usize,
 ) {
-    if contents_len <= rbitcoin_net::codec::max_headers_contents() {
+    if contents_len <= rbitcoin_net::codec::MAX_HEADERS_CONTENTS {
         open.store(0, Ordering::Relaxed);
         return;
     }
@@ -1063,7 +1064,7 @@ impl IbdReadCtx {
 pub async fn read_ibd_peer(
     id: usize,
     net: rbitcoin_net::NetAddr,
-    magic: Magic,
+    wire: Wire,
     mut reader: V2Reader,
     out_tx: mpsc::UnboundedSender<NetworkMessage>,
     sinks_r: PeerEventSinks,
@@ -1107,7 +1108,7 @@ pub async fn read_ibd_peer(
         let mut frame_contents_len = None;
         let frame = read_v2_frame_with_progress(
             &mut reader,
-            magic,
+            &wire,
             |buffered, contents_len| {
                 frame_contents_len = Some(contents_len);
                 note_read_progress(&bytes_io, &any_rx_ms, &mut prog_mark, buffered);
@@ -1195,6 +1196,7 @@ pub async fn write_ibd_pong<E: IbdPongEmit>(
 }
 
 struct IbdPongWriter<'a> {
+    wire: &'a Wire,
     writer: &'a mut PeerWriter,
     session: Option<&'a LivePeer>,
 }
@@ -1205,23 +1207,33 @@ impl IbdPongEmit for IbdPongWriter<'_> {
         &mut self,
         nonce: u64,
     ) -> impl std::future::Future<Output = Result<(), NetError>> + Send + '_ {
-        async move { write_ibd_msg(self.writer, self.session, NetworkMessage::Pong(nonce)).await }
+        async move {
+            write_ibd_msg(
+                self.wire,
+                self.writer,
+                self.session,
+                NetworkMessage::Pong(nonce),
+            )
+            .await
+        }
     }
 }
 
 async fn write_ibd_msg(
+    wire: &Wire,
     writer: &mut PeerWriter,
     session: Option<&LivePeer>,
     message: NetworkMessage,
 ) -> Result<(), NetError> {
-    let contents = encode_v2_payload(message).await?;
+    let contents = encode_v2_payload(wire, message).await?;
     write_counted(writer, session, contents).await
 }
 
 async fn write_ibd_getdata(
+    wire: &Wire,
     writer: &mut PeerWriter,
     session: Option<&LivePeer>,
-    wire: &GetdataWire,
+    asked: &GetdataWire,
     hashes: &[BlockHash],
 ) -> Result<(), NetError> {
     for chunk in hashes.chunks(MAX_INV_SIZE) {
@@ -1229,8 +1241,8 @@ async fn write_ibd_getdata(
         if inv.is_empty() {
             continue;
         }
-        write_ibd_msg(writer, session, NetworkMessage::GetData(inv)).await?;
-        wire.wrote(chunk.len(), ibd_mono_ms());
+        write_ibd_msg(wire, writer, session, NetworkMessage::GetData(inv)).await?;
+        asked.wrote(chunk.len(), ibd_mono_ms());
     }
     Ok(())
 }
@@ -1255,12 +1267,13 @@ pub fn merge_queued_getdata(
 
 #[allow(clippy::too_many_arguments)] // IBD command and pong queues share the reported writer
 pub async fn write_ibd_peer(
+    wire: Wire,
     id: usize,
     mut cmd_rx: mpsc::UnboundedReceiver<PeerCmd>,
     mut out_rx: mpsc::UnboundedReceiver<NetworkMessage>,
     writer: V2Writer,
     sinks_w: PeerEventSinks,
-    wire: Arc<GetdataWire>,
+    asked: Arc<GetdataWire>,
     pong: Arc<PongSlot>,
     session: Option<Arc<LivePeer>>,
     mut reported_rx: Option<PeerOutRx>,
@@ -1280,7 +1293,7 @@ pub async fn write_ibd_peer(
             _ = heartbeat.tick(), if session.is_some() => {
                 let peer = session.as_ref().expect("reported sessions use the heartbeat");
                 if let Some(nonce) = peer.take_ping_send(peer.clock_now()) {
-                    if write_ibd_msg(&mut writer, Some(peer), NetworkMessage::Ping(nonce)).await.is_err() {
+                    if write_ibd_msg(&wire, &mut writer, Some(peer), NetworkMessage::Ping(nonce)).await.is_err() {
                         sinks_w.send_body(PeerEvent::Dead {
                             peer: id,
                             reason: "write ping failed".into(),
@@ -1297,7 +1310,7 @@ pub async fn write_ibd_peer(
                 }
             }, if reported_rx.is_some() => {
                 let Some(queued) = queued else { break };
-                if write_queued_peer_out(&mut writer, session.as_deref(), queued).await.is_err() {
+                if write_queued_peer_out(&wire, &mut writer, session.as_deref(), queued).await.is_err() {
                     sinks_w.send_body(PeerEvent::Dead {
                         peer: id,
                         reason: "write reported outbound failed".into(),
@@ -1323,6 +1336,7 @@ pub async fn write_ibd_peer(
                             BlockHash::from_byte_array([0u8; 32]),
                         );
                         if write_ibd_msg(
+                            &wire,
                             &mut writer,
                             session.as_deref(),
                             NetworkMessage::GetHeaders(gh),
@@ -1339,7 +1353,7 @@ pub async fn write_ibd_peer(
                     }
                     Some(PeerCmd::GetData { mut hashes }) => {
                         after_getdata = merge_queued_getdata(&mut hashes, &mut cmd_rx);
-                        if write_ibd_getdata(&mut writer, session.as_deref(), &wire, &hashes).await.is_err() {
+                        if write_ibd_getdata(&wire, &mut writer, session.as_deref(), &asked, &hashes).await.is_err() {
                             sinks_w.send_body(PeerEvent::Dead {
                                 peer: id,
                                 reason: "write getdata failed".into(),
@@ -1356,12 +1370,13 @@ pub async fn write_ibd_peer(
                         let failed = match payload {
                             NetworkMessage::Pong(queued) => {
                                 let mut emit = IbdPongWriter {
+                                    wire: &wire,
                                     writer: &mut writer,
                                     session: session.as_deref(),
                                 };
                                 write_ibd_pong(&pong, queued, &mut emit).await.is_err()
                             }
-                            other => write_ibd_msg(&mut writer, session.as_deref(), other).await.is_err(),
+                            other => write_ibd_msg(&wire, &mut writer, session.as_deref(), other).await.is_err(),
                         };
                         if failed {
                             sinks_w.send_body(PeerEvent::Dead {
@@ -1416,7 +1431,7 @@ impl Drop for IbdPeerRegistration {
 pub async fn spawn_peer(
     id: usize,
     addr: rbitcoin_net::NetAddr,
-    magic: Magic,
+    wire: Wire,
     local: SocketAddr,
     tip_h: Option<u32>,
     mut sinks: PeerEventSinks,
@@ -1492,7 +1507,7 @@ pub async fn spawn_peer(
     let (ver, reader, writer, counters, tcp_shutdown) = connect_and_handshake_timed(
         HANDSHAKE_TIMEOUT,
         stream,
-        magic,
+        &wire,
         local,
         version_socket,
         tip_h.map(|h| h as i32).unwrap_or(0),
@@ -1569,7 +1584,7 @@ pub async fn spawn_peer(
         let reader_task = tokio::spawn(read_ibd_peer(
             id,
             addr,
-            magic,
+            wire.clone(),
             reader,
             out_tx,
             sinks_r,
@@ -1598,6 +1613,7 @@ pub async fn spawn_peer(
 
         let sinks_w = sinks.clone();
         let writer_task = tokio::spawn(write_ibd_peer(
+            wire,
             id,
             cmd_rx,
             out_rx,

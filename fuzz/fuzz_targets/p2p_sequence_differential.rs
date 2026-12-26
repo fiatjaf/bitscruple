@@ -9,7 +9,7 @@ use std::time::Duration;
 use bitcoin::hashes::Hash;
 use bitcoin::BlockHash;
 use libfuzzer_sys::fuzz_target;
-use rbitcoin_consensus::Milestone;
+use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_fuzz::{
     check_diff_env, cmpct_getblocktxn_agrees, cmpct_missing_for_case, compare_one,
     compare_tx_bytes, encode_cmpctblock_v2, encode_feefilter_payload, encode_getheaders_empty_v2,
@@ -68,7 +68,7 @@ fn base() -> &'static Base {
         let q = Query::open_or_create_tiny(store.join("store")).unwrap_or_else(|e| {
             harness_failure(&format!("query open: {e}"));
         });
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = ChainHub::new(q, params.clone(), Milestone::NONE);
         hub.ensure_genesis()
             .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));
@@ -211,7 +211,7 @@ enum StepFate {
 }
 
 fn known_headers(b: &Base) -> Vec<BlockHash> {
-    let genesis = genesis_diff_tip(&ChainParams::regtest()).hash;
+    let genesis = genesis_diff_tip(&ChainParams::fake()).hash;
     let tip = b.hub.tip_hash().unwrap_or(genesis);
     if tip == genesis {
         vec![genesis]

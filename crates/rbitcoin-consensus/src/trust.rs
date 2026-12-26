@@ -97,8 +97,6 @@ fn apply_block(s: &str) -> bool {
             | "bip34 coinbase script empty"
             | "bad-cb-height"
             | "bad-blk-sigops"
-            | "coinbase excess value"
-            | "bad-cb-amount"
     )
 }
 
@@ -125,7 +123,7 @@ pub fn is_warn_and_apply(err: &ConsensusError) -> bool {
 /// Public reject text for a warn-and-apply fault.
 ///
 /// Block connect classifies [`ConsensusError`]. Proposals and the mempool
-/// speak Core strings (`bad-cb-amount`, `time-too-old`). Proof-of-work
+/// speak Core strings (`bad-cb-height`, `time-too-old`). Proof-of-work
 /// (`high-hash`, `bad-diffbits`) and a body that does not match its header
 /// stay hard on both paths.
 pub fn reason_is_warn_and_apply(reason: &str) -> bool {

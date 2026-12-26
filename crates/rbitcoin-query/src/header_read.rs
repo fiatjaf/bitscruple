@@ -4,7 +4,7 @@ use crate::ConfirmError;
 use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
 use bitcoin::CompactTarget;
-use rbitcoin_consensus::header::{check_header, next_work_bits, ParentHeader, PeriodFirst};
+use rbitcoin_consensus::header::{check_header, next_work_bits, ParentHeader};
 use rbitcoin_consensus::ChainParams;
 use rbitcoin_primitives::Height;
 
@@ -49,8 +49,8 @@ pub fn validate_header_hashed(
     } else {
         Vec::new()
     };
-    let period_first = if parent.is_some() {
-        period_first(query, params, height.0)?
+    let grandparent_time = if parent.is_some() {
+        grandparent_time(query, params, height.0)?
     } else {
         None
     };
@@ -63,12 +63,7 @@ pub fn validate_header_hashed(
         hash,
         parent,
         &times,
-        period_first,
-        |h| {
-            header_bits_at(query, Height(h))
-                .ok()
-                .map(CompactTarget::from_consensus)
-        },
+        grandparent_time,
     )
     .map(|_| ())
     .map_err(ConfirmError::from);
@@ -91,32 +86,10 @@ pub fn median_time_past(query: &Query, height: Height) -> Result<u32, ConfirmErr
     rbitcoin_consensus::block::median_or_bad_header(&times).map_err(ConfirmError::from)
 }
 
-/// Core `GetMinimumTime`: the earliest time a block on the header at `tip`
-/// may carry. It is above the tip median. A period's first block is at most
-/// 600 seconds before `tip` (BIP94), and a period's last block is not before
-/// the period's first block (BIP54). Core applies both floors on every
-/// network.
-pub fn next_block_mintime(
-    query: &Query,
-    params: &ChainParams,
-    tip: Height,
-) -> Result<u32, ConfirmError> {
-    use rbitcoin_consensus::header::MAX_TIMEWARP_BIP94;
-    let mut mintime = median_time_past(query, tip)?.saturating_add(1);
-    let height = tip.0 + 1;
-    let interval = params.difficulty_adjustment_interval();
-    if height.is_multiple_of(interval) {
-        let (_fk, prev) =
-            rbitcoin_consensus::block::require_linked_parent(query.header_at_height(tip)?)?;
-        mintime = mintime.max(prev.timestamp.saturating_sub(MAX_TIMEWARP_BIP94));
-    }
-    if interval > 1 && height % interval == interval - 1 {
-        let first = Height(height + 1 - interval);
-        let (_fk, first) =
-            rbitcoin_consensus::block::require_linked_parent(query.header_at_height(first)?)?;
-        mintime = mintime.max(first.timestamp);
-    }
-    Ok(mintime)
+/// The earliest time a block on the header at `tip` may carry: above the tip
+/// median.
+pub fn next_block_mintime(query: &Query, tip: Height) -> Result<u32, ConfirmError> {
+    Ok(median_time_past(query, tip)?.saturating_add(1))
 }
 
 /// Timestamps ending at `height` for [`median_time_past`]. A missing plan above
@@ -168,13 +141,10 @@ pub fn median_time_past_store(query: &Query, height: Height) -> Result<u32, Conf
 }
 
 /// Expected `nBits` for a new header at `height`.
-///
-/// `header_time` is the candidate block's timestamp (Core `pblock->GetBlockTime()`).
 pub fn expected_next_bits(
     query: &Query,
     params: &ChainParams,
     height: Height,
-    header_time: u32,
 ) -> Result<CompactTarget, ConfirmError> {
     if height.0 == 0 {
         let g = rbitcoin_consensus::genesis_block(params);
@@ -185,47 +155,33 @@ pub fn expected_next_bits(
     let (_fk, prev_rec) =
         rbitcoin_consensus::block::require_linked_parent(query.header_at_height(prev_height)?)?;
     let prev_bits = CompactTarget::from_consensus(prev_rec.bits);
-    let period_first = period_first(query, params, height.0)?;
+    let grandparent_time = grandparent_time(query, params, height.0)?;
     rbitcoin_consensus::block::require_next_work(next_work_bits(
         params,
         height.0,
         prev_bits,
         prev_rec.timestamp,
-        header_time,
-        period_first,
-        |h| {
-            header_bits_at(query, Height(h))
-                .ok()
-                .map(CompactTarget::from_consensus)
-        },
+        grandparent_time,
     ))
     .map_err(ConfirmError::from)
 }
 
-/// The confirmed header at [`ChainParams::period_first_height`] for the
-/// header at `height`. `None` when that height reads none, or when the header
-/// is missing.
-pub fn period_first(
+/// Time of the header at [`ChainParams::grandparent_height`], from the confirmed
+/// chain or from the plans above its tip. `None` when the header at `height` has
+/// the initial difficulty, or when the grandparent is missing.
+pub fn grandparent_time(
     query: &Query,
     params: &ChainParams,
     height: u32,
-) -> Result<Option<PeriodFirst>, ConfirmError> {
-    let Some(first_height) = params.period_first_height(height) else {
+) -> Result<Option<u32>, ConfirmError> {
+    let Some(height) = params.grandparent_height(height) else {
         return Ok(None);
     };
+    if let Some((_fk, rec)) = query.header_at_height(Height(height))? {
+        return Ok(Some(rec.timestamp));
+    }
     Ok(query
-        .header_at_height(Height(first_height))?
-        .map(|(_fk, first_rec)| PeriodFirst {
-            time: first_rec.timestamp,
-        }))
-}
-
-pub fn header_bits_at(query: &Query, height: Height) -> Result<u32, ConfirmError> {
-    if let Some((_fk, rec)) = query.header_at_height(height)? {
-        return Ok(rec.bits);
-    }
-    if let Some(plan) = query.confirm_parent_cache().get_header_plan(height.0) {
-        return Ok(plan.header_rec.bits);
-    }
-    rbitcoin_consensus::block::require_linked_parent(None).map_err(ConfirmError::from)
+        .confirm_parent_cache()
+        .get_header_plan(height)
+        .map(|plan| plan.header_rec.timestamp))
 }

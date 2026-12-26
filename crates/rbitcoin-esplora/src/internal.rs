@@ -112,14 +112,8 @@ pub fn entry_json_str<'a>(
     e: &'a MempoolTxSnapEntry,
 ) -> Option<&'a str> {
     cache_json_str(&e.json, || {
-        let v = build_tx_json_from_tx(
-            &st.query,
-            &e.tx,
-            st.network,
-            Some(e.fee_sat as i64),
-            Some(mp),
-        )
-        .map_err(|_| ())?;
+        let v = build_tx_json_from_tx(&st.query, &e.tx, Some(e.fee_sat as i64), Some(mp))
+            .map_err(|_| ())?;
         serde_json::to_string(&v).map_err(|_| ())
     })
 }
@@ -145,7 +139,7 @@ pub fn confirmed_or_mempool_tx(
         match stored_tx_listing(st, fk, id, settle0)? {
             // A confirmed row that cannot be built is a store error, not a
             // tx the batch leaves out.
-            Listing::Confirmed => return build_tx_json(&st.query, fk, st.network, None).map(Some),
+            Listing::Confirmed => return build_tx_json(&st.query, fk, None).map(Some),
             Listing::Mempool => {}
             Listing::Gone => return Ok(None),
         }
@@ -163,7 +157,7 @@ pub fn mempool_tx_json(st: &AppState, id: &[u8; 32]) -> Option<Value> {
     }
     let tx = mp.get_tx(&tid)?;
     let fee = mp.get_live_meta(&tid).map(|(f, _)| f as i64);
-    build_tx_json_from_tx(&st.query, &tx, st.network, fee, Some(mp)).ok()
+    build_tx_json_from_tx(&st.query, &tx, fee, Some(mp)).ok()
 }
 
 #[cfg(unix)]
@@ -323,7 +317,7 @@ pub async fn get_internal_block_txs(
                 Ok(s) => s,
                 Err(e) => return store_err(e),
             };
-            match build_tx_json_from_tx_with_status(&st.query, tx, st.network, status, None, None) {
+            match build_tx_json_from_tx_with_status(&st.query, tx, status, None, None) {
                 Ok(v) => out.push(v),
                 Err(e) => return store_err(e),
             }
@@ -344,7 +338,7 @@ pub async fn get_internal_address(
     Path(addr_s): Path<String>,
     AsOf(asof): AsOf,
 ) -> Response {
-    let Ok(sh) = resolve_address_sh(&addr_s, st.network) else {
+    let Ok(sh) = resolve_address_sh(&addr_s) else {
         return not_found();
     };
     spawn_join(move || {
@@ -379,7 +373,7 @@ pub async fn get_internal_address_history(
     Path(addr_s): Path<String>,
     AsOf(asof): AsOf,
 ) -> Response {
-    let Ok(sh) = resolve_address_sh(&addr_s, st.network) else {
+    let Ok(sh) = resolve_address_sh(&addr_s) else {
         return not_found();
     };
     sh_history_stream(st, sh, asof).await

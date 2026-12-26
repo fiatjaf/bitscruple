@@ -9,8 +9,7 @@ use bitcoin::block::Header;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::p2p::message::NetworkMessage;
 use bitcoin::p2p::message_blockdata::Inventory;
-use bitcoin::p2p::Magic;
-use bitcoin::{Amount, Block, BlockHash, ScriptBuf};
+use bitcoin::{Block, BlockHash, ScriptBuf};
 use rbitcoin_consensus::{mine_empty_regtest, prepare_regtest_candidate};
 use rbitcoin_net::peer::{connect_and_handshake, HandshakePolicy};
 use rbitcoin_net::v2::{read_v2_frame, write_v2_msg};
@@ -34,8 +33,6 @@ fn spawn_trusting_node(dir: &Path, peer: SocketAddr) -> JourneyNode {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_journey-node"));
     cmd.arg("--datadir")
         .arg(dir)
-        .arg("--network")
-        .arg("regtest")
         .arg("--trust-peer")
         .arg(peer.to_string())
         .arg("--rpc-listen")
@@ -69,12 +66,12 @@ fn served_chain(now: u32) -> Vec<Block> {
     chain
 }
 
-/// A child of `tip` whose coinbase claims one satoshi above the subsidy
-/// (`bad-cb-amount`).
-fn excess_subsidy(tip: &Block, height: u32, time: u32) -> Block {
+/// A child of `tip` whose coinbase commits to another height
+/// (`bad-cb-height`).
+fn wrong_height(tip: &Block, height: u32, time: u32) -> Block {
     child_of(tip, height, time, |b| {
-        let value = b.txdata[0].output[0].value;
-        b.txdata[0].output[0].value = value + Amount::from_sat(1);
+        b.txdata[0].input[0].script_sig =
+            ScriptBuf::from_bytes(rbitcoin_consensus::bip34_height_script(98));
     })
 }
 
@@ -122,10 +119,11 @@ async fn serve(
     chain: Chain,
     mut announced: broadcast::Receiver<Header>,
 ) -> Result<(), rbitcoin_net::NetError> {
+    let wire = rbitcoin_net::codec::Wire::fake();
     let start_height = i32::try_from(chain.lock().unwrap().len() - 1).unwrap();
     let (_ver, mut reader, mut writer, _counters, _tcp) = connect_and_handshake(
         stream,
-        Magic::REGTEST,
+        &wire,
         addr,
         remote,
         start_height,
@@ -138,10 +136,10 @@ async fn serve(
     loop {
         let frame = tokio::select! {
             Ok(header) = announced.recv() => {
-                write_v2_msg(&mut writer, NetworkMessage::Headers(vec![header])).await?;
+                write_v2_msg(&wire,&mut writer, NetworkMessage::Headers(vec![header])).await?;
                 continue;
             }
-            frame = read_v2_frame(&mut reader, Magic::REGTEST) => frame?,
+            frame = read_v2_frame(&mut reader, &wire) => frame?,
         };
         let replies = match frame.decode().payload() {
             NetworkMessage::GetHeaders(request) => {
@@ -172,7 +170,7 @@ async fn serve(
             _ => continue,
         };
         for reply in replies {
-            write_v2_msg(&mut writer, reply).await?;
+            write_v2_msg(&wire, &mut writer, reply).await?;
         }
     }
 }
@@ -262,29 +260,29 @@ async fn trust_peer_story() {
     assert_applied(&node, &chain[1], 1, "bad-cb-height").await;
     catch_up_returned(&node).await;
 
-    // A local submit of an excess-subsidy block stays strict.
-    let excess = excess_subsidy(&tip, 4, now - 30);
-    let submitted = jsonrpc(rpc, "submitblock", json!([serialize_hex(&excess)])).await;
-    assert_eq!(submitted["result"], json!("bad-cb-amount"), "{submitted}");
+    // A local submit of an block with a wrong coinbase height stays strict.
+    let wrong = wrong_height(&tip, 4, now - 30);
+    let submitted = jsonrpc(rpc, "submitblock", json!([serialize_hex(&wrong)])).await;
+    assert_eq!(submitted["result"], json!("bad-cb-height"), "{submitted}");
     let best = jsonrpc(rpc, "getbestblockhash", json!([])).await;
     assert_eq!(best["result"], json!(tip.block_hash().to_string()));
     let log = node.log();
     assert!(
-        !log.contains(&applied_line(excess.block_hash(), 4)),
+        !log.contains(&applied_line(wrong.block_hash(), 4)),
         "local submit was waived:\n{log}"
     );
 
     // The same block from the trusted session is applied with a warning.
-    peer.announce(&excess);
-    wait_tip(rpc, excess.block_hash(), &node, "announce").await;
-    assert_applied(&node, &excess, 4, "bad-cb-amount").await;
+    peer.announce(&wrong);
+    wait_tip(rpc, wrong.block_hash(), &node, "announce").await;
+    assert_applied(&node, &wrong, 4, "bad-cb-height").await;
 
     node.stop(rpc, llvm_cov_wall(20, 60)).await;
 }
 
 /// One node started with `--trust-peer`, one trusted peer. Catch-up applies a
 /// BIP34 fault with the documented warn line. A local `submitblock` of an
-/// excess-subsidy block is rejected while the mode is on, and the same block
+/// block with a wrong coinbase height is rejected while the mode is on, and the same block
 /// announced by the trusted session is applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn trust_peer_applies_waivable_faults_from_its_session_only() {

@@ -86,7 +86,7 @@ fn script_ok_append_contiguous_and_gap() {
         }
     }
     fn batch_one(h: u32) -> ScriptOkBatch {
-        let block = rbitcoin_consensus::genesis_block(&rbitcoin_consensus::ChainParams::regtest());
+        let block = rbitcoin_consensus::genesis_block(&rbitcoin_consensus::ChainParams::fake());
         ScriptOkBatch {
             epoch: 0,
             prepared: vec![empty_prepared(h, h as u8)],
@@ -692,7 +692,7 @@ fn tip_plus_one_after_trailing_null_heal_is_not_notfound() {
     use rbitcoin_query::accept_and_connect_block;
     use rbitcoin_query::pad_empty_from;
     let (path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (tip, tip_time, _) = pad_empty_from(
@@ -737,26 +737,20 @@ fn tip_plus_one_after_trailing_null_heal_is_not_notfound() {
 }
 
 #[test]
-fn expected_bits_extending_height0_and_no_retarget() {
+fn expected_bits_extending_at_the_start() {
     use rbitcoin_query::confirm_run::expected_bits_extending;
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
-    let gbits = expected_bits_extending(
-        &q,
-        &params,
-        Height(0),
-        CompactTarget::from_consensus(0),
-        0,
-        0,
-    )
-    .unwrap();
+    let params = ChainParams::fake();
+    let gbits =
+        expected_bits_extending(&q, &params, Height(0), CompactTarget::from_consensus(0), 0)
+            .unwrap();
     assert_eq!(
         gbits,
         rbitcoin_consensus::genesis_block(&params).header.bits
     );
-    // No-pow-retargeting: any height returns prev_bits.
+    // The second block has the initial bits.
     let prev = CompactTarget::from_consensus(0x207f_ffff);
-    let b = expected_bits_extending(&q, &params, Height(2016), prev, 100, 0).unwrap();
+    let b = expected_bits_extending(&q, &params, Height(2), prev, 100).unwrap();
     assert_eq!(b, prev);
 
     // ScriptOkBatch empty surfaces (mirror LoadedBatch).
@@ -812,75 +806,41 @@ fn expected_bits_extending_height0_and_no_retarget() {
     assert!(rbitcoin_consensus::block::check_bip34_coinbase(&block.txdata[0], 17).is_err());
 }
 
-/// Multi-block tip-ahead assemble (i>0) calls [`expected_bits_extending`] on a
-/// retarget height. Period-start (`height − interval`) may still be **above**
-/// confirmed tip while already present as a ConfirmParentCache header plan
-/// (put when that height was looked up/loaded earlier).
-///
-/// Mainnet log 2026-08-07: batch @132992 n=92 includes retarget 133056;
-/// first=131040; tip still ~129k → confirmed miss → "missing retarget first
-/// header" even though the plan cache should hold 131040.
-///
-/// Ship path must resolve period-start via confirmed **or** header plan.
+/// Multi-block tip-ahead assemble (i>0) calls [`expected_bits_extending`]
+/// with a parent that is above the confirmed tip. Then the parent's own
+/// parent, whose time counts, can be above it too, and is only present as a
+/// ConfirmParentCache header plan.
 #[test]
-fn expected_bits_extending_uses_header_plan_when_period_start_above_tip() {
+fn expected_bits_extending_uses_header_plan_when_grandparent_above_tip() {
     use rbitcoin_query::confirm_run::expected_bits_extending;
     use rbitcoin_store::HeaderRecord;
     let (_path, q) = tmp_query();
-    let params = ChainParams::mainnet();
-    let interval = params.difficulty_adjustment_interval();
-    assert_eq!(interval, 2016, "mainnet difficulty interval");
-
-    // Tip empty / genesis not required: period-start 2016 is above tip (None).
-    assert!(
-        q.header_at_height(Height(2016)).unwrap().is_none(),
-        "period-start must not be on confirmed[]"
-    );
-
-    // Simulate earlier tip-ahead lookup/load that put the period-start plan.
-    let mut hash_first = [0u8; 32];
-    hash_first[0..4].copy_from_slice(&2016u32.to_le_bytes());
-    hash_first[4] = 0xaa;
-    let first_rec = HeaderRecord {
+    let params = ChainParams::fake();
+    let hash = [0xaa; 32];
+    let grandparent = HeaderRecord {
         prev_fk: Fk::NULL,
-        version: 1,
+        version: 4,
         timestamp: 1_234_567,
-        bits: 0x1d00ffff,
-        nonce: 2016,
-        merkle_root: hash_first,
-        hash: hash_first,
+        bits: 0x1f7f_ffff,
+        nonce: 0,
+        merkle_root: hash,
+        hash,
         size: 0,
         weight: 0,
     };
-    let first_fk = q.store().put_header(&first_rec).unwrap();
-    q.confirm_parent_cache().put_header_plan(
-        2016,
-        first_fk,
-        first_rec.clone(),
-        Vec::new(),
-        [0u8; 32],
-    );
-    assert!(
-        q.confirm_parent_cache().get_header_plan(2016).is_some(),
-        "plan cache holds period-start (as real put_header_plan during load does)"
-    );
+    let bits = CompactTarget::from_consensus(grandparent.bits);
+    let time = grandparent.timestamp + 1_000;
+    let expected = || expected_bits_extending(&q, &params, Height(2_018), bits, time);
+    expected().expect_err("the grandparent is unknown");
 
-    // Mid-batch path: prev bits/time come from prior prepared block in RAM;
-    // only period-start is resolved from store/plan.
-    let prev_bits = CompactTarget::from_consensus(0x1d00ffff);
-    let prev_time = first_rec.timestamp.saturating_add(2015 * 600);
-    let retarget_h = Height(4032); // 2 * interval — needs first @ 2016
-    assert_eq!(retarget_h.0 % interval, 0);
-
-    let got = expected_bits_extending(&q, &params, retarget_h, prev_bits, prev_time, prev_time)
-        .expect(
-            "period-start on ConfirmParentCache must satisfy retarget bits \
-             (tip-ahead multi-block); confirmed-only lookup is the mainnet bug",
-        );
-    // Sanity: result is a real CompactTarget (same construction as production).
-    let timespan = prev_time.saturating_sub(first_rec.timestamp) as u64;
-    let expect = CompactTarget::from_next_work_required(prev_bits, timespan, &params.btc);
-    assert_eq!(got, expect);
+    let fk = q.store().put_header(&grandparent).unwrap();
+    assert!(q.header_at_height(Height(2_016)).unwrap().is_none());
+    q.confirm_parent_cache()
+        .put_header_plan(2_016, fk, grandparent, Vec::new(), [0u8; 32]);
+    assert_eq!(
+        expected().unwrap(),
+        rbitcoin_consensus::sidechain::next_bits(params.block_time, params.max_bits, bits, 1_000)
+    );
 }
 
 /// Mempool-preverified txids skip script_wave verify (tip follow).
@@ -1507,7 +1467,7 @@ fn structural_scratch_second_block_does_not_replay_first_slots() {
 
     let (_path, q, parent_fk, bp) = seed_structural_parent(true);
     let block = structural_spend_block(0, 0x00, 1_300_000_000, 0);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ctx = rbitcoin_consensus::block::ValidationContext::at(&params, Height(1), Milestone::NONE);
     let mut pending = rbitcoin_query::block_pipeline::BatchSpent::default();
     let mut mtp = rbitcoin_query::U32Map::<u32>::default();
@@ -1982,7 +1942,7 @@ fn write_encodes_seqsigwit_from_wire() {
     };
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -2167,7 +2127,7 @@ fn store_start_states_lookup_load_confirm() {
 
     let (_path, q) = tmp_query();
     q.set_spend_index(true);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
 
@@ -2313,7 +2273,7 @@ fn wire_lookup_empty_and_noncontiguous() {
     use rbitcoin_query::ConfirmError;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     match confirm_wire_lookup_stamp(&q, &params, Milestone::NONE, &[], None) {
         Err(ConfirmError::Rules(ConsensusError::BadBlock("empty confirm batch"))) => {}
         Ok(_) => panic!("empty lookup must refuse"),
@@ -2337,7 +2297,7 @@ fn direct_write_skips_create_pin_map_idx_without_recent() {
     let (_path, q) = tmp_query();
     q.enter_direct_index_mode().unwrap();
     q.set_lookup_started_hi(q.lookup_taken_gen(), Some(32));
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -2366,7 +2326,7 @@ fn one_shot_load_matches_stamp_then_load_from_plan() {
         tmp_query()
     }
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
     let b2 = mine_empty_regtest(b1.block_hash(), b1.header.time + 600, 2);
@@ -2523,7 +2483,7 @@ fn structural_run_clears_reused_scratch_between_batches() {
 
     let (_path, q, parent_fk, bp) = seed_structural_parent(false);
     let block = structural_spend_block(0, 0x00, 1_300_000_000, 0);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let bits = CompactTarget::from_consensus(0x207f_ffff);
     let prepared = [Prepared {
         height: Height(1),
@@ -2585,7 +2545,7 @@ fn structural_run_reads_spend_meta_once_per_write() {
     use rbitcoin_query::ConfirmError;
 
     let (_path, q, parent_fk, bp) = seed_structural_parent(true);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let bits = CompactTarget::from_consensus(0x207f_ffff);
     let one_block = |height: u32, vout: u32, coinbase_byte: u8, hash: u8| {
         let block = structural_spend_block(vout, coinbase_byte, 1_300_000_000 + height, height);
@@ -2761,7 +2721,7 @@ fn datadir_hdd_submits_head_after_annotate() {
     for hdd in [false, true] {
         let (_path, q) = tmp_query();
         q.store().set_datadir_hdd(hdd);
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = rbitcoin_consensus::testutil::regtest_genesis();
         accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
         let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);

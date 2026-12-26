@@ -5,7 +5,6 @@
 
 use bitcoin::consensus::Encodable;
 use bitcoin::hashes::Hash;
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_net::RequestMeter;
 use rbitcoin_net::{
     BlockingRegion, MempoolAnnounce, MempoolHub, PoolOutpoint, TestAcceptRow, TestAcceptVerdict,
@@ -282,8 +281,9 @@ pub const LISTEN_UP: u8 = 1;
 pub const LISTEN_DOWN: u8 = 2;
 
 impl ElectrumConfig {
-    pub fn for_params(listen: SocketAddr, params: &ChainParams) -> Self {
-        let genesis = params.genesis_hash.to_byte_array();
+    pub fn new(listen: SocketAddr) -> Self {
+        let genesis = bitcoin::constants::genesis_block(bitcoin::Network::Bitcoin);
+        let genesis = genesis.block_hash().to_byte_array();
         Self {
             listen,
             banner: "rbitcoin electrum — libre-relay-class (0.1 sat/vB, no dust ban, full RBF)"
@@ -417,7 +417,6 @@ pub struct TipNotify {
 pub async fn run_electrum(
     config: ElectrumConfig,
     query: Arc<Query>,
-    params: ChainParams,
     tip_tx: broadcast::Sender<TipNotify>,
     mempool: Option<Arc<MempoolHub>>,
 ) -> Result<ElectrumHandle, std::io::Error> {
@@ -429,7 +428,6 @@ pub async fn run_electrum(
     let conn_sem = Arc::new(Semaphore::new(max_conn));
     let source_shares: Arc<Mutex<HashMap<u128, usize>>> = Arc::new(Mutex::new(HashMap::new()));
     let config = Arc::new(config);
-    let params = Arc::new(params);
     let clients: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
     let clients_c = clients.clone();
 
@@ -514,14 +512,13 @@ pub async fn run_electrum(
                     }
                     let q = query.clone();
                     let cfg = config.clone();
-                    let p = params.clone();
                     let tip_rx = tip_tx.subscribe();
                     let mp = mempool.clone();
                     let stop = shutdown_c.clone();
                     let h = tokio::spawn(async move {
                         let _connection_slot = permit;
                         let _source_share = source_share;
-                        let how = handle_client(stream, peer, q, cfg, p, tip_rx, mp, stop).await;
+                        let how = handle_client(stream, peer, q, cfg, tip_rx, mp, stop).await;
                         log_disconnect(peer, &how);
                     });
                     let mut g = clients_c.lock().unwrap_or_else(|e| e.into_inner());
@@ -705,7 +702,6 @@ pub async fn handle_client<S>(
     peer: SocketAddr,
     query: Arc<Query>,
     config: Arc<ElectrumConfig>,
-    params: Arc<ChainParams>,
     mut tip_rx: broadcast::Receiver<TipNotify>,
     mempool: Option<Arc<MempoolHub>>,
     stop: Arc<ElectrumStop>,
@@ -923,7 +919,6 @@ where
                     peer,
                     query: &query,
                     config: &config,
-                    params: &params,
                     mempool: &mempool,
                 };
                 let resp = match req {
@@ -941,7 +936,6 @@ where
                                     serve_sp_subscribe(
                                         &mut writer,
                                         &query,
-                                        &params,
                                         &peer,
                                         id,
                                         &params_v,
@@ -1047,7 +1041,6 @@ struct RequestCtx<'a> {
     peer: SocketAddr,
     query: &'a Arc<Query>,
     config: &'a Arc<ElectrumConfig>,
-    params: &'a Arc<ChainParams>,
     mempool: &'a Option<Arc<MempoolHub>>,
 }
 
@@ -1439,7 +1432,6 @@ fn spawn_dispatch(
 ) -> JoinHandle<Dispatched> {
     let q = Arc::clone(ctx.query);
     let cfg = Arc::clone(ctx.config);
-    let p = Arc::clone(ctx.params);
     let mp = ctx.mempool.clone();
     let method = asked.method.clone();
     let params = asked.params.clone();
@@ -1472,7 +1464,7 @@ fn spawn_dispatch(
                 };
                 let t0 = Instant::now();
                 let (r, work, view) =
-                    dispatch_off_worker(&q, &cfg, &p, mp.as_deref(), &method, &params, work);
+                    dispatch_off_worker(&q, &cfg, mp.as_deref(), &method, &params, work);
                 (r, work, view, t0.elapsed())
             },
         )
@@ -1497,14 +1489,13 @@ async fn budgeted_blocking<T: Send + 'static>(
 fn dispatch_off_worker(
     q: &Query,
     cfg: &ElectrumConfig,
-    p: &ChainParams,
     mp: Option<&MempoolHub>,
     method: &str,
     params: &Value,
     mut work: ElectrumConn,
 ) -> (Result<Value, String>, ElectrumConn, Option<ChainView>) {
     if !method_stamps_chain_tip(method) {
-        let r = dispatch_pinned(method, params, q, cfg, p, mp, &mut work, None, false, None);
+        let r = dispatch_pinned(method, params, q, cfg, mp, &mut work, None, false, None);
         return (r, work, None);
     }
     // Each read samples before it pins, so one that waits out a connect pins
@@ -1517,7 +1508,7 @@ fn dispatch_off_worker(
         let refused = std::cell::Cell::new(false);
         let settle = reads_settled.then(|| ReadSettle::sample(mp, Some(&refused)));
         let (r, view) = electrum_at_chain_view(q, method, params, |q, params, view, is_asof| {
-            let r = dispatch_pinned(method, params, q, cfg, p, mp, work, view, is_asof, settle);
+            let r = dispatch_pinned(method, params, q, cfg, mp, work, view, is_asof, settle);
             if refused.get() {
                 return Err(StoreError::Stale("chain view moved"));
             }
@@ -1575,7 +1566,6 @@ async fn answer_one(
             &asked.params,
             ctx.query,
             ctx.config,
-            ctx.params,
             ctx.mempool.as_deref(),
             conn,
         );
@@ -1720,7 +1710,6 @@ fn finish_reply(
 async fn serve_sp_subscribe<W>(
     writer: &mut ConnWrite<W>,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
     peer: &SocketAddr,
     id: Value,
     params_v: &Value,
@@ -1731,7 +1720,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let max_subs = config.max_sp_subs;
-    let mut sub = match parse_sp_sub(params_v, query, chain).await {
+    let mut sub = match parse_sp_sub(params_v, query).await {
         Ok(s) => s,
         Err(e) => {
             writer
@@ -1879,7 +1868,6 @@ fn drop_sp_address(conn: &mut ElectrumConn, address: &str) {
 fn parse_sp_sub_on_chain(
     params: &Value,
     query: &Query,
-    chain: &ChainParams,
 ) -> Result<crate::silent_scan::SpSub, String> {
     let tip = query.tip_height().map(|h| h.0);
     let block_time = |height: u32| match query.header_at_height(Height(height)) {
@@ -1887,7 +1875,7 @@ fn parse_sp_sub_on_chain(
         Ok(None) => Err(format!("no header at height {height}")),
         Err(e) => Err(e.to_string()),
     };
-    crate::silent_scan::parse_sub(params, chain.network, tip, &block_time)
+    crate::silent_scan::parse_sub(params, tip, &block_time)
 }
 
 /// [`parse_sp_sub_on_chain`] off the connection task: a timestamp start
@@ -1895,10 +1883,9 @@ fn parse_sp_sub_on_chain(
 async fn parse_sp_sub(
     params: &Value,
     query: &Arc<Query>,
-    chain: &Arc<ChainParams>,
 ) -> Result<crate::silent_scan::SpSub, String> {
-    let (p, q, c) = (params.clone(), Arc::clone(query), Arc::clone(chain));
-    budgeted_blocking(query, move || parse_sp_sub_on_chain(&p, &q, &c))
+    let (p, q) = (params.clone(), Arc::clone(query));
+    budgeted_blocking(query, move || parse_sp_sub_on_chain(&p, &q))
         .await
         .unwrap_or_else(|e| Err(e.to_string()))
 }
@@ -1906,10 +1893,9 @@ async fn parse_sp_sub(
 fn silentpayments_unsubscribe(
     conn: &mut ElectrumConn,
     query: &Query,
-    chain: &ChainParams,
     params: &Value,
 ) -> Result<Value, String> {
-    let sub = parse_sp_sub_on_chain(params, query, chain)?;
+    let sub = parse_sp_sub_on_chain(params, query)?;
     drop_sp_address(conn, &sub.address);
     Ok(json!(sub.address))
 }
@@ -3650,7 +3636,6 @@ pub fn dispatch_with_join(
     params: &Value,
     query: &Query,
     config: &ElectrumConfig,
-    chain: &ChainParams,
     mempool: Option<&MempoolHub>,
     conn: &mut ElectrumConn,
 ) -> Result<Value, String> {
@@ -3661,7 +3646,7 @@ pub fn dispatch_with_join(
         return Ok(json!([SERVER_VERSION, conn.protocol.as_str()]));
     }
     dispatch_pinned(
-        method, params, query, config, chain, mempool, conn, None, false, None,
+        method, params, query, config, mempool, conn, None, false, None,
     )
 }
 
@@ -3956,7 +3941,6 @@ pub fn dispatch_pinned(
     params: &Value,
     query: &Query,
     config: &ElectrumConfig,
-    chain: &ChainParams,
     mempool: Option<&MempoolHub>,
     conn: &mut ElectrumConn,
     pinned: Option<&ChainView>,
@@ -3981,7 +3965,7 @@ pub fn dispatch_pinned(
         }
     };
     let out = dispatch_method(
-        method, params, query, config, chain, mempool, conn, pinned, is_asof, settle,
+        method, params, query, config, mempool, conn, pinned, is_asof, settle,
     );
     settle_sh_dispatch(sh_guard, query, conn, out)
 }
@@ -4012,7 +3996,6 @@ fn dispatch_method(
     params: &Value,
     query: &Query,
     config: &ElectrumConfig,
-    chain: &ChainParams,
     mempool: Option<&MempoolHub>,
     conn: &mut ElectrumConn,
     pinned: Option<&ChainView>,
@@ -4288,13 +4271,7 @@ fn dispatch_method(
                     };
                     if verbose {
                         let tx = query.reconstruct_tx(fk).map_err(map_missing)?;
-                        return Ok(verbose_tx_from_tx(
-                            query,
-                            &tx,
-                            &txid,
-                            Some(fk),
-                            chain.network,
-                        ));
+                        return Ok(verbose_tx_from_tx(query, &tx, &txid, Some(fk)));
                     }
                     let raw = query.tx_wire_bytes(fk).map_err(map_missing)?;
                     return Ok(json!(rbitcoin_primitives::hex_encode(&raw)));
@@ -4306,7 +4283,7 @@ fn dispatch_method(
                     let tid = bitcoin::Txid::from_byte_array(txid);
                     if let Some(tx) = mp.get_tx(&tid) {
                         if verbose {
-                            return Ok(verbose_tx_from_tx(query, &tx, &txid, None, chain.network));
+                            return Ok(verbose_tx_from_tx(query, &tx, &txid, None));
                         }
                         let raw = bitcoin::consensus::serialize(&tx);
                         return Ok(json!(rbitcoin_primitives::hex_encode(&raw)));
@@ -4374,9 +4351,7 @@ fn dispatch_method(
             let (txid, vout) = param_outpoint(params)?;
             Ok(json!(conn.outpoint_subs.remove(&(txid, vout)).is_some()))
         }
-        "blockchain.silentpayments.unsubscribe" => {
-            silentpayments_unsubscribe(conn, query, chain, params)
-        }
+        "blockchain.silentpayments.unsubscribe" => silentpayments_unsubscribe(conn, query, params),
         "blockchain.transaction.id_from_pos" => id_from_pos(query, params),
         "blockchain.estimatefee" => {
             let target = param_u32(params, 0).unwrap_or(2);
@@ -4824,7 +4799,6 @@ pub fn verbose_tx_from_tx(
     tx: &bitcoin::Transaction,
     txid: &[u8; 32],
     fk: Option<Fk>,
-    network: bitcoin::Network,
 ) -> Value {
     let raw = bitcoin::consensus::serialize(tx);
     let mut obj = json!({
@@ -4835,7 +4809,7 @@ pub fn verbose_tx_from_tx(
         "locktime": tx.lock_time.to_consensus_u32(),
         "hash": hash_hex_rev(bitcoin::hashes::sha256d::Hash::hash(&raw).as_byte_array()),
         "vin": tx.input.iter().map(verbose_vin).collect::<Vec<_>>(),
-        "vout": tx.output.iter().enumerate().map(|(n, o)| verbose_vout(n, o, network)).collect::<Vec<_>>(),
+        "vout": tx.output.iter().enumerate().map(|(n, o)| verbose_vout(n, o)).collect::<Vec<_>>(),
     });
     match fk {
         Some(fk) => {
@@ -4888,12 +4862,12 @@ pub fn verbose_vin(input: &bitcoin::TxIn) -> Value {
 }
 
 #[doc(hidden)]
-pub fn verbose_vout(n: usize, out: &bitcoin::TxOut, network: bitcoin::Network) -> Value {
+pub fn verbose_vout(n: usize, out: &bitcoin::TxOut) -> Value {
     let mut spk = json!({
         "asm": out.script_pubkey.to_asm_string(),
         "hex": rbitcoin_primitives::hex_encode(out.script_pubkey.as_bytes()),
     });
-    if let Some(addr) = rbitcoin_consensus::address::encode(&out.script_pubkey, network) {
+    if let Some(addr) = rbitcoin_consensus::address::encode(&out.script_pubkey) {
         spk["addresses"] = json!([addr]);
         spk["address"] = json!(addr);
     }

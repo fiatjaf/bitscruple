@@ -221,7 +221,7 @@ fn confirm_reject_class_matches_substring_table() {
             ConfirmRejectClass::ConsensusInvalid,
         ),
         (
-            "consensus: bad header: missing retarget first header",
+            "consensus: bad header: missing grandparent header",
             ConfirmRejectClass::SoftWire(SoftWireKind::Context),
         ),
         (
@@ -300,7 +300,7 @@ fn confirm_reject_class_matches_substring_table() {
     }
     assert_eq!(
         ConfirmRejectClass::from_consensus(&ConsensusError::BadHeader(
-            "missing retarget first header"
+            "missing grandparent header"
         )),
         ConfirmRejectClass::SoftWire(SoftWireKind::Context)
     );
@@ -436,7 +436,7 @@ fn confirm_reject_bad_prev_blacklist_and_coinbase_rules() {
     }
 
     // Swapped short coinbase under a real header is SoftWire, not ConsensusInvalid.
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ctx = ValidationContext::at(&params, rbitcoin_primitives::Height(1), Milestone::NONE);
     let honest = mine(h(0), 1, 1, Vec::new());
     validate_block_structure(&honest, &ctx).unwrap();
@@ -760,7 +760,7 @@ fn apply_peer_event_body_and_control_surface() {
             version: Version::from_consensus(4),
             prev_blockhash: prev,
             merkle_root: bitcoin::TxMerkleNode::from_byte_array([n; 32]),
-            time: 1_300_000_000 + u32::from(n),
+            time: 1_300_000_000 + 600 * u32::from(n),
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: u32::from(n),
         };
@@ -1133,7 +1133,7 @@ fn apply_peer_event_block_framed_bq_horizon_and_headers_done() {
             version: Version::from_consensus(4),
             prev_blockhash: prev,
             merkle_root: bitcoin::TxMerkleNode::from_byte_array([0u8; 32]),
-            time: 1_300_000_000 + n,
+            time: 1_300_000_000 + 600 * n,
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: n,
         };
@@ -1656,7 +1656,7 @@ fn ibd_bad_prev_fork() {
         (0x53, "consensus: store: corrupt record: archive: parent create_fk unresolved (contiguous batch required)", false),
         (0x68, "consensus: store: corrupt record: tx put_full_batch fk mismatch (plan not committed in order)", false),
         (0x44, bad_prev, false),
-        (0x42, "consensus: bad header: missing retarget first header", false),
+        (0x42, "consensus: bad header: missing grandparent header", false),
     ] {
         let mut st = on_path(n);
         apply_confirm_reject_class(
@@ -1979,7 +1979,7 @@ fn ibd_bad_prev_fork() {
     let b: Vec<bitcoin::Block> = (1..=10u32).fold(Vec::new(), |mut f, i| {
         let prev = f.last().map_or(tip, |b: &bitcoin::Block| b.block_hash());
         let txs = if i == 3 { vec![bad_tx.clone()] } else { vec![] };
-        let b = mine(prev, 100_400 + i * 600, t + i, txs);
+        let b = mine(prev, 401 + i * 600, t + i, txs);
         hub.ensure_header(&b.header).unwrap();
         f.push(b);
         f
@@ -2104,7 +2104,7 @@ fn wire_pad() -> &'static WirePad {
         hub0.query.enter_direct_index_mode().unwrap();
         let hub = Arc::new(hub0);
         hub.ensure_genesis().unwrap();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let gen_time = regtest_genesis().header.time;
         let last = params.coinbase_maturity() + 2;
         let (tip, tip_time, cbs) = pad_empty_from(
@@ -2176,7 +2176,7 @@ impl WireRig {
         ));
         let q = Query::open_or_create_tiny(dir.path()).unwrap();
         q.enter_direct_index_mode().unwrap();
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = Arc::new(ChainHub::new(
             q,
             params.clone(),
@@ -2708,7 +2708,7 @@ fn ibd_mutated_body_is_refetched_not_blacklisted() {
     // A soft reject that is not a mutation is not the sender's fault.
     let next = BlockHash::from_byte_array([0x5a; 32]);
     rig.st.body.mark_pending(next);
-    let err = "consensus: bad header: missing retarget first header";
+    let err = "consensus: bad header: missing grandparent header";
     apply_confirm_reject_class(
         &mut rig.st,
         t + 2,
@@ -4725,7 +4725,7 @@ fn coord_loop_body_and_reject_apply_from_event_facts() {
             version: Version::from_consensus(4),
             prev_blockhash: prev,
             merkle_root: bitcoin::TxMerkleNode::from_byte_array([0u8; 32]),
-            time: 1_300_000_000 + n,
+            time: 1_300_000_000 + 600 * n,
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: n,
         };

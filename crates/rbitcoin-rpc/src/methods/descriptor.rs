@@ -2,13 +2,13 @@ use bitcoin::key::XOnlyPublicKey;
 use bitcoin::opcodes::all::OP_CHECKMULTISIG;
 use bitcoin::opcodes::{Class, ClassifyContext};
 use bitcoin::script::Instruction;
-use bitcoin::{Network, Script};
+use bitcoin::Script;
 use rbitcoin_primitives::hex_encode;
 
 const MAX_MULTISIG_KEYS: usize = 20;
 
-pub fn infer_descriptor(script: &Script, network: Network) -> String {
-    with_checksum(infer_body(script, network))
+pub fn infer_descriptor(script: &Script) -> String {
+    with_checksum(infer_body(script))
 }
 
 /// Core `InferDescriptor` of the P2WSH output whose witness script, known to
@@ -27,7 +27,7 @@ fn multi_body(required: usize, keys: &[&[u8]]) -> String {
     format!("multi({required},{})", keys.join(","))
 }
 
-fn infer_body(script: &Script, network: Network) -> String {
+fn infer_body(script: &Script) -> String {
     if let Some(key) = p2pk_key(script).filter(|key| !is_hybrid(key)) {
         return format!("pk({})", hex_encode(key));
     }
@@ -39,7 +39,7 @@ fn infer_body(script: &Script, network: Network) -> String {
     if let Some(key) = taproot_output_key(script) {
         return format!("rawtr({})", hex_encode(key.serialize()));
     }
-    if let Some(addr) = rbitcoin_consensus::address::encode(script, network) {
+    if let Some(addr) = rbitcoin_consensus::address::encode(script) {
         return format!("addr({addr})");
     }
     format!("raw({})", hex_encode(script.as_bytes()))

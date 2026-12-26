@@ -5,7 +5,7 @@
 #[doc(hidden)]
 pub mod pegout;
 
-use rbitcoin_primitives::Network;
+use rbitcoin_primitives::RPC_PORT;
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{BufRead, Read, Write};
@@ -165,13 +165,6 @@ const LONG_OPTIONS: &[(&str, LongOpt)] = &[
         }),
     ),
     (
-        "network",
-        LongOpt::Value(|c, v| {
-            c.network = Network::parse(v).map_err(|e| format!("invalid --network: {e}"))?;
-            Ok(())
-        }),
-    ),
-    (
         "rpc-url",
         LongOpt::Value(|c, v| {
             c.rpc_url = Some(v.to_string());
@@ -244,8 +237,7 @@ pub fn usage() -> String {
          Options:\n\
            --datadir PATH         node datadir (default ./datadir); unix socket PATH/rpc.sock\n\
            --rpc-socket PATH      unix socket the node binds with --rpc-socket\n\
-           --network NET          mainnet|regtest (default TCP port)\n\
-           --rpc-url ADDR         plain HTTP host:port (else 127.0.0.1:<network port> if no socket)\n\
+           --rpc-url ADDR         plain HTTP host:port (else 127.0.0.1:8332 if no socket)\n\
            --rpc-token-file PATH  Bearer token (default PATH/rpc.token from --datadir)\n\
            -h, --help             this message\n\
            -V, --version          print version\n\
@@ -276,7 +268,6 @@ pub fn usage() -> String {
 #[doc(hidden)]
 pub struct CliConfig {
     pub datadir: PathBuf,
-    pub network: Network,
     pub rpc_url: Option<String>,
     pub socket: Option<PathBuf>,
     pub token_file: Option<PathBuf>,
@@ -393,7 +384,6 @@ impl Default for CliConfig {
     fn default() -> Self {
         Self {
             datadir: PathBuf::from(".").join("datadir"),
-            network: Network::Mainnet,
             rpc_url: None,
             socket: None,
             token_file: None,
@@ -988,7 +978,7 @@ fn connect_stream(
     } else {
         let (host, port) = match tcp {
             Some((h, p)) => (h.clone(), *p),
-            None => ("127.0.0.1".into(), cfg.network.default_rpc_port()),
+            None => ("127.0.0.1".into(), RPC_PORT),
         };
         let timeout = client_timeout(cfg.rpcclienttimeout, true);
         let stream = connect_tcp(&host, port, connect_bound(timeout, wait_left), lookups)?;

@@ -8,7 +8,6 @@ use axum::middleware::{self};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use bitcoin::Network;
 use rbitcoin_consensus::testutil::{regtest_genesis, tx_in_rbf, tx_out, tx_v2};
 use rbitcoin_electrum::ServeLimits;
 use rbitcoin_esplora::handlers;
@@ -77,7 +76,7 @@ async fn block_txs_listener(
     let _ = std::fs::remove_dir_all(&short);
     std::fs::create_dir_all(&short).unwrap();
     let sock = short.join("s.sock");
-    let mut cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock), Network::Regtest);
+    let mut cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock));
     cfg.limits.idle_timeout = idle;
     cfg.min_drain_rate = min_drain_rate;
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
@@ -153,7 +152,7 @@ async fn open_capped_idle_tcp(
 ) -> (rbitcoin_query::testutil::TempDir, EsploraHandle, TcpStream) {
     let (dir, q) = temp_query(label);
     connect_genesis(&q);
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = max_connections;
     cfg.limits.idle_timeout = idle_timeout;
     let cap = rbitcoin_esplora::server::esplora_accept_cap(max_connections);
@@ -217,7 +216,7 @@ async fn esplora_shutdown_wakes_without_the_fifty_ms_poll() {
     tokio::time::pause();
     let (_dir, q) = temp_query("esplora-stop-wake");
     connect_genesis(&q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let mut handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     for _ in 0..64 {
         tokio::task::yield_now().await;
@@ -279,7 +278,7 @@ async fn unix_listen_creates_a_missing_parent_dir() {
     let _ = std::fs::remove_dir_all(&short);
     std::fs::create_dir_all(&short).unwrap();
     let sock = short.join("m").join("s.sock");
-    let cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()), Network::Regtest);
+    let cfg = EsploraConfig::with_listen(EsploraListen::Unix(sock.clone()));
     let mut handle = run_esplora(cfg, Arc::new(q), None)
         .await
         .expect("nested socket parent is created");
@@ -627,7 +626,6 @@ fn join_cache_idle_eviction_and_bulk_caps() {
 fn test_app_state(q: Arc<Query>) -> AppState {
     AppState {
         query: q,
-        network: Network::Regtest,
         mempool: None,
         max_body: 1 << 20,
         sh_join: Arc::new(Mutex::new(JoinCache::default())),
@@ -992,11 +990,11 @@ async fn sh_off_and_chain_view_middleware() {
     let (_dir, q) = temp_query("esplora-sh-off");
     q.set_sh_index_enabled(false);
     connect_genesis(&q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let addr = handle.local_addr;
     let zeros = "00".repeat(32);
-    let dummy = "bsrt1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz8z5y2";
+    let dummy = "bs1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqz8z5y2";
 
     for path in [
         format!("/scripthash/{zeros}"),
@@ -1015,7 +1013,7 @@ async fn sh_off_and_chain_view_middleware() {
     assert_eq!(st, 200, "tip must work without SH: {body}");
     for p in [
         format!("/internal/scripthash/{zeros}"),
-        format!("/internal/address/bsrt1q?asof={zeros}"),
+        format!("/internal/address/bs1q?asof={zeros}"),
     ] {
         let (st, body) = http_get(addr, &p).await;
         assert_eq!((st, body.as_str()), (404, "Not Found"), "{p}");
@@ -1229,8 +1227,8 @@ fn assert_route_asof_and_chain_view_gates() {
         "/tx/ab/outspends",
         "/tx/ab/outspend/0",
         "/scripthash/ab/utxo",
-        "/address/bsrt1q/txs/chain/cd",
-        "/address/bsrt1q/txs/summary",
+        "/address/bs1q/txs/chain/cd",
+        "/address/bs1q/txs/summary",
         "/scripthash/ab/txs/summary/cd",
     ] {
         assert!(path_accepts_asof(path), "expected asof: {path}");
@@ -1239,14 +1237,14 @@ fn assert_route_asof_and_chain_view_gates() {
         "/block-height/1",
         "/tx/ab",
         "/block/ab/tx/0",
-        "/address/bsrt1q/txs/mempool",
+        "/address/bs1q/txs/mempool",
         "/mempool",
         "/scripthash/ab/txs/mempool",
         "/internal/block/ab/txs",
     ] {
         assert!(!path_accepts_asof(path), "unexpected asof: {path}");
     }
-    for internal in ["/internal/address/bsrt1q", "/internal/scripthash/ab"] {
+    for internal in ["/internal/address/bs1q", "/internal/scripthash/ab"] {
         assert!(path_accepts_asof(internal), "{internal}");
         assert!(path_uses_sh_view(internal), "{internal}");
     }
@@ -1275,35 +1273,16 @@ fn assert_route_asof_and_chain_view_gates() {
     assert!(parse_hash32("zz".repeat(32).as_str()).is_err());
 }
 
-async fn assert_no_hub_mempool_and_fees(addr: std::net::SocketAddr, q: Arc<Query>) {
+async fn assert_no_hub_mempool_and_fees(addr: std::net::SocketAddr) {
     let (st, body) = http_get(addr, "/mempool").await;
     assert_eq!(st, 200, "{body}");
     let mem: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(mem["count"], 0);
 
     let (st, raw, body) = http_get_raw(addr, "/fee-estimates").await;
-    assert_eq!(st, 200, "{body}");
-    let estimates: Value = serde_json::from_str(&body).expect("fee-estimates json");
-    assert_eq!(
-        estimates,
-        json!({}),
-        "an empty estimator must not invent a target: {body}"
-    );
-    assert_eq!(
-        header_value(&raw, "cache-control").as_deref(),
-        Some("public, max-age=10"),
-        "{raw}"
-    );
-
-    let main_cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Bitcoin);
-    let main_handle = run_esplora(main_cfg, q, None)
-        .await
-        .expect("mainnet listen");
-    let (st, raw, body) = http_get_raw(main_handle.local_addr, "/fee-estimates").await;
     assert_eq!(st, 503, "{body}");
     assert!(body.contains("fee estimates unavailable"), "{body}");
     assert_eq!(header_value(&raw, "cache-control"), None, "{raw}");
-    main_handle.shutdown().await;
 
     for path in ["/fees/recommended", "/v1/fees/recommended", "/ws", "/v1/ws"] {
         let (st, body) = http_get(addr, path).await;
@@ -1464,13 +1443,13 @@ async fn no_hub_block_and_mempool_routes() {
         prev = q.connect_block(Height(h), &header, &[ta]).unwrap();
     }
     let q = Arc::new(q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), None)
         .await
         .expect("listen");
     let addr = handle.local_addr;
 
-    assert_no_hub_mempool_and_fees(addr, Arc::clone(&q)).await;
+    assert_no_hub_mempool_and_fees(addr).await;
     assert_block_meters_and_proofs(addr, &q, &hashes, &coinbase_txids).await;
 
     let h0 = block_hash_hex(&hashes[0]);
@@ -1502,7 +1481,7 @@ fn regtest_p2wpkh_sk(fill: u8) -> (String, bitcoin::ScriptBuf) {
     let cpk = CompressedPublicKey::from_private_key(&secp, &pk).expect("cpk");
     let addr = Address::p2wpkh(&cpk, Network::Regtest);
     let spk = addr.script_pubkey();
-    let addr = rbitcoin_consensus::address::encode(&spk, Network::Regtest).unwrap();
+    let addr = rbitcoin_consensus::address::encode(&spk).unwrap();
     (addr, spk)
 }
 
@@ -1582,7 +1561,7 @@ async fn block_txs_summary_rows_and_misses() {
     let applies = vec![cb3, a, b, c];
     q.connect_block(Height(3), &h3, &applies).unwrap();
     let q = Arc::new(q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), None)
         .await
         .expect("listen");
@@ -1849,7 +1828,7 @@ async fn esplora_blocks_waits_on_store_budget_and_surface_ceiling() {
 
     let (_dir, q) = temp_query("esplora-budget");
     let q = Arc::new(q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), None)
         .await
         .expect("listen");
@@ -2435,7 +2414,7 @@ fn assert_json_encoded_len_bound() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answered_upload_holds_its_permit_until_the_response() {
     let (_dir, q) = temp_query("upload-held");
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = 1;
     q.set_api_read_budget(1);
     let q = Arc::new(q);
@@ -2487,7 +2466,7 @@ async fn answered_upload_holds_its_permit_until_the_response() {
 async fn stalled_request_bodies_do_not_hold_listener_slots() {
     const SLOTS: usize = 2;
     let (_dir, q) = temp_query("stalled-bodies");
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = SLOTS;
     let handle = run_esplora(cfg, Arc::new(q), None).await.expect("listen");
     let addr = handle.local_addr;
@@ -2548,7 +2527,7 @@ async fn body_read_before_admission_keeps_the_size_limit() {
         .api_read_budget()
         .acquire(rbitcoin_query::ApiSurface::Rpc)
         .await;
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_request_bytes = MAX;
     cfg.limits.max_connections = 1;
     let handle = run_esplora(cfg, Arc::clone(&q), None)
@@ -2613,7 +2592,7 @@ fn regtest_mempool_pad(
     Vec<bitcoin::Txid>,
 ) {
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let genesis = regtest_genesis();
     rbitcoin_query::accept_and_connect_block(
         &q,
@@ -2646,7 +2625,7 @@ fn regtest_mempool_pad(
 #[tokio::test]
 async fn mempool_txids_serves_live_set_without_list_live_meta_and_tracks_sequence() {
     let (dir, q, hub, cbs) = regtest_mempool_pad("mempool-txids-seq", 3);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), Some(Arc::clone(&hub)))
         .await
         .expect("listen");
@@ -3391,12 +3370,12 @@ async fn mempool_txids_heavy_encode_uses_script_workers_once(
             .collect(),
     );
     let fan_txid = fan.compute_txid();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let tip_h = q.tip_height().unwrap().0;
     let rec = q.get_header(q.tip_header_fk().unwrap().unwrap()).unwrap();
     let time = rec.timestamp + 600;
     let h = tip_h + 1;
-    let bits = rbitcoin_query::expected_next_bits(q, &params, Height(h), time).unwrap();
+    let bits = rbitcoin_query::expected_next_bits(q, &params, Height(h)).unwrap();
     let blk = rbitcoin_consensus::mine_regtest_paying_bits(
         bitcoin::BlockHash::from_byte_array(rec.hash),
         time,

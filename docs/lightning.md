@@ -58,7 +58,7 @@ CLN does not use a Core wallet. The default bitcoin plugin shells out to
 `bitcoin-cli` for five JSON-RPC commands. Target operator line:
 
 ```text
-lightningd --network=regtest \
+lightningd --network=bitcoin \
   --bitcoin-cli=/path/to/scripts/lightning/bitcoin-cli \
   --bitcoin-datadir=/path/to/rbitcoin/datadir
 ```
@@ -67,7 +67,7 @@ Wrapper [`scripts/lightning/bitcoin-cli`](../scripts/lightning/bitcoin-cli) talk
 
 | Plugin | Node RPC | Spike |
 |--------|----------|--------|
-| `getchaininfo` | `getblockchaininfo` | `chain` is bip70 (`regtest` / `main`). `blocks`, `headers`, `initialblockdownload` present. |
+| `getchaininfo` | `getblockchaininfo` | `chain` is always `main`. `blocks`, `headers`, `initialblockdownload` present. |
 | `estimatefees` | `estimatesmartfee` 2 / 6 / 12 / 100 | Core JSON `{feerate: BTC/kvB, blocks}`, or `{errors: ["Insufficient data or no feerate found"], blocks}` with no `feerate`. Conf target 1–1008. Product is **10-minute inclusion**, not Core historical. `bcli` converts BTC/kvB → sat/kvB. |
 | `getrawblockbyheight` | `getblockhash` + `getblock` verbosity **0** | Hex string; `false` is verbosity 0. Witness included on reconstruct. |
 | `getutxout` | `gettxout` | Live coin: `value` BTC, `scriptPubKey.hex`. Spent / unknown / disconnected archive: JSON **`null`** (not RPC error). A closed channel's announcement cannot be re-checked for script and value on this path. CLN has no hook for the position route, which still returns those fields when `spent` is true. |
@@ -94,7 +94,7 @@ address index, so point BDK at Esplora or Electrum with `--sh-index`.
 | `/tx/:txid/raw`, `/hex`, `/status` | done |
 | `/tx/:txid/outspend/:n` | done (`spent`, optional `txid` / `vin` / `status`) |
 | `/tx/:txid/merkleblock-proof` | done (BIP37 hex; verifies against header merkle root) |
-| `/fee-estimates` | done (conf-target keys, sat/vB; **200** `{}` when none, except mainnet **503**) |
+| `/fee-estimates` | done (conf-target keys, sat/vB; **503** when none) |
 | `POST /tx` | done |
 
 BDK on-chain wallet still needs `/address/*` and `/scripthash/*` → **`--sh-index`**.

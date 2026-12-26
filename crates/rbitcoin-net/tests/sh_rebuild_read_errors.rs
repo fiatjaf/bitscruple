@@ -22,7 +22,7 @@ fn tmp() -> rbitcoin_store::testutil::TempDir {
 fn pad(n: u32) -> (rbitcoin_store::testutil::TempDir, Arc<Query>, Vec<Txid>) {
     let dir = tmp();
     let q = Query::open_or_create_tiny(&dir).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (_tip, _t, cbs) = rbitcoin_query::pad_empty_from(
@@ -61,7 +61,7 @@ fn open_fails_on_a_store_read_error_in_the_scripthash_rebuild() {
     rbitcoin_store::bulk_io::URING_MODE.store(2, Ordering::Relaxed);
     assert_eq!(read_io_backend(), ReadIoBackend::Pread);
     let (store, q, cbs) = pad(3);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let tip_h = q.tip_height().expect("tip").0;
     let fk = q.tip_header_fk().unwrap().expect("tip header");
     let rec = q.get_header(fk).unwrap();

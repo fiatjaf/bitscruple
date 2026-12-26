@@ -68,7 +68,7 @@ Please include when possible:
 
 1. Affected **commit** (or release tag) and how the binary was built (e.g. musl
    static via `nix build .#rbitcoin-musl`)
-2. Network: **mainnet** / **regtest**
+2. Slot, and scruple network
 3. Impact: consensus acceptance or rejection, remote denial of service
    (P2P, RPC, Electrum, Esplora, health), Electrum integrity, crash under
    adversarial input

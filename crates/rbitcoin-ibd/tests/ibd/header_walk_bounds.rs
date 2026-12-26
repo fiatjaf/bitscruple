@@ -24,7 +24,7 @@ fn mine(prev: BlockHash, n: u32) -> Header {
         version: bitcoin::block::Version::from_consensus(4),
         prev_blockhash: prev,
         merkle_root: TxMerkleNode::from_byte_array([n as u8; 32]),
-        time: 1_600_000_000 + n,
+        time: 1_600_000_000 + 600 * n,
         bits: CompactTarget::from_consensus(0x207fffff),
         nonce: n,
     };
@@ -115,7 +115,6 @@ fn checkpoint(height: u32, hash: BlockHash, supplier: Option<NetAddr>) -> Checkp
         work: [0; 32],
         header: None,
         times: Vec::new(),
-        diff: DiffSnap::default(),
         supplied_by: supplier,
     }
 }
@@ -262,14 +261,14 @@ fn a_short_continuation_above_the_floor_is_not_adopted_as_a_fork() {
 
 #[test]
 fn the_oldest_refused_tip_stays_until_the_cap_is_passed() {
-    let (_dir, _hub, mut st, gen) = opened("invalid-cap");
+    let (_dir, hub, mut st, gen) = opened("invalid-cap");
     let bad = mine(gen.block_hash(), 1);
     st.reorg.invalid.mark(bad.block_hash().to_byte_array());
     let mut prev = bad;
     let mut oldest = None;
     for n in 0..1024 {
         let hdr = mine(prev.block_hash(), n + 2);
-        assert!(refuse_invalid_batch(&mut st, 0, &[hdr]));
+        assert!(refuse_invalid_batch(&mut st, &hub, 0, &[hdr]));
         if n == 0 {
             oldest = Some(hdr);
         }
@@ -278,12 +277,12 @@ fn the_oldest_refused_tip_stays_until_the_cap_is_passed() {
     let oldest = oldest.unwrap();
     let still = mine(oldest.block_hash(), 9_000);
     assert!(
-        refuse_invalid_batch(&mut st, 0, &[still]),
+        refuse_invalid_batch(&mut st, &hub, 0, &[still]),
         "the first refused tip is still refused at the cap"
     );
     let after = mine(oldest.block_hash(), 9_001);
     assert!(
-        !refuse_invalid_batch(&mut st, 0, &[after]),
+        !refuse_invalid_batch(&mut st, &hub, 0, &[after]),
         "the next refusal of a new tip drops the oldest"
     );
 }

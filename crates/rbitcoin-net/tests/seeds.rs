@@ -1,7 +1,6 @@
 use rbitcoin_net::netaddr::{NetAddr, OnlyNet};
 use rbitcoin_net::netgroup::netgroup;
 use rbitcoin_net::seeds::*;
-use rbitcoin_primitives::Network;
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -53,19 +52,6 @@ fn cjdns() -> NetAddr {
 
 fn net_addr(s: &str) -> NetAddr {
     s.parse().unwrap()
-}
-
-/// Counts in [`OnlyNet::ALL`] order: ipv4, ipv6, onion, i2p, cjdns.
-fn per_net(addrs: impl IntoIterator<Item = NetAddr>) -> [usize; 5] {
-    let mut n = [0usize; 5];
-    for a in addrs {
-        let i = OnlyNet::ALL
-            .iter()
-            .position(|net| *net == OnlyNet::of(a))
-            .unwrap();
-        n[i] += 1;
-    }
-    n
 }
 
 #[test]
@@ -980,114 +966,6 @@ fn startup_reachability_preserves_loaded_available_overlays() {
 }
 
 #[test]
-fn dns_seeds_ports_x_filter_and_socks_dests() {
-    use bitcoin::p2p::ServiceFlags;
-
-    // Service filter bits and host formatting.
-    let bits = required_seed_services();
-    assert!(bits.has(ServiceFlags::NETWORK));
-    assert!(bits.has(ServiceFlags::WITNESS));
-    assert!(bits.has(ServiceFlags::P2P_V2));
-    assert_eq!(bits.to_u64(), 0x809);
-    assert_eq!(
-        dns_seed_query_host("seed.mainnet.achownodes.org.", bits),
-        "x809.seed.mainnet.achownodes.org."
-    );
-    assert_eq!(
-        dns_seed_query_host("seed.bitcoin.sprovoost.nl", bits),
-        "x809.seed.bitcoin.sprovoost.nl"
-    );
-
-    // X-filter before unfiltered + pick_seed_results.
-    let names = seed_lookup_names(Network::Mainnet);
-    assert_eq!(names[0][0], "x809.dnsseed.bluematt.me.");
-    assert_eq!(names[0][1], "dnsseed.bluematt.me.");
-    assert_eq!(names.len(), dns_seeds(Network::Mainnet).len());
-    for (pair, seed) in names.iter().zip(dns_seeds(Network::Mainnet)) {
-        assert_eq!(pair, &[format!("x809.{seed}"), seed.to_string()]);
-    }
-    assert!(seed_lookup_names(Network::Regtest).is_empty());
-
-    let (x, plain) = (addr(1), addr(2));
-    assert_eq!(pick_seed_results(&[x], &[plain]), vec![x]);
-    assert_eq!(pick_seed_results(&[], &[plain]), vec![plain]);
-    assert!(pick_seed_results(&[], &[]).is_empty());
-    assert_eq!(pick_seed_results(&[x, addr(3)], &[plain]), vec![x, addr(3)]);
-
-    // Default P2P/RPC ports, regtest emptiness, and SOCKS hostname preservation.
-    for (n, p2p, rpc) in [
-        (Network::Mainnet, 8333, 8332),
-        (Network::Regtest, 18444, 18443),
-    ] {
-        assert_eq!(default_port(n), p2p);
-        assert_eq!(default_rpc_port(n), rpc);
-    }
-    assert!(dns_seeds(Network::Regtest).is_empty());
-    assert_eq!(fixed_seeds(Network::Regtest).count(), 0);
-    assert!(resolve_dns_seeds(Network::Regtest).is_empty());
-}
-
-#[test]
-fn dns_seeds_socks_dests_and_core_lists() {
-    for n in [Network::Mainnet, Network::Regtest] {
-        let dests = socks_dns_seed_dests(n);
-        assert_eq!(dests.len(), dns_seeds(n).len());
-        for ((host, port), want) in dests.iter().zip(dns_seeds(n)) {
-            assert_eq!(host, want);
-            assert_eq!(*port, default_port(n));
-            assert!(host.parse::<IpAddr>().is_err(), "{host}");
-        }
-    }
-
-    // Core DNS seed lists and removed-host regression pins.
-    assert_eq!(
-        dns_seeds(Network::Mainnet),
-        [
-            "dnsseed.bluematt.me.",
-            "seed.bitcoin.jonasschnelli.ch.",
-            "seed.btc.petertodd.net.",
-            "seed.bitcoin.sprovoost.nl.",
-            "dnsseed.emzy.de.",
-            "seed.bitcoin.wiz.biz.",
-            "seed.mainnet.achownodes.org.",
-        ]
-    );
-    let removed = [
-        "seed.bitcoin.sipa.be",
-        "seed.bitcoinstats.com",
-        "dnsseed.bitcoin.dashjr-list-of-p2p-nodes.us",
-    ];
-    for host in dns_seeds(Network::Mainnet) {
-        assert!(!removed.contains(&host.trim_end_matches('.')), "{host}");
-    }
-}
-
-#[test]
-fn fixed_seeds_are_core_v32_table() {
-    use bitcoin::hashes::{sha256, Hash};
-    assert_eq!(
-        sha256::Hash::hash(include_bytes!("../seeds/nodes_main.txt")).to_string(),
-        "9607d27cd55aaff7422213f57f2797acedc65a34b0c018c7f57f274c2ca88dcb"
-    );
-    let main: Vec<NetAddr> = fixed_seeds(Network::Mainnet).collect();
-    assert_eq!(per_net(main.iter().copied()), [512, 512, 512, 512, 9]);
-    for want in [
-        "3.11.75.34:8333",
-        "[2001:1284:f502:9104:419d:b3ea:216:61eb]:8333",
-        "24yjwaf2ni6wz44pmqpw3jyjhksoko7wxzelp6uyep2pdlgb5epbnoqd.onion:8333",
-        "22qtnewwrxin6r77r4h4qttospl5rkmoljpbuedx4w33virx46sq.b32.i2p:0",
-        "[fc10:efa7:ca6:1548:f8c:6bb9:1cc4:63ae]:8333",
-    ] {
-        assert!(main.contains(&net_addr(want)), "mainnet lacks {want}");
-    }
-    assert!(main
-        .iter()
-        .all(|a| a.port() == 8333 || matches!(a, NetAddr::I2p { port: 0, .. })));
-
-    assert_eq!(fixed_seeds(Network::Regtest).count(), 0);
-}
-
-#[test]
 fn overlay_reachability_and_only_net_filtering() {
     // only_net excludes clearnet on add_with_flags_addr.
     let mut only_onion = AddrMan::new();
@@ -1134,46 +1012,20 @@ fn overlay_reachability_and_only_net_filtering() {
 }
 
 #[test]
-fn fixed_seed_reachability_and_overlay_dial_batching() {
+fn onion_only_dials_and_overlay_dial_batching() {
     let empty = HashSet::new();
 
-    // Fixed seeds fill only reachable networks the book lacks.
-    let mut clear = AddrMan::new();
-    assert_eq!(clear.add_fixed_seeds(Network::Mainnet), 1024);
-    assert_eq!(
-        per_net(clear.dial_order().iter().copied()),
-        [512, 512, 0, 0, 0]
-    );
-
-    let mut all = AddrMan::new();
-    all.set_onion_reachable(true);
-    all.set_i2p_reachable(true);
-    all.set_cjdns_reachable(true);
-    assert_eq!(all.add_fixed_seeds(Network::Mainnet), 2057);
-
-    let mut onion_no_dns = AddrMan::new();
-    onion_no_dns.set_onion_reachable(true);
-    assert_eq!(onion_no_dns.add_fixed_seeds(Network::Mainnet), 1536);
-
-    let mut dns_answered = AddrMan::new();
-    dns_answered.set_onion_reachable(true);
-    dns_answered.inject([addr(1), "[2001:4860::1]:8333".parse().unwrap()]);
-    assert_eq!(dns_answered.add_fixed_seeds(Network::Mainnet), 512);
-    assert_eq!(
-        per_net(dns_answered.dial_order().iter().copied()),
-        [1, 1, 512, 0, 0]
-    );
-    assert_eq!(dns_answered.add_fixed_seeds(Network::Mainnet), 0);
-
-    // Onion-only fixed-seed fallback never offers clearnet.
+    // An onion-only book never offers clearnet.
     let mut onion_only = AddrMan::new();
     onion_only.set_onion_reachable(true);
     onion_only.set_only_net(vec![OnlyNet::Onion]);
-    assert_eq!(onion_only.add_fixed_seeds(Network::Mainnet), 512);
-    assert_eq!(
-        per_net(onion_only.dial_order().iter().copied()),
-        [0, 0, 512, 0, 0]
-    );
+    onion_only.inject([addr(1)]);
+    for i in 1..=20u8 {
+        onion_only.add_addr(NetAddr::Onion {
+            pk: [i; 32],
+            port: 8333,
+        });
+    }
     let got = onion_only.take_dial_candidates_net(16, &empty, &[], &[]);
     assert_eq!(got.len(), 16);
     assert!(got.iter().all(|a| matches!(a, NetAddr::Onion { .. })));

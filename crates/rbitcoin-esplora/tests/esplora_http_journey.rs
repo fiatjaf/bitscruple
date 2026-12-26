@@ -8,7 +8,7 @@ async fn start_relay_esplora(
     std::fs::create_dir_all(&mp_dir).unwrap();
     let hub = rbitcoin_net::MempoolHub::open(&mp_dir, Arc::clone(q)).unwrap();
     hub.set_relay_enabled(true);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(q), Some(Arc::clone(&hub)))
         .await
         .expect("listen");
@@ -1250,7 +1250,7 @@ async fn esplora_max_connections_spans_every_route() {
     let (_dir, q) = temp_query("esplora-max-conn");
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = MAX;
     // A GET /blocks takes a listener slot, then waits on the one store
     // permit the test holds. A stalled body holds no slot: it is read before
@@ -1323,7 +1323,7 @@ async fn esplora_request_timeout_covers_the_wait_for_a_slot() {
     let (_dir, q) = temp_query("esplora-queue-timeout");
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = 1;
     cfg.limits.idle_timeout = Duration::from_secs(1);
     // A GET /blocks takes a listener slot, then waits on the one store
@@ -1397,7 +1397,7 @@ async fn dropped_admit_waiter_clears_waiting() {
     let (_dir, q) = temp_query("esplora-drop-waiter");
     let (h0, cb0) = coinbase(0, Fk::NULL, None);
     q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    let mut cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = 1;
     // A GET /blocks takes a listener slot, then waits on the one store
     // permit the test holds. A stalled body holds no slot: it is read before
@@ -1524,7 +1524,7 @@ async fn tx_routes(addr: SocketAddr, txid: &str) -> Vec<(String, u16, String)> {
 /// (`:837-916`), `Transaction not found` (`:1375`, `:1419`, `:1493`) and
 /// `Transaction not found or is unconfirmed` (`:1445`, `:1461`).
 ///
-/// COMPAT rows that win over electrs: a testnet address on regtest is
+/// COMPAT rows that win over electrs: a testnet address is
 /// refused as Bitcoin Core refuses it, and an unknown
 /// `/tx/:txid/outspend/:vout` or `/block/:hash/status` stays 404 where
 /// electrs answers 200.
@@ -1532,7 +1532,7 @@ async fn tx_routes(addr: SocketAddr, txid: &str) -> Vec<(String, u16, String)> {
 async fn malformed_and_unknown_segments_answer_as_electrs() {
     let (_dir, q) = temp_query("electrs-error-texts");
     let q = Arc::new(q);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, Arc::clone(&q), None).await.expect("listen");
     let addr = handle.local_addr;
     let mut tip = Fk::NULL;
@@ -1546,10 +1546,10 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
     }
     let expect = |path: String, st: u16, body: &'static str| (path, st, body);
     let mut cases = Vec::new();
-    let mainnet = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
-    // The same script on Bitcoin's regtest and on our mainnet.
-    let bitcoin = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
-    let segwit = "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u";
+    let testnet = "mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn";
+    // Bitcoin's own segwit addresses.
+    let regtest = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
+    let bitcoin = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
     for suffix in [
         "",
         "/utxo",
@@ -1565,7 +1565,7 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
             400,
             "Invalid Bitcoin address",
         ));
-        for other in [mainnet, bitcoin, segwit] {
+        for other in [testnet, regtest, bitcoin] {
             cases.push(expect(
                 format!("/address/{other}{suffix}"),
                 400,
@@ -1608,9 +1608,9 @@ async fn malformed_and_unknown_segments_answer_as_electrs() {
     let coinbase_txid = block_hash_hex(&q.block_txids(Height(1)).unwrap()[0]);
     let real_prefixed = format!("0x{coinbase_txid}");
     let sh = "cd".repeat(32);
-    let regtest = "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr";
+    let ours = "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u";
     for cursor in ["zz", short.as_str(), real_prefixed.as_str()] {
-        for owner in [format!("/address/{regtest}"), format!("/scripthash/{sh}")] {
+        for owner in [format!("/address/{ours}"), format!("/scripthash/{sh}")] {
             for list in ["chain", "summary"] {
                 cases.push(expect(format!("{owner}/txs/{list}/{cursor}"), 404, "Not Found"));
             }
@@ -1942,7 +1942,6 @@ fn app_state(pad: &HttpPad) -> AppState {
 fn app_state_for(query: Arc<Query>, mempool: Option<Arc<rbitcoin_net::MempoolHub>>) -> AppState {
     AppState {
         query,
-        network: Network::Regtest,
         mempool,
         max_body: 1 << 20,
         sh_join: Arc::new(Mutex::new(JoinCache::default())),
@@ -2898,15 +2897,12 @@ impl ChainPad {
             let _ = tx.send(Self::mine_pad(&label));
         });
         let (dir, chain, mp, fund, pooled) = rx.await.expect("the pad is mined");
-        let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+        let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
         let handle = run_esplora(cfg, Arc::clone(&chain.query), Some(Arc::clone(&mp)))
             .await
             .expect("listen");
-        let params = rbitcoin_consensus::ChainParams::regtest();
-        let ecfg = rbitcoin_electrum::server::ElectrumConfig::for_params(
-            "127.0.0.1:0".parse().unwrap(),
-            &params,
-        );
+        let ecfg = rbitcoin_electrum::server::ElectrumConfig::new(
+            "127.0.0.1:0".parse().unwrap());
         let (client, server) = tokio::io::duplex(1 << 16);
         let (tip_tx, tip_rx) = tokio::sync::broadcast::channel(4);
         tokio::spawn(rbitcoin_electrum::server::handle_client(
@@ -2914,7 +2910,6 @@ impl ChainPad {
             "127.0.0.1:9".parse().unwrap(),
             Arc::clone(&chain.query),
             Arc::new(ecfg),
-            Arc::new(params),
             tip_rx,
             Some(Arc::clone(&mp)),
             rbitcoin_electrum::server::ElectrumStop::new(false),
@@ -3216,7 +3211,7 @@ async fn a_compacted_pool_keeps_its_spenders_across_a_restart() {
     let q = Arc::clone(&pad.q);
     pad.hub = rbitcoin_net::MempoolHub::open(dir.join("mp"), Arc::clone(&q)).unwrap();
     pad.hub.set_relay_enabled(true);
-    let cfg = EsploraConfig::with_network("127.0.0.1:0".parse().unwrap(), Network::Regtest);
+    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let handle = run_esplora(cfg, q, Some(Arc::clone(&pad.hub)))
         .await
         .expect("listen");

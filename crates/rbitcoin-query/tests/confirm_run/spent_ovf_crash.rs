@@ -14,7 +14,7 @@ use rbitcoin_query::accept_and_connect_block;
 fn torn_spent_ovf_replay_appends_the_delta_node() {
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled("spent-ovf-replay");
     q.set_spend_index(true);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();

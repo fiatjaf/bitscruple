@@ -23,8 +23,8 @@ use tokio::sync::broadcast;
 use crate::server::electrum_tcp_batch;
 use crate::server::{electrum_tcp_call, electrum_tcp_client, electrum_tcp_rpc};
 
-fn local_cfg(params: &ChainParams) -> ElectrumConfig {
-    ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), params)
+fn local_cfg() -> ElectrumConfig {
+    ElectrumConfig::new("127.0.0.1:0".parse().unwrap())
 }
 
 fn open_relay_hub(dir: &rbitcoin_query::testutil::TempDir, q: &Arc<Query>) -> Arc<MempoolHub> {
@@ -108,8 +108,7 @@ pub fn class_a_op_true(q: &Query, height: u32, prev: Fk, parent: [u8; 32]) -> [u
 
 #[doc(hidden)]
 pub fn view_hash(q: &Query) -> ([u8; 32], Height) {
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let sh = electrum_scripthash_hex(&[0x51]);
     let (out, view) = electrum_at_chain_view(
         q,
@@ -122,7 +121,6 @@ pub fn view_hash(q: &Query) -> ([u8; 32], Height) {
                 rpc_params,
                 q,
                 &cfg,
-                &params,
                 None,
                 &mut pin_conn,
                 view,
@@ -153,8 +151,7 @@ pub fn stamp_follows_pending(q: &Query, height: u32, prev: Fk, parent: [u8; 32])
 
 #[doc(hidden)]
 pub fn casa_cap_then_balance_history_unspent(q: &Query) {
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let sh = electrum_scripthash_hex(&[0x51]);
     q.set_max_sh_creates(2);
     let mut capped = ElectrumConn::new();
@@ -163,7 +160,6 @@ pub fn casa_cap_then_balance_history_unspent(q: &Query) {
         &json!([sh]),
         q,
         &cfg,
-        &params,
         None,
         &mut capped,
     )
@@ -172,16 +168,7 @@ pub fn casa_cap_then_balance_history_unspent(q: &Query) {
         err.contains("scripthash join exceeds --max-sh-creates"),
         "{err}"
     );
-    let ping = dispatch_with_join(
-        "server.ping",
-        &json!([]),
-        q,
-        &cfg,
-        &params,
-        None,
-        &mut capped,
-    )
-    .unwrap();
+    let ping = dispatch_with_join("server.ping", &json!([]), q, &cfg, None, &mut capped).unwrap();
     assert!(ping.is_null(), "{ping}");
     q.set_max_sh_creates(0);
 
@@ -192,7 +179,6 @@ pub fn casa_cap_then_balance_history_unspent(q: &Query) {
         &json!([sh]),
         q,
         &cfg,
-        &params,
         None,
         &mut conn,
     )
@@ -204,7 +190,6 @@ pub fn casa_cap_then_balance_history_unspent(q: &Query) {
         &json!([sh]),
         q,
         &cfg,
-        &params,
         None,
         &mut conn,
     )
@@ -216,7 +201,6 @@ pub fn casa_cap_then_balance_history_unspent(q: &Query) {
         &json!([sh]),
         q,
         &cfg,
-        &params,
         None,
         &mut conn,
     )
@@ -245,11 +229,10 @@ async fn wait_for_heavy_refusals(q: &Query, target: u64) {
 /// held.
 #[cfg(debug_assertions)]
 pub async fn heavy_joins_take_turns(q: Arc<Query>) {
-    let params = ChainParams::regtest();
-    let mut cfg = local_cfg(&params);
+    let mut cfg = local_cfg();
     cfg.batch_window = 4;
     let (tip_tx, _) = broadcast::channel(4);
-    let handle = run_electrum(cfg, Arc::clone(&q), params, tip_tx, None)
+    let handle = run_electrum(cfg, Arc::clone(&q), tip_tx, None)
         .await
         .expect("listen");
     let heavy = electrum_scripthash_hex(&[0x51]);
@@ -373,11 +356,10 @@ async fn assert_eq_heavy_cap_is_light(q: &Query, addr: std::net::SocketAddr, hea
 /// neighbour without needing a test probe.
 #[cfg(debug_assertions)]
 pub async fn batch_reads_time_themselves_and_keep_the_join(q: Arc<Query>) {
-    let params = ChainParams::regtest();
-    let mut cfg = local_cfg(&params);
+    let mut cfg = local_cfg();
     cfg.batch_window = 2;
     let (tip_tx, _) = broadcast::channel(4);
-    let handle = run_electrum(cfg, Arc::clone(&q), params, tip_tx, None)
+    let handle = run_electrum(cfg, Arc::clone(&q), tip_tx, None)
         .await
         .expect("listen");
     let sh = electrum_scripthash_hex(&[0x51]);
@@ -479,7 +461,7 @@ pub async fn listunspent_skips_unused(
     hub: &Arc<MempoolHub>,
     spent_cb: &bitcoin::Txid,
 ) {
-    let cfg = ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     let (handle, mut stream) = electrum_tcp_client(q, cfg, Some(Arc::clone(hub))).await;
     let unused = electrum_scripthash_hex(&[0x00]);
     let empty = electrum_tcp_call(
@@ -522,7 +504,7 @@ async fn broadcast_of_a_pooled_tx_answers_its_txid(
     relayed: &Transaction,
 ) {
     use bitcoin::consensus::encode::serialize_hex;
-    let cfg = ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     let (handle, mut stream) = electrum_tcp_client(q, cfg, Some(Arc::clone(hub))).await;
     let mut rewitnessed = fresh.clone();
     rewitnessed.input[0].witness.push([0x01]);
@@ -564,7 +546,7 @@ async fn broadcast_of_a_pooled_tx_answers_its_txid(
 
 #[doc(hidden)]
 pub async fn fee_histogram_is_sat_per_vbyte_by_bin(q: &Arc<Query>, hub: &Arc<MempoolHub>) {
-    let cfg = ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     let (handle, mut stream) = electrum_tcp_client(q, cfg, Some(Arc::clone(hub))).await;
     let reply = electrum_tcp_call(&mut stream, "mempool.get_fee_histogram", json!([]))
         .await
@@ -603,12 +585,9 @@ pub async fn read_push(stream: &mut TcpStream) -> Value {
 }
 
 pub async fn tip_push_two_clients_and_late(q: Arc<Query>, hub: Option<Arc<MempoolHub>>) {
-    let params = ChainParams::regtest();
     let (tip_tx, _) = broadcast::channel(4);
-    let cfg = local_cfg(&params);
-    let handle = run_electrum(cfg, q, params, tip_tx.clone(), hub)
-        .await
-        .unwrap();
+    let cfg = local_cfg();
+    let handle = run_electrum(cfg, q, tip_tx.clone(), hub).await.unwrap();
     let mut first = TcpStream::connect(handle.local_addr).await.unwrap();
     let mut second = TcpStream::connect(handle.local_addr).await.unwrap();
     let sub = electrum_tcp_rpc(&mut first, 1, "blockchain.headers.subscribe", json!([])).await;
@@ -677,8 +656,7 @@ pub fn connect_script_block(
 async fn from_height_window_obeys_the_create_cap() {
     let (_dir, q) = tmp_store();
     let q = Arc::new(q);
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let sh = electrum_scripthash_hex(&[0x51]);
     let mut prev = Fk::NULL;
     let mut parent = [0u8; 32];
@@ -773,8 +751,7 @@ async fn from_height_window_obeys_the_create_cap() {
 async fn refused_scripthash_subscribe_is_not_kept() {
     let (_dir, q) = tmp_store();
     let q = Arc::new(q);
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let sh = electrum_scripthash_hex(&[0x51]);
     let sh_bytes = rbitcoin_primitives::parse_display_hash32(&sh).unwrap();
     let quiet = electrum_scripthash_hex(&[0x00]);
@@ -857,8 +834,7 @@ async fn refused_scripthash_subscribe_is_not_kept() {
 async fn from_height_ignores_a_spend_of_another_output() {
     let (_dir, q) = tmp_store();
     let q = Arc::new(q);
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let sh = electrum_scripthash_hex(&[0x51]);
     let mut pay = op_true_apply(0xd0);
     pay.tx.output_count = 2;
@@ -930,7 +906,7 @@ async fn from_height_ignores_a_spend_of_another_output() {
 /// [`heavy_joins_take_turns`]), plus the mature coinbases it padded with.
 fn sh_join_store() -> (rbitcoin_query::testutil::TempDir, Query, Vec<bitcoin::Txid>) {
     let (dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     const N_SPENDS: u32 = 4;
@@ -992,7 +968,7 @@ async fn unconfirmed_until_sh_visible() {
     const SUBSIDY: u64 = 50_0000_0000;
 
     let (dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -1027,7 +1003,7 @@ async fn unconfirmed_until_sh_visible() {
             .filter(|row| row.txid == txid)
             .count()
     };
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let (handle, mut stream) = electrum_tcp_client(&q, cfg, Some(Arc::clone(&hub))).await;
     let wallet_for = async |stream: &mut TcpStream,
                             script: &[u8]|
@@ -1314,7 +1290,7 @@ async fn unconfirmed_until_sh_visible() {
 async fn pooled_unspendable_output_is_not_unspent() {
     const BURN: u64 = 10_000;
     let (dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -1335,7 +1311,7 @@ async fn pooled_unspendable_output_is_not_unspent() {
         .push(tx_out(BURN, ScriptBuf::from_bytes(burn_script.clone())));
     hub.admit(&tx).expect("accept burn");
 
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let (handle, mut stream) = electrum_tcp_client(&q, cfg, Some(Arc::clone(&hub))).await;
     let hex = electrum_scripthash_hex(&burn_script);
     let mut call = async |method: &str| {
@@ -1378,10 +1354,9 @@ fn heavy_turn_wait_holds_no_thread_or_permit() {
     q.set_max_sh_creates(0);
     let q = Arc::new(q);
     rt.block_on(async {
-        let params = ChainParams::regtest();
-        let cfg = local_cfg(&params);
+        let cfg = local_cfg();
         let (tip_tx, _) = broadcast::channel(4);
-        let handle = run_electrum(cfg, Arc::clone(&q), params, tip_tx, None)
+        let handle = run_electrum(cfg, Arc::clone(&q), tip_tx, None)
             .await
             .expect("listen");
         let heavy = electrum_scripthash_hex(&[0x51]);
@@ -1503,7 +1478,7 @@ async fn mempool_stats_count_spends_inside_the_pool() {
     let elsewhere = [0x54u8];
 
     let (dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let maturity = params.coinbase_maturity();
@@ -1560,7 +1535,7 @@ async fn mempool_stats_count_spends_inside_the_pool() {
     }
     let pool = [&parent, &child, &grandchild, &mixed_spend, &mixed_onward];
 
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let (handle, mut stream) = electrum_tcp_client(&q, cfg, Some(Arc::clone(&hub))).await;
     let cases = [
         (
@@ -1698,8 +1673,7 @@ fn output_cap_counts_outputs_not_transactions() {
             .unwrap(),
         2
     );
-    let params = ChainParams::regtest();
-    let cfg = local_cfg(&params);
+    let cfg = local_cfg();
     let call = |method: &str, script: &[u8]| {
         let mut conn = ElectrumConn::new();
         dispatch_with_join(
@@ -1707,7 +1681,6 @@ fn output_cap_counts_outputs_not_transactions() {
             &json!([electrum_scripthash_hex(script)]),
             &q,
             &cfg,
-            &params,
             None,
             &mut conn,
         )

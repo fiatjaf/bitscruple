@@ -235,7 +235,7 @@ fn wire_input_count_and_push_resolve_keys_contracts() {
 /// drain+fence passes the creating block.
 #[test]
 fn same_and_earlier_wave_creates_skip_tiponly_until_snapshot() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Same-wave h=1 create is not TipOnly need; archived genesis still is.
     let (_path, q) = tmp_query();
@@ -303,7 +303,7 @@ fn same_and_earlier_wave_creates_skip_tiponly_until_snapshot() {
 /// unsent heights still treats their creates as the wave's own.
 #[test]
 fn rearm_and_unsent_wave_rewalk_contracts() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Re-arm makes load drop in-flight packs so the next wave reads every parent.
     let (_path, q) = tmp_query();
@@ -383,7 +383,7 @@ fn undrained_creates_table_eviction_drop_and_floor() {
 #[test]
 fn retained_band_below_drain_fence_stays_undrained_and_floor_is_monotone() {
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
     undrained.set_retain_extra(64);
@@ -437,7 +437,7 @@ fn forget_heights_drops_only_archived_heights_so_retained_spends_probe_head() {
     assert!(set.holds(&numbered_txid(12)));
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
     undrained.set_retain_extra(64);
@@ -471,7 +471,7 @@ fn a_skipped_parent_binds_from_in_flight_or_not_at_all() {
     use std::sync::Arc;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (b1, parent) = queue_parent_and_child(&q, &params);
     let mut undrained = UndrainedCreates::default();
 
@@ -574,7 +574,7 @@ fn a_forced_tag_collision_reads_the_parent_from_tx_head_and_warns() {
     use std::sync::Arc;
 
     let (_path, q) = tmp_query();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let b1 = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
@@ -792,7 +792,7 @@ fn undrained_set_cost_per_block() {
 
 #[test]
 fn bq_resolve_wave_tiponly_hits_and_precompute_omits_midstates() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Multi-height wave meters all phases, populates TipOnly skeleton, omits legacy midstates.
     let (_path, q) = tmp_query();
@@ -843,7 +843,7 @@ fn bq_resolve_wave_tiponly_hits_and_precompute_omits_midstates() {
 fn resolve_wave_nine_heights_promoted_and_claimed_skips() {
     use rbitcoin_query::ResolvedWire;
     use std::sync::Arc;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Nine tiny heights outgrow the old 8-height cap and dequeue on take.
     let (_path, q) = tmp_query();
@@ -981,7 +981,7 @@ fn hold_partial_table() {
 /// frontier gap emit, tip+1 emit while filling, and far thin hold.
 #[test]
 fn bq_hold_and_emit_frontier_behaviors() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Fat BQ holds a 1-block unresolved tail without decoding; unknown window allows it.
     let (_path, q) = tmp_query();
@@ -1080,7 +1080,7 @@ fn assert_inflight_stamps_parent(
 fn stamp_uses_inflight_across_unconfirmed_and_torn_fence() {
     use rbitcoin_query::InFlight;
     use rbitcoin_store::{OutputRecord, TxRecord};
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     let make_pin = |txid| {
         rbitcoin_query::CreatePinInner::records(
@@ -1141,7 +1141,7 @@ fn stamp_uses_inflight_across_unconfirmed_and_torn_fence() {
 /// and re-arm losing an in-flight take.
 #[test]
 fn wave_disconnect_taken_hi_and_rearm_generation_guards() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Wave selected before a disconnect loses take and preserves started_hi rewind.
     let (_path, q) = tmp_query();
@@ -1199,7 +1199,7 @@ fn wave_disconnect_taken_hi_and_rearm_generation_guards() {
 /// cancellable txid batch checks cancel before any identity shot.
 #[test]
 fn wave_and_txid_batch_cancellation_contracts() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // 1. Wave under confirm_cancel returns Cancelled and keeps the promoted decode.
     let (_path, q) = tmp_query();

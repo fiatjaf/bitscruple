@@ -218,25 +218,6 @@ async fn dialer_connect_domain_covers_socks_and_direct() {
     server.await.unwrap();
 }
 
-#[tokio::test]
-async fn proxy_dns_seed_reaches_socks_as_core_fqdn() {
-    let (host, port) = rbitcoin_net::socks_dns_seed_dests(rbitcoin_primitives::Network::Mainnet)
-        .into_iter()
-        .next()
-        .unwrap();
-    let (listener, proxy) = rbitcoin_net::testutil::bind_loopback().await;
-    let server = tokio::spawn(accept_domain_connect(
-        listener,
-        b"dnsseed.bluematt.me.",
-        8333,
-    ));
-    Dialer::socks(proxy, true)
-        .connect_domain(&host, port)
-        .await
-        .unwrap();
-    server.await.unwrap();
-}
-
 async fn serve_userpass_ipv4(
     s: &mut tokio::net::TcpStream,
     want_ip: [u8; 4],
@@ -394,7 +375,6 @@ async fn splice_one_socks(listener: TcpListener, saw: tokio::sync::oneshot::Send
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outbound_dial_uses_proxy_when_set() {
-    use bitcoin::p2p::Magic;
     use rbitcoin_net::peer::{connect_and_handshake_timed, HandshakePolicy, HANDSHAKE_TIMEOUT};
     use std::time::Duration;
 
@@ -404,7 +384,7 @@ async fn outbound_dial_uses_proxy_when_set() {
         connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             peer_addr,
             from,
             0,
@@ -426,7 +406,7 @@ async fn outbound_dial_uses_proxy_when_set() {
     connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         proxy,
         peer_addr,
         0,
@@ -446,7 +426,7 @@ async fn outbound_dial_uses_proxy_when_set() {
         connect_and_handshake_timed(
             HANDSHAKE_TIMEOUT,
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             direct_addr,
             from,
             0,
@@ -461,7 +441,7 @@ async fn outbound_dial_uses_proxy_when_set() {
     connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         direct_addr,
         direct_addr,
         0,
@@ -529,7 +509,7 @@ async fn connect_isolated_net_never_dials_direct() {
     use rbitcoin_net::NetAddr;
 
     let tx = rbitcoin_consensus::testutil::tx_v1(vec![], vec![]);
-    let magic = bitcoin::Network::Bitcoin.magic();
+    let magic = rbitcoin_net::codec::Wire::fake();
     let onion = NetAddr::Onion {
         pk: [0x11; 32],
         port: 8333,
@@ -543,7 +523,7 @@ async fn connect_isolated_net_never_dials_direct() {
         &Dialer::Direct.into(),
         &net_totals,
         onion,
-        magic,
+        &magic,
         tx.clone(),
     )
     .await
@@ -552,7 +532,7 @@ async fn connect_isolated_net_never_dials_direct() {
         err.to_string().contains("onion dial requires SOCKS"),
         "{err}"
     );
-    let err = send_tx_isolated(&Dialer::Direct.into(), &net_totals, i2p, magic, tx)
+    let err = send_tx_isolated(&Dialer::Direct.into(), &net_totals, i2p, &magic, tx)
         .await
         .unwrap_err();
     assert!(err.to_string().contains("i2p dial requires SAM"), "{err}");

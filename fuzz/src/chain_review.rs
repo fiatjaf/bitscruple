@@ -5,17 +5,12 @@
 //! disagreement. These shapes do not skip.
 
 use bitcoin::absolute::LockTime;
-use bitcoin::block::{Header, Version};
 use bitcoin::consensus::encode::serialize;
-use bitcoin::hashes::Hash;
 use bitcoin::transaction::Version as TxVersion;
-use bitcoin::{
-    Amount, Block, CompactTarget, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxMerkleNode,
-    TxOut, Witness,
-};
+use bitcoin::{Amount, Block, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
 use rbitcoin_consensus::{
-    block_subsidy, genesis_block, grind_regtest_pow, mine_empty_regtest, mine_regtest_paying,
-    ChainParams, Milestone, REGTEST_BLOCK_SPACING, REGTEST_POW_BITS,
+    genesis_block, grind_regtest_pow, mine_empty_regtest, mine_regtest_paying, ChainParams,
+    Milestone, REGTEST_BLOCK_SPACING,
 };
 use rbitcoin_net::{AcceptOutcome, ChainHub, NetError};
 use rbitcoin_primitives::Height;
@@ -186,7 +181,7 @@ pub fn plan_chain_shape(shape: u8) -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_milestone() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     // Height-only milestone (no anchor). The spend is under that height and
     // after coinbase maturity, so immaturity is not what decides the block.
     // The script is OP_TRUE: Core submitblock has no milestone skip, and an
@@ -263,7 +258,7 @@ fn connect_empty(
 }
 
 fn plan_genesis_spend() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let session = HubSession::open("chain-gen", params.clone(), Milestone::NONE)?;
     let g = genesis_block(&params);
     let prev = OutPoint {
@@ -304,7 +299,7 @@ fn plan_genesis_spend() -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_immature_batch() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let session = HubSession::open("chain-imm", params.clone(), Milestone::NONE)?;
     let (tip, time) = genesis_tip(&params);
     let b1 = mine_regtest_paying(tip, time + REGTEST_BLOCK_SPACING, 1, op_true(), Vec::new());
@@ -378,7 +373,7 @@ fn coinbase_two_outputs(prev: bitcoin::BlockHash, time: u32, height: u32) -> Res
 }
 
 fn plan_height0_csv() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let session = HubSession::open("chain-csv", params.clone(), Milestone::NONE)?;
     // The genesis coinbase is not a coin: spending it returns MissingPrevout
     // in assemble, before structural_bip68. The first real coin is the
@@ -453,7 +448,7 @@ fn plan_height0_csv() -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_mutation() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let session = HubSession::open("chain-mut", params.clone(), Milestone::NONE)?;
     let (tip, time) = genesis_tip(&params);
     let honest = mine_regtest_paying(tip, time + REGTEST_BLOCK_SPACING, 1, op_true(), Vec::new());
@@ -469,7 +464,7 @@ fn plan_mutation() -> Result<Vec<PlannedSubmit>, String> {
 }
 
 fn plan_reorg_respend() -> Result<Vec<PlannedSubmit>, String> {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let session = HubSession::open("chain-reorg", params.clone(), Milestone::NONE)?;
     let (mut tip, mut time) = genesis_tip(&params);
     let mut h1_out: Option<(OutPoint, Amount)> = None;
@@ -828,7 +823,7 @@ mod tests {
     /// `reconsiderblock` on the setup parent, Core reports `bad-prevblk`.
     #[test]
     fn invalidated_replay_is_not_a_consensus_split() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let child = mine_empty_regtest(parent.block_hash(), parent.header.time + 600, 2);
@@ -856,7 +851,7 @@ mod tests {
 
     #[test]
     fn sticky_invalid_block_stays_a_reject() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let plan = vec![PlannedSubmit {
@@ -920,7 +915,7 @@ mod tests {
     /// the parent is the tip.
     #[test]
     fn reconsidered_parent_is_parked_before_the_child() {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = genesis_block(&params);
         let parent = mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1);
         let child = mine_empty_regtest(parent.block_hash(), parent.header.time + 600, 2);
@@ -951,7 +946,7 @@ mod tests {
     }
 
     fn one_block() -> Block {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let genesis = genesis_block(&params);
         mine_empty_regtest(genesis.block_hash(), genesis.header.time + 600, 1)
     }

@@ -1,4 +1,4 @@
-//! Fixed seeds, DNS seed names, and the process peer book ([`AddrMan`]).
+//! The process peer book ([`AddrMan`]).
 //!
 //! Each remembered address carries a **byte of informational flags** used to
 //! rank dial candidates: prefer untried / known-good / fast peers; only fall
@@ -7,20 +7,18 @@
 //! The book can be **persisted** under the datadir (`peers` file) so discovered
 //! addrs and flags survive restarts.
 
-use bitcoin::p2p::ServiceFlags;
-use rbitcoin_primitives::Network;
 use rbitcoin_store::durability::Durable as _;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 
 use crate::asmap::AsMap;
-use crate::netaddr::{parse_net_addr, strip_i2p_suffix, strip_onion_suffix, NetAddr, OnlyNet};
+use crate::netaddr::{NetAddr, OnlyNet};
 use crate::netgroup::{netgroup_net, outbound_group, select_diverse};
 
 #[doc(hidden)]
@@ -38,162 +36,6 @@ pub fn attempt_is_recent(when: Instant, now: Instant) -> bool {
             .cmp(&DIAL_ATTEMPT_RECENT),
         std::cmp::Ordering::Less
     )
-}
-
-/// Service bits we advertise and ask DNS seeds for (`NETWORK`, `WITNESS`, and `P2P_V2` = `0x809`).
-pub fn required_seed_services() -> ServiceFlags {
-    let mut flags = ServiceFlags::NETWORK;
-    flags.add(ServiceFlags::WITNESS);
-    flags.add(ServiceFlags::P2P_V2);
-    flags
-}
-
-/// DNS seed service-bit filter hostname (`x<hex>.<seed>`).
-pub fn dns_seed_query_host(seed: &str, services: ServiceFlags) -> String {
-    format!("x{:x}.{seed}", services.to_u64())
-}
-
-/// DNS seed hostnames (resolve at runtime with default port).
-///
-/// Core `vSeeds` in `src/kernel/chainparams.cpp`, in Core's order. The
-/// trailing dot keeps each name absolute, so the resolver never tries the
-/// search domain first.
-pub fn dns_seeds(network: Network) -> &'static [&'static str] {
-    match network {
-        Network::Mainnet => &[
-            "dnsseed.bluematt.me.",
-            "seed.bitcoin.jonasschnelli.ch.",
-            "seed.btc.petertodd.net.",
-            "seed.bitcoin.sprovoost.nl.",
-            "dnsseed.emzy.de.",
-            "seed.bitcoin.wiz.biz.",
-            "seed.mainnet.achownodes.org.",
-        ],
-        Network::Regtest => &[],
-    }
-}
-
-/// Core `contrib/seeds/nodes_<net>.txt`, the input to Core's
-/// `chainparamsseeds.h`. Refresh with `scripts/core-fixed-seeds.sh COMMIT`.
-fn fixed_seed_text(network: Network) -> &'static str {
-    match network {
-        Network::Mainnet => include_str!("../seeds/nodes_main.txt"),
-        Network::Regtest => "",
-    }
-}
-
-/// Core's fixed seeds for `network` (IPv4, IPv6, Tor v3, I2P, CJDNS), in
-/// Core's order, parsed as the caller pulls them.
-///
-/// The table stays Core's text so a refresh is a byte copy that diffs
-/// against Core.
-#[doc(hidden)]
-pub fn fixed_seeds(network: Network) -> impl Iterator<Item = NetAddr> {
-    fixed_seed_lines(network).map(parse_fixed_seed)
-}
-
-/// The address text of each table line, comments and blanks dropped.
-fn fixed_seed_lines(network: Network) -> impl Iterator<Item = &'static str> {
-    fixed_seed_text(network)
-        .lines()
-        .map(|line| line.split_once('#').map_or(line, |(addr, _)| addr).trim())
-        .filter(|addr| !addr.is_empty())
-}
-
-/// The net a seed line names by its suffix (Tor, I2P), read before the
-/// parse. `None` is clearnet, where only the parse tells IPv4, IPv6, and
-/// CJDNS apart.
-fn suffix_net(addr: &str) -> Option<OnlyNet> {
-    let host = addr.rsplit_once(':').map_or(addr, |(host, _)| host);
-    if strip_i2p_suffix(host).is_some() {
-        Some(OnlyNet::I2p)
-    } else if strip_onion_suffix(host).is_some() {
-        Some(OnlyNet::Onion)
-    } else {
-        None
-    }
-}
-
-fn parse_fixed_seed(addr: &str) -> NetAddr {
-    parse_net_addr(addr).expect("Core fixed seed parses")
-}
-
-/// Default P2P port for a network.
-pub fn default_port(network: Network) -> u16 {
-    network.default_p2p_port()
-}
-
-/// Default JSON-RPC TCP port for a network (Core-matching).
-pub fn default_rpc_port(network: Network) -> u16 {
-    network.default_rpc_port()
-}
-
-/// Per listed seed: Core `x<hex>.` filter hostname first, then the bare seed.
-pub fn seed_lookup_names(network: Network) -> Vec<Vec<String>> {
-    let bits = required_seed_services();
-    dns_seeds(network)
-        .iter()
-        .map(|seed| vec![dns_seed_query_host(seed, bits), (*seed).to_string()])
-        .collect()
-}
-
-/// Prefer the x-filter A/AAAA set when it is non-empty; otherwise the unfiltered set.
-pub fn pick_seed_results(x_ips: &[SocketAddr], plain_ips: &[SocketAddr]) -> Vec<SocketAddr> {
-    if !x_ips.is_empty() {
-        x_ips.to_vec()
-    } else {
-        plain_ips.to_vec()
-    }
-}
-
-#[doc(hidden)]
-pub fn resolve_host_port(host: &str, port: u16) -> Vec<SocketAddr> {
-    let with_port = format!("{host}:{port}");
-    match with_port.to_socket_addrs() {
-        Ok(iter) => iter.collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-/// Resolve DNS seed hostnames to socket addresses using the network default port.
-///
-/// Each seed is queried as `x809.<seed>` first. If that name returns no
-/// addresses, the unfiltered seed name is tried. First success wins per seed
-/// so the same IPs are not injected twice.
-pub fn resolve_dns_seeds(network: Network) -> Vec<SocketAddr> {
-    let port = default_port(network);
-    let mut out = Vec::new();
-    for names in seed_lookup_names(network) {
-        let x_ips = names
-            .first()
-            .map(|h| resolve_host_port(h, port))
-            .unwrap_or_default();
-        let plain_ips = if x_ips.is_empty() {
-            names
-                .get(1)
-                .map(|h| resolve_host_port(h, port))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        for a in pick_seed_results(&x_ips, &plain_ips) {
-            if !out.contains(&a) {
-                out.push(a);
-            }
-        }
-    }
-    out
-}
-
-/// DNS seed hostnames with the network default port for SOCKS domain CONNECT.
-///
-/// Does not call [`ToSocketAddrs`] — the proxy performs remote DNS.
-pub fn socks_dns_seed_dests(network: Network) -> Vec<(String, u16)> {
-    let port = default_port(network);
-    dns_seeds(network)
-        .iter()
-        .map(|host| ((*host).to_string(), port))
-        .collect()
 }
 
 /// Informational peer flags packed into one byte (more bits reserved for later).
@@ -490,42 +332,6 @@ impl AddrMan {
             self.add(a);
         }
         self.sort_order_ipv4_first();
-    }
-
-    /// Core's fixed-seed fallback (`ThreadOpenConnections`): add `network`'s
-    /// [`fixed_seeds`] for each net this process can dial that has no row in
-    /// the book. Returns how many rows were added. The table is not read
-    /// when no net is wanted. Tor and I2P lines for unwanted nets, and the
-    /// IP and CJDNS lines when none of those three is wanted, are skipped
-    /// before the parse.
-    pub fn add_fixed_seeds(&mut self, network: Network) -> usize {
-        let wanted: Vec<OnlyNet> = OnlyNet::ALL
-            .into_iter()
-            .filter(|net| {
-                self.reachable(*net) && !self.order.iter().any(|a| OnlyNet::of(*a) == *net)
-            })
-            .collect();
-        let mut added = 0;
-        if !wanted.is_empty() {
-            let clearnet_wanted = wanted
-                .iter()
-                .any(|net| matches!(net, OnlyNet::Ipv4 | OnlyNet::Ipv6 | OnlyNet::Cjdns));
-            let seeds = fixed_seed_lines(network)
-                .filter(|line| match suffix_net(line) {
-                    Some(net) => wanted.contains(&net),
-                    None => clearnet_wanted,
-                })
-                .map(parse_fixed_seed);
-            for addr in seeds {
-                if !wanted.contains(&OnlyNet::of(addr)) || self.by_addr.contains_key(&addr) {
-                    continue;
-                }
-                self.add_addr(addr);
-                added += 1;
-            }
-        }
-        self.sort_order_ipv4_first();
-        added
     }
 
     pub fn set_only_net(&mut self, only: Vec<OnlyNet>) {

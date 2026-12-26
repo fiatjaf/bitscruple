@@ -2,7 +2,7 @@
 use bitcoin::block::Version;
 use bitcoin::hashes::Hash;
 use rbitcoin_consensus::grind_regtest_pow;
-use rbitcoin_ibd::ibd::header_walk::{batch_context_ok, diff_at};
+use rbitcoin_ibd::ibd::header_walk::batch_context_ok;
 use rbitcoin_ibd::ibd::state::IbdWorkState;
 use rbitcoin_log::{capture_logs, take_logs};
 
@@ -21,11 +21,10 @@ fn trust_peer_header_batch() {
     let gen = hub.tip_hash().unwrap();
     let genesis = hub.header_of(&gen).unwrap();
     let st = IbdWorkState::new(Vec::new(), Some(gen), Some(0));
-    let diff = diff_at(&st, &hub, gen);
 
     let good = rbitcoin_consensus::mine_empty_regtest(gen, genesis.time + 600, 1);
     assert!(
-        batch_context_ok(&st, &hub, &[good.header], &diff),
+        batch_context_ok(&st, &hub, &[good.header]),
         "a valid header is accepted with the flag off"
     );
 
@@ -34,7 +33,7 @@ fn trust_peer_header_batch() {
     grind_regtest_pow(&mut low);
     capture_logs(true);
     assert!(
-        !batch_context_ok(&st, &hub, &[low], &diff),
+        !batch_context_ok(&st, &hub, &[low]),
         "flag off rejects an outdated version"
     );
     let off = logs();
@@ -52,7 +51,7 @@ fn trust_peer_header_batch() {
     capture_logs(false);
     capture_logs(true);
     assert!(
-        batch_context_ok(&st, &hub, &[low], &diff),
+        batch_context_ok(&st, &hub, &[low]),
         "trust-peer keeps a header that fails nVersion"
     );
     let stored = hub
@@ -78,7 +77,7 @@ fn trust_peer_header_batch() {
     orphan.header.prev_blockhash = gen;
     capture_logs(true);
     assert!(
-        !batch_context_ok(&st, &hub, &[low, orphan.header], &diff),
+        !batch_context_ok(&st, &hub, &[low, orphan.header]),
         "a wrong prev is not applied"
     );
     let stopped = logs();
@@ -158,13 +157,13 @@ fn trust_peer_off_tip_header_unexpected_bits_is_not_stored() {
         rbitcoin_consensus::mine_empty_regtest(good.header.block_hash(), good.header.time + 600, 2);
     bad.header.bits = bitcoin::CompactTarget::from_consensus(0x1f7f_ffff);
     bad.header.nonce = 0;
-    let limit = rbitcoin_consensus::ChainParams::regtest().pow_limit;
+    let params = rbitcoin_consensus::ChainParams::fake();
     let mut met = false;
     for _ in 0..200_000 {
         if rbitcoin_consensus::header::pow_hash_meets_target(
             bad.header.block_hash().to_byte_array(),
             bad.header.bits,
-            limit,
+            &params,
         )
         .is_ok()
         {
@@ -196,13 +195,13 @@ fn trust_peer_off_tip_header_unexpected_bits_is_not_stored() {
 
 fn miss_regtest_pow(header: &mut bitcoin::block::Header) {
     let bits = header.bits;
-    let limit = rbitcoin_consensus::ChainParams::regtest().pow_limit;
+    let params = rbitcoin_consensus::ChainParams::fake();
     for _ in 0..64 {
         header.nonce = header.nonce.wrapping_add(1);
         match rbitcoin_consensus::header::pow_hash_meets_target(
             header.block_hash().to_byte_array(),
             bits,
-            limit,
+            &params,
         ) {
             Err(rbitcoin_consensus::ConsensusError::InvalidPow) => return,
             Ok(()) => {}

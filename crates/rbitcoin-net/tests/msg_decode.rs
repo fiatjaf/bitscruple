@@ -1,6 +1,4 @@
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
-use bitcoin::Network;
 use rbitcoin_net::codec::FramedMessage;
 use rbitcoin_net::msg_decode::*;
 use std::sync::Arc;
@@ -8,7 +6,7 @@ use std::sync::Mutex;
 
 fn verack_frame() -> FramedMessage {
     FramedMessage {
-        magic: Magic::from(Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command: *b"verack\0\0\0\0\0\0",
         payload: Vec::new(),
     }

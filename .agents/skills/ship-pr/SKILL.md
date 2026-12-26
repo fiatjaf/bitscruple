@@ -124,13 +124,6 @@ Label `rust-forward` to run the workspace suite on the channel in
 `rust-forward.toml` (`forward-suite.yml`), and always on the PR that bumps
 that channel. Poll with `--interest forward-suite`. It is not a required
 check.
-Label `consensus-spec` when the PR touches `scripts/consensus-spec/` or
-`bcs-harness`, or fixes a check `known-failures.txt` names: the fixed
-entry is then stale and fails the next weekly run and ship PR until its
-line is deleted
-([`docs/consensus-tests.md`](../../../docs/consensus-tests.md#bitcoin-consensus-spec)).
-Label it too when the PR changes block download or the initial-sync write
-path. Peer-sync runs on labeled PRs, weekly and on manual dispatch.
 A ship PR runs the other three suites without the label. This label
 does not add a required check.
 

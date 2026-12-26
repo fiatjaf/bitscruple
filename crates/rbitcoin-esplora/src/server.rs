@@ -13,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use bitcoin::consensus::Encodable;
-use bitcoin::Network;
 use rbitcoin_electrum::ServeLimits;
 use rbitcoin_net::MempoolHub;
 use rbitcoin_net::RequestMeter;
@@ -711,8 +710,6 @@ pub struct EsploraConfig {
     pub listen: EsploraListen,
     /// Shared with Electrum ([`ServeLimits::for_public_proxy`] defaults).
     pub limits: ServeLimits,
-    /// Address encoding network (mainnet/regtest).
-    pub network: Network,
     /// `None` → `GET /block-template` is 404 (default).
     pub block_template: Option<BlockTemplateFn>,
     /// Requests in flight across `/blindbit/v1/` (>= 1), when mounted.
@@ -725,19 +722,14 @@ pub struct EsploraConfig {
 
 impl EsploraConfig {
     pub fn new(listen: SocketAddr) -> Self {
-        Self::with_network(listen, Network::Bitcoin)
+        Self::with_listen(EsploraListen::Tcp(listen))
     }
 
-    pub fn with_network(listen: SocketAddr, network: Network) -> Self {
-        Self::with_listen(EsploraListen::Tcp(listen), network)
-    }
-
-    pub fn with_listen(listen: EsploraListen, network: Network) -> Self {
+    pub fn with_listen(listen: EsploraListen) -> Self {
         let blindbit_max_inflight = crate::blindbit::default_max_inflight();
         Self {
             listen,
             limits: ServeLimits::for_public_proxy(),
-            network,
             block_template: None,
             blindbit_max_inflight,
             min_drain_rate: DEFAULT_MIN_DRAIN_RATE,
@@ -990,7 +982,6 @@ impl EsploraHandle {
 #[derive(Clone)]
 pub struct AppState {
     pub query: Arc<Query>,
-    pub network: Network,
     pub mempool: Option<Arc<MempoolHub>>,
     pub max_body: usize,
     /// Per-client last-1 GET + last-bulk POST joins (unix or `join_header_trusted`).
@@ -1702,7 +1693,6 @@ pub async fn run_esplora(
 
     let state = AppState {
         query,
-        network: config.network,
         mempool,
         max_body,
         sh_join: Arc::new(Mutex::new(JoinCache::default())),
@@ -2013,13 +2003,12 @@ pub async fn tx_full(State(st): State<AppState>, Path(txid_hex): Path<String>) -
             Err(r) => return r,
         };
         match tx_body_source(&st, &txid) {
-            Ok(Some(TxBody::Stored(fk))) => match build_tx_json(&st.query, fk, st.network, None) {
+            Ok(Some(TxBody::Stored(fk))) => match build_tx_json(&st.query, fk, None) {
                 Ok(v) => json_reply_here(v),
                 Err(e) => tx_store_err(e),
             },
             Ok(Some(TxBody::Mempool(tx))) => {
-                match build_tx_json_from_tx(&st.query, &tx, st.network, None, st.mempool.as_deref())
-                {
+                match build_tx_json_from_tx(&st.query, &tx, None, st.mempool.as_deref()) {
                     Ok(v) => json_reply_here(v),
                     Err(e) => tx_store_err(e),
                 }

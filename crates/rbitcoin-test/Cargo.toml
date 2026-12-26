@@ -20,11 +20,12 @@ rbitcoin-query = { workspace = true, features = ["testutil"] }
 rbitcoin-consensus = { workspace = true, features = ["testutil"] }
 rbitcoin-net = { workspace = true, features = ["testutil"] }
 rbitcoin-ibd = { workspace = true, features = ["testutil"] }
-rbitcoin-rpc = { workspace = true }
+rbitcoin-rpc = { workspace = true, features = ["testutil"] }
 rbitcoin-electrum = { workspace = true }
 rbitcoin-esplora = { workspace = true }
 rbitcoin-sv2 = { workspace = true, features = ["testutil"] }
 rbitcoin-node = { workspace = true }
+rbitcoin-scruple = { workspace = true, features = ["testutil"] }
 rbitcoin-log = { workspace = true }
 bitcoin = { workspace = true }
 tokio = { workspace = true }
@@ -39,12 +40,6 @@ rbitcoin-cli = { workspace = true }
 [[bin]]
 name = "journey-node"
 path = "src/bin/journey-node.rs"
-test = false
-
-# bitcoin-consensus-spec conformance harness (scripts/consensus-spec).
-[[bin]]
-name = "bcs-harness"
-path = "src/bin/bcs-harness.rs"
 test = false
 
 [[test]]

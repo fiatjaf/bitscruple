@@ -4,13 +4,15 @@
 //! built from live mempool (and optional extra txs). On incomplete fill,
 //! returns missing absolute indexes for `getblocktxn`.
 
+#[cfg(feature = "testutil")]
+use crate::codec::Wire;
 use bitcoin::bip152::{
     BlockTransactions, BlockTransactionsRequest, HeaderAndShortIds, PrefilledTransaction, ShortId,
 };
 use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
+#[cfg(feature = "testutil")]
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use bitcoin::{Block, BlockHash, Transaction, Wtxid};
 use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
@@ -113,6 +115,7 @@ pub fn decode_cmpct_hsi(raw: &[u8]) -> Option<HeaderAndShortIds> {
 }
 
 /// Core v2 frame after we send `cmpctblock`.
+#[cfg(feature = "testutil")]
 #[derive(Debug, PartialEq, Eq)]
 pub enum CmpctPeerFrame {
     GetBlockTxn(Vec<u64>),
@@ -121,9 +124,10 @@ pub enum CmpctPeerFrame {
     Other,
 }
 
-/// Classify decrypted application contents (regtest magic).
+/// Classify decrypted application contents of a chain on a fake scruple.
+#[cfg(feature = "testutil")]
 pub fn classify_v2_cmpct_peer(contents: &[u8]) -> CmpctPeerFrame {
-    match crate::v2::parse_v2_contents(Magic::REGTEST, contents) {
+    match crate::v2::parse_v2_contents(&Wire::fake(), contents) {
         Ok(frame) => match frame.decode().payload() {
             NetworkMessage::GetBlockTxn(r) => {
                 CmpctPeerFrame::GetBlockTxn(r.txs_request.indexes.clone())
@@ -136,9 +140,10 @@ pub fn classify_v2_cmpct_peer(contents: &[u8]) -> CmpctPeerFrame {
     }
 }
 
+#[cfg(feature = "testutil")]
 /// Header hashes from a decrypted `headers` payload. Other messages are `None`.
 pub fn v2_header_hashes(contents: &[u8]) -> Option<Vec<BlockHash>> {
-    let frame = crate::v2::parse_v2_contents(Magic::REGTEST, contents).ok()?;
+    let frame = crate::v2::parse_v2_contents(&Wire::fake(), contents).ok()?;
     match frame.decode().payload() {
         NetworkMessage::Headers(headers) => Some(headers.iter().map(|h| h.block_hash()).collect()),
         _ => None,

@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
-use rbitcoin_consensus::Milestone;
+use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_fuzz::{
     cmpct_getblocktxn_agrees, cmpct_missing_for_case, encode_cmpctblock_v2, encode_pong_v2,
     encode_sendcmpct_hb_v2, encode_tx_v2, follow_reconstructed_cmpct, prepare_cmpct_fuzz_case,
@@ -66,7 +66,7 @@ fn base() -> &'static Base {
         let q = Query::open_or_create_tiny(store.join("store")).unwrap_or_else(|e| {
             harness_failure(&format!("query open: {e}"));
         });
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let hub = rbitcoin_net::ChainHub::new(q, params, Milestone::NONE);
         hub.ensure_genesis()
             .unwrap_or_else(|e| harness_failure(&format!("genesis: {e}")));

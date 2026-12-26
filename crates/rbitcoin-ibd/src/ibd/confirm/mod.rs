@@ -813,7 +813,7 @@ impl ConfirmRejectClass {
         if rbitcoin_net::chain::reject_is_mutated(&s) {
             return Self::SoftWire(SoftWireKind::Mutated);
         }
-        if s.contains("missing retarget first header") {
+        if s.contains("missing grandparent header") {
             return Self::SoftWire(SoftWireKind::Context);
         }
         if s.contains("timestamp too far in future")
@@ -862,7 +862,7 @@ impl ConfirmRejectClass {
             ConsensusError::BadBlock(r) if rbitcoin_net::chain::reject_is_mutated(r) => {
                 Self::SoftWire(SoftWireKind::Mutated)
             }
-            ConsensusError::BadHeader("missing retarget first header") => {
+            ConsensusError::BadHeader("missing grandparent header") => {
                 Self::SoftWire(SoftWireKind::Context)
             }
             ConsensusError::BadHeader("timestamp too far in future")

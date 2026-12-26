@@ -1,5 +1,4 @@
 use rbitcoin_cli::*;
-use rbitcoin_primitives::Network;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -250,15 +249,11 @@ fn rpc_addr_default_ports_and_usage_surface() {
         let err = parse_rpc_addr(bad).unwrap_err();
         assert!(err.contains("host:port"), "{bad} -> {err}");
     }
-    assert_eq!(Network::Mainnet.default_rpc_port(), 8332);
-    assert_eq!(Network::Regtest.default_rpc_port(), 18443);
 
     let u = usage();
     assert!(!u.contains("http://"), "{u}");
     for needle in [
         "--datadir PATH",
-        "--network NET",
-        "mainnet|regtest",
         "--rpc-url ADDR",
         "--rpc-token-file PATH",
         "-h, --help",
@@ -395,15 +390,12 @@ fn parse_args_options_and_timeouts() {
         "-stdin",
         "-getinfo",
         "-datadir=/d",
-        "-network",
-        "regtest",
         "-rpc-url=127.0.0.1:18443",
         "getnetworkhashps",
         "-1",
     ]);
     assert!(cfg.rpcwait && cfg.named && cfg.stdin && cfg.getinfo);
     assert_eq!(cfg.datadir, PathBuf::from("/d"));
-    assert_eq!(cfg.network, Network::Regtest);
     assert_eq!(cfg.rpc_url.as_deref(), Some("127.0.0.1:18443"));
     assert_eq!(cfg.command.as_deref(), Some("getnetworkhashps"));
     assert_eq!(cfg.params, vec!["-1".to_string()]);
@@ -467,7 +459,6 @@ fn parse_args_error_table_and_getinfo_rejection() {
         ("--named=0", "--named takes no value"),
         ("-help=1", "--help takes no value"),
         ("-datadir", "--datadir requires a value"),
-        ("-network=nonet", "invalid --network"),
         ("--rpcclienttimeout", "--rpcclienttimeout requires a value"),
         ("-rpcwaittimeout=", "--rpcwaittimeout requires a value"),
         ("--rpcwaittimeout=-1", "invalid --rpcwaittimeout"),
@@ -508,12 +499,11 @@ fn parse_args_error_table_and_getinfo_rejection() {
 #[test]
 fn every_long_option_parses_with_either_dash() {
     let value = |name: &str| match name {
-        "network" => "regtest",
         "rpcclienttimeout" | "rpcwaittimeout" => "5",
         _ => "x",
     };
     let names: Vec<_> = long_option_names().collect();
-    assert!(names.len() >= 13, "{names:?}");
+    assert!(names.len() >= 12, "{names:?}");
     for name in names {
         assert!(
             usage().contains(&format!("--{name}")),
@@ -1266,7 +1256,7 @@ fn getinfo_prints_a_core_style_summary() {
             seen.lock().unwrap().push(method.clone());
             let result = match method.as_str() {
                 "getblockchaininfo" => {
-                    r#"{"chain":"regtest","blocks":100,"headers":100,"verificationprogress":0.5,"difficulty":1}"#
+                    r#"{"chain":"main","blocks":100,"headers":100,"verificationprogress":0.5,"difficulty":1}"#
                 }
                 "getnetworkinfo" => {
                     r#"{"version":259900,"timeoffset":0,"connections":2,"connections_in":1,"connections_out":1,"relayfee":0.00001,"networks":[{"name":"ipv4","proxy":"127.0.0.1:9050"},{"name":"ipv6","proxy":""},{"name":"onion","proxy":"127.0.0.1:9050"}],"warnings":["fee estimation disabled"]}"#
@@ -1279,7 +1269,7 @@ fn getinfo_prints_a_core_style_summary() {
     let out = dispatch_call(&cfg).unwrap();
     assert_eq!(
         out,
-        "Chain: regtest\nBlocks: 100\nHeaders: 100\nVerification progress: ▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░ 50.0000%\nDifficulty: 1\n\nNetwork: in 1, out 1, total 2\nVersion: 259900\nTime offset (s): 0\nProxies: 127.0.0.1:9050 (ipv4, onion)\nMin tx relay fee rate (BTC/kvB): 0.00001000\n\nWarnings: fee estimation disabled"
+        "Chain: main\nBlocks: 100\nHeaders: 100\nVerification progress: ▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░ 50.0000%\nDifficulty: 1\n\nNetwork: in 1, out 1, total 2\nVersion: 259900\nTime offset (s): 0\nProxies: 127.0.0.1:9050 (ipv4, onion)\nMin tx relay fee rate (BTC/kvB): 0.00001000\n\nWarnings: fee estimation disabled"
     );
     let mut got = methods.lock().unwrap().clone();
     got.sort();
@@ -1310,7 +1300,7 @@ struct PegoutNode {
 const PEGOUT_SCRIPT: &str =
     "6a2873637275706c65011111111111111111111111111111111111111111111111111111111111111111";
 #[cfg(unix)]
-const PEGOUT_ADDRESS: &str = "bsrt1onetime";
+const PEGOUT_ADDRESS: &str = "bs1onetime";
 
 #[cfg(unix)]
 impl PegoutNode {

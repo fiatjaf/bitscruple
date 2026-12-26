@@ -6,27 +6,29 @@ use std::time::{Duration, Instant};
 
 use bitcoin::absolute::LockTime;
 use bitcoin::block::{Header, Version};
+use bitcoin::constants::genesis_block;
 use bitcoin::hashes::Hash;
 use bitcoin::{
-    transaction, Amount, Block, BlockHash, OutPoint, ScriptBuf, Sequence, Transaction, TxIn,
-    TxMerkleNode, TxOut, Witness, WitnessCommitment, WitnessMerkleNode,
+    transaction, Amount, Block, BlockHash, Network, OutPoint, ScriptBuf, Sequence, Transaction,
+    TxIn, TxMerkleNode, TxOut, Witness, WitnessCommitment, WitnessMerkleNode,
 };
 use rbitcoin_consensus::sidechain::{
     self, deposit_destination, deposit_script, withdrawal_script, MainRef, Sidechain,
+    MIN_WITHDRAWAL, WITHDRAWAL_VERSIONS,
 };
+use rbitcoin_consensus::versionbits::VERSIONBITS_TOP_BITS;
 use rbitcoin_consensus::ChainParams;
 use rbitcoin_log::{info, warn};
 use rbitcoin_net::{ChainHub, MempoolHub, SelectBudget};
 use rbitcoin_primitives::{hex_encode, Height};
 use redb::Database;
 use scruple::crypto::{format_address_bech32m, parse_address_for_network};
-use scruple::params::DUST_FLOOR;
 use serde_json::{json, Value};
 
 use crate::mirror::{Mirror, Status};
 use crate::pegout::{scruple_hex, vote, History, State};
-use crate::rules::{withdrawal_ok, Rules};
-use crate::Config;
+use crate::rules::Rules;
+use crate::{wait_for_scruple, Config};
 
 /// Scruple blocks on top of the one that our blocks refer to. A deposit takes this much longer,
 /// and scruple's usual one-block reorgs don't invalidate our blocks.
@@ -65,13 +67,6 @@ pub struct Node {
     history: Mutex<History>,
 }
 
-static NODE: OnceLock<Arc<Node>> = OnceLock::new();
-
-/// The sidechain node of this process, if it is one.
-pub fn get() -> Option<&'static Arc<Node>> {
-    NODE.get()
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -92,11 +87,9 @@ fn witness_commitment(txdata: &[Transaction]) -> ScriptBuf {
 }
 
 impl Node {
-    /// Open the database, catch up with scruple, and make this process a sidechain node.
-    /// Blocks until the scruple node has been read to its tip, unless `cancelled`.
+    /// Open the database and catch up with scruple. Blocks until the scruple node has been read to its tip, unless `cancelled`.
     pub fn start(
         config: Config,
-        params: ChainParams,
         datadir: &Path,
         cancelled: impl Fn() -> bool,
     ) -> Result<Arc<Self>, String> {
@@ -106,36 +99,28 @@ impl Node {
             "scruple: slot {} of {}, node at {}",
             config.slot,
             config.network.as_str(),
-            config.rpc_addr
+            config.node.rpc_addr
         );
-        let mirror = Mirror::open(config, Arc::clone(&db)).map_err(|e| e.to_string())?;
+        let mirror = Mirror::open(config.clone(), Arc::clone(&db)).map_err(|e| e.to_string())?;
         let mirror = Arc::new(mirror);
-        let genesis = rbitcoin_consensus::genesis_block(&params).block_hash();
+        let genesis = genesis_block(Network::Bitcoin).block_hash();
         let rules = Rules::new(Arc::clone(&mirror), db, genesis).map_err(|e| e.to_string())?;
-        let mut last_error = None;
-        while let Err(e) = mirror.poll() {
-            if cancelled() {
-                return Err(e);
-            }
-            if last_error.as_ref() != Some(&e) {
-                warn!("scruple: waiting for the scruple node: {e}");
-                last_error = Some(e);
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        let node = Arc::new(Self {
+        wait_for_scruple(cancelled, || mirror.poll())?;
+        let rules = Arc::new(rules);
+        let params = config.chain_params(Arc::clone(&rules) as _);
+        Ok(Arc::new(Self {
             params,
             mirror,
-            rules: Arc::new(rules),
+            rules,
             hubs: OnceLock::new(),
             templates: Mutex::default(),
             history: Mutex::default(),
-        });
-        let rules: Arc<dyn Sidechain> = Arc::clone(&node.rules) as _;
-        if !sidechain::install(rules) || NODE.set(Arc::clone(&node)).is_err() {
-            return Err("only one sidechain node can run in a process".into());
-        }
-        Ok(node)
+        }))
+    }
+
+    /// Consensus parameters of the sidechain.
+    pub fn params(&self) -> &ChainParams {
+        &self.params
     }
 
     /// Connect to the running node, and follow scruple from now on.
@@ -303,15 +288,14 @@ impl Node {
 
             let query = &chain.query;
             let now = u32::try_from(chain.clock.now_secs()).unwrap_or(u32::MAX);
-            let time = rbitcoin_query::next_block_mintime(query, &self.params, Height(tip_height))
+            let time = rbitcoin_query::next_block_mintime(query, Height(tip_height))
                 .map_err(|e| e.to_string())?
                 .max(now);
-            let bits =
-                rbitcoin_query::expected_next_bits(query, &self.params, Height(height), time)
-                    .map_err(|e| e.to_string())?;
+            let bits = rbitcoin_query::expected_next_bits(query, &self.params, Height(height))
+                .map_err(|e| e.to_string())?;
             let mut block = Block {
                 header: Header {
-                    version: Version::from_consensus(0x2000_0000),
+                    version: Version::from_consensus(VERSIONBITS_TOP_BITS),
                     prev_blockhash: tip_hash,
                     merkle_root: TxMerkleNode::all_zeros(),
                     time,
@@ -472,7 +456,7 @@ impl Node {
                 row
             })
             .collect();
-        let drivechain = config.call("drivechain_info", json!({}));
+        let drivechain = config.node.call("drivechain_info", json!({}));
         let vote = drivechain
             .as_ref()
             .map_or(Value::Null, |info| vote(info, config.slot, bundle.as_ref()));
@@ -504,7 +488,7 @@ impl Node {
             .ok_or("deposits can go to P2TR, P2WPKH, P2SH and P2PKH addresses only")?;
         let params = json!({ "slot": self.slot(), "dest": scruple_hex(&destination) });
         let config = self.mirror.config();
-        let mut reply = config.call("drivechain_deposit", params.clone())?;
+        let mut reply = config.node.call("drivechain_deposit", params.clone())?;
         // For `scruple drivechain deposit`, which can make the deposit refundable.
         reply["slot"] = params["slot"].clone();
         reply["dest"] = params["dest"].clone();
@@ -514,12 +498,12 @@ impl Node {
     /// `getpegoutscript`: what to pay to here to get coins at an address on scruple.
     pub fn pegout_script(&self, receiver: &str) -> Result<Value, String> {
         let (version, hash, _) = parse_address_for_network(receiver, self.mirror.config().network)?;
-        if !withdrawal_ok(version, u64::MAX) {
+        if !WITHDRAWAL_VERSIONS.contains(&version) {
             return Err("scruple does not support this address version".into());
         }
         Ok(json!({
             "script": hex_encode(withdrawal_script(version, &hash).as_bytes()),
-            "min_sat": DUST_FLOOR,
+            "min_sat": MIN_WITHDRAWAL,
         }))
     }
 }

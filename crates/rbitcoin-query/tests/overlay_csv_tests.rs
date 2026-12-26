@@ -21,7 +21,7 @@ fn connect_rejects_a_bip68_locked_spend() {
         .as_nanos();
     let dir = std::env::temp_dir().join(format!("rbtc-overlay-csv-{n}"));
     let q = Query::open_or_create_tiny(&dir).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = constants::genesis_block(Network::Regtest);
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (tip, tip_time, cbs) = pad_empty_from(

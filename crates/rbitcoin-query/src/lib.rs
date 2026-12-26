@@ -74,6 +74,7 @@ pub mod index_writebehind;
 pub mod milestone_gate;
 
 #[doc(hidden)]
+#[cfg(feature = "testutil")]
 pub mod regtest_pad;
 mod seqsigwit_keep;
 #[doc(hidden)]
@@ -84,8 +85,8 @@ pub use confirm_error::ConfirmError;
 pub use connect_facade::*;
 pub use convert::header_to_record;
 pub use header_read::{
-    expected_next_bits, median_time_past, median_time_past_store, next_block_mintime, period_first,
-    validate_header, validate_header_hashed,
+    expected_next_bits, grandparent_time, median_time_past, median_time_past_store,
+    next_block_mintime, validate_header, validate_header_hashed,
 };
 pub use index_writebehind::{
     build_indexes_released, index_tip_entry, prepare_live_indexes, spawn_index_writebehind,
@@ -154,6 +155,7 @@ pub use rbitcoin_consensus::{
     TxidSet,
 };
 pub use reconstruct::{BlockTxStatRows, StampedTxstatBlock};
+#[cfg(feature = "testutil")]
 pub use regtest_pad::pad_empty_from;
 pub use resolved_wire::{BlockQueueWaveIntake, ResolvedWire};
 pub use soft_densify::{

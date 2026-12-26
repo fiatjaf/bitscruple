@@ -204,6 +204,7 @@ mod tests {
 
         use bitcoin::p2p::message::NetworkMessage;
         use rbitcoin_consensus::{ChainParams, Milestone};
+        use rbitcoin_net::codec::Wire;
         use rbitcoin_net::{encode_v2_contents, P2PNode, V2PlainSession};
         use rbitcoin_query::Query;
         use tokio::net::TcpStream;
@@ -218,7 +219,7 @@ mod tests {
             let node = P2PNode::start(
                 "127.0.0.1:0".parse().unwrap(),
                 q,
-                ChainParams::regtest(),
+                ChainParams::fake(),
                 Milestone::NONE,
                 rbitcoin_net::REDIAL_INTERVAL_TEST,
             )
@@ -229,9 +230,9 @@ mod tests {
                 V2PlainSession::outbound_regtest(stream, "/rbitcoin:fuzz/", Duration::from_secs(5))
                     .await
                     .unwrap();
-            let fee = encode_v2_contents(NetworkMessage::FeeFilter(1)).unwrap();
+            let fee = encode_v2_contents(&Wire::fake(), NetworkMessage::FeeFilter(1)).unwrap();
             sess.write_contents(&fee).await.unwrap();
-            let ping = encode_v2_contents(NetworkMessage::Ping(9)).unwrap();
+            let ping = encode_v2_contents(&Wire::fake(), NetworkMessage::Ping(9)).unwrap();
             sess.write_contents(&ping).await.unwrap();
             let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
             let mut saw = false;

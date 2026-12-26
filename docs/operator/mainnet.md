@@ -41,12 +41,12 @@ point an older binary at a directory this release has opened.
 ```bash
 ./target/release/rbitcoin-node \
   --datadir /path/to/datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --listen 0.0.0.0:8333 \
   --log-level info
 ```
 
-Use a datadir that no other network or slot uses.
+Use a datadir that no other chain uses.
 `--listen 0.0.0.0:8333` is what accepts inbound peers. Without it the node
 dials out and does not accept them.
 

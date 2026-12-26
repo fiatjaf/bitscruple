@@ -13,9 +13,7 @@ use bitcoin::{
     Amount, Block, BlockHash, CompactTarget, OutPoint, ScriptBuf, Target, Transaction, TxOut, Txid,
     Work,
 };
-use rbitcoin_consensus::{
-    genesis_block, try_mine_regtest_paying_bits, validate_header_on_parent, ChainParams, Milestone,
-};
+use rbitcoin_consensus::{genesis_block, validate_header_on_parent, ChainParams, Milestone};
 use rbitcoin_log::{debug, info, warn};
 use rbitcoin_primitives::{Fk, Height};
 use rbitcoin_query::Query;
@@ -26,7 +24,7 @@ use rbitcoin_query::{
     ScriptPreverified, WireLoadPipeline,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 const DEFAULT_UNRECORDED_WALK_CAP: u32 = 10_000;
 
@@ -117,9 +115,6 @@ pub struct HeaderSyncNode {
     /// Resolved height. `None` means the ancestor walk hit the cap; children
     /// of that node must not walk again.
     pub height: Option<u32>,
-    /// Bits a non-gap child inherits from this header. `None` on a row that
-    /// was only remembered, so the child walks once.
-    pub min_diff_walk: Option<CompactTarget>,
 }
 
 /// One parked body. `waive` is the session bit from the accept that first
@@ -598,7 +593,6 @@ impl HeaderTips {
 /// Mining / GBT knobs. Atomics so façade getters stay lock-free.
 #[doc(hidden)]
 pub struct MiningKnobs {
-    pub block_version: AtomicI32,
     /// Last assembled block: `weight << 32 | txs`. Zero until one is built.
     pub last_block: AtomicU64,
     pub block_min_tx_fee_sat_kvb: AtomicU64,
@@ -608,7 +602,6 @@ impl MiningKnobs {
     #[doc(hidden)]
     pub fn new() -> Self {
         Self {
-            block_version: AtomicI32::new(0),
             last_block: AtomicU64::new(0),
             block_min_tx_fee_sat_kvb: AtomicU64::new(1),
         }
@@ -1186,19 +1179,20 @@ pub struct ChainHub {
     /// block. Async generate holds it across `.await`. Sync generate uses
     /// `blocking_lock` only when the thread has no runtime handle; otherwise
     /// it spins on `try_lock`.
+    #[cfg(feature = "testutil")]
     pub generate_lock: tokio::sync::Mutex<()>,
     /// Tests stop one `generate` before this 0-based block index. `0` mines
     /// the whole call. Production never sets it.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "testutil"))]
     #[doc(hidden)]
     pub generate_fail_before: AtomicU32,
     /// Test latch. Async generate parks after accept and before
     /// `commit_generated_txids` while this is set. Production leaves it clear.
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "testutil"))]
     #[doc(hidden)]
     pub pause_before_generate_commit: AtomicBool,
     /// Set while async generate is parked on [`Self::pause_before_generate_commit`].
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, feature = "testutil"))]
     #[doc(hidden)]
     pub generate_commit_parked: AtomicBool,
     /// Test hook. Runs once right after an `inv` message's tx gate is read
@@ -1272,10 +1266,6 @@ pub struct ChainHub {
     pub header_contextual_checks: AtomicU64,
     #[cfg(debug_assertions)]
     pub stored_height_walk_steps: AtomicU64,
-    /// Parent steps inside `min_diff_off_tip`. A long easy chain must not
-    /// rewalk to the retarget boundary on every header.
-    #[cfg(debug_assertions)]
-    pub min_diff_walk_steps: AtomicU64,
     /// Hashes visited by walks over a peer's pending headers. A message
     /// must not rewalk a parked chain once per item.
     #[cfg(debug_assertions)]
@@ -1412,25 +1402,12 @@ pub fn remember_stored_header(
         Some(parent) => parent.map(|h| h.saturating_add(1)),
         None => walk(),
     };
-    in_batch.insert(
-        hash,
-        HeaderSyncNode {
-            fk,
-            header,
-            height,
-            min_diff_walk: None,
-        },
-    );
+    in_batch.insert(hash, HeaderSyncNode { fk, header, height });
 }
 
-/// Transactions for the first block of one `generate` call.
-///
-/// `Pool` is resolved only while `generate_lock` is held, so the next call
-/// sees removals from the call that just confirmed.
-enum GenerateFirst {
-    Chosen(Vec<Transaction>),
-    Pool,
-}
+#[cfg(feature = "testutil")]
+#[path = "generate.rs"]
+mod generate;
 
 impl ChainHub {
     pub fn new(query: Query, params: ChainParams, milestone: Milestone) -> Self {
@@ -1449,12 +1426,13 @@ impl ChainHub {
             shutdown_closed: AtomicBool::new(false),
             #[cfg(all(debug_assertions, feature = "testutil"))]
             connect_lock_waiters: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "testutil")]
             generate_lock: tokio::sync::Mutex::new(()),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "testutil"))]
             generate_fail_before: AtomicU32::new(0),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "testutil"))]
             pause_before_generate_commit: AtomicBool::new(false),
-            #[cfg(debug_assertions)]
+            #[cfg(all(debug_assertions, feature = "testutil"))]
             generate_commit_parked: AtomicBool::new(false),
             #[cfg(debug_assertions)]
             after_inv_gate: std::sync::Mutex::new(None),
@@ -1500,7 +1478,6 @@ impl ChainHub {
             #[cfg(debug_assertions)]
             stored_height_walk_steps: AtomicU64::new(0),
             #[cfg(debug_assertions)]
-            min_diff_walk_steps: AtomicU64::new(0),
             #[cfg(debug_assertions)]
             path_work_steps: AtomicU64::new(0),
             #[cfg(debug_assertions)]
@@ -1664,19 +1641,9 @@ impl ChainHub {
         (packed != 0).then_some((packed >> 32, packed & u64::from(u32::MAX)))
     }
 
-    /// Non-zero overrides GBT `version`.
-    pub fn set_block_version(&self, v: i32) {
-        self.mining.block_version.store(v, Ordering::Relaxed);
-    }
-
-    /// Core `BlockAssembler` version: `--block-version`, else one that signals nothing.
+    /// Core `BlockAssembler` version, one that signals nothing.
     pub fn gbt_block_version(&self) -> i32 {
-        let v = self.mining.block_version.load(Ordering::Relaxed);
-        if v != 0 {
-            v
-        } else {
-            rbitcoin_consensus::versionbits::VERSIONBITS_TOP_BITS
-        }
+        rbitcoin_consensus::versionbits::VERSIONBITS_TOP_BITS
     }
 
     /// Block min tx fee (sat/kvB). Default 1.
@@ -1920,7 +1887,7 @@ impl ChainHub {
     pub fn header_claimed_pow_ok(&self, header: &Header) -> bool {
         let target = Target::from_compact(header.bits);
         target <= self.params.pow_limit
-            && rbitcoin_consensus::sidechain::headers_pow_ok(std::slice::from_ref(header))
+            && rbitcoin_consensus::headers_pow_ok(&self.params, std::slice::from_ref(header))
     }
 
     /// Work of `header` hanging off a known parent (tip-extend, header-only
@@ -2920,14 +2887,12 @@ impl ChainHub {
                 .unwrap_or(0);
             next = next.saturating_add(1);
             let fk = Fk(next);
-            let min_diff_walk = self.min_diff_walk_bits(header, height, &in_batch);
             in_batch.insert(
                 hash,
                 HeaderSyncNode {
                     fk,
                     header: *header,
                     height: Some(height),
-                    min_diff_walk: Some(min_diff_walk),
                 },
             );
             recs.push((i, header_to_record(prev_fk, header, hash)));
@@ -2993,8 +2958,6 @@ impl ChainHub {
         header: &Header,
         height: u32,
         mtp: u32,
-        parent_time: u32,
-        first: Option<rbitcoin_consensus::PeriodFirst>,
         expected: CompactTarget,
     ) -> Result<(), NetError> {
         soften_parent_header(query, header, height, || {
@@ -3003,8 +2966,6 @@ impl ChainHub {
                 Height(height),
                 header,
                 mtp,
-                parent_time,
-                first,
                 expected,
                 header.block_hash().to_byte_array(),
             )
@@ -3044,9 +3005,7 @@ impl ChainHub {
                 .sync_parent_height(&parent_hash, in_batch)
                 .ok_or_else(|| NetError::Consensus("header parent height unknown".into()))?;
             let mtp = self.mtp_off_tip(&parent, in_batch)?;
-            let first = self.period_first_off_tip(&parent, parent_height, in_batch);
-            let expected =
-                self.expected_bits_off_tip(header, &parent, parent_height, first, in_batch)?;
+            let expected = self.expected_bits_off_tip(&parent, parent_height, in_batch)?;
             // `validate_header` opens the collector, and it only runs for a confirmed parent.
             Self::apply_off_tip_header(
                 self.query.as_ref(),
@@ -3054,8 +3013,6 @@ impl ChainHub {
                 header,
                 parent_height.saturating_add(1),
                 mtp,
-                parent.time,
-                first,
                 expected,
             )
         })
@@ -3166,184 +3123,23 @@ impl ChainHub {
             .unwrap_or(parent.time))
     }
 
-    /// The header at [`ChainParams::period_first_height`] for the child of
-    /// `parent`, on the branch that ends at `parent`.
-    #[doc(hidden)]
-    pub fn period_first_off_tip(
-        &self,
-        parent: &Header,
-        parent_height: u32,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> Option<rbitcoin_consensus::PeriodFirst> {
-        let first_h = self
-            .params
-            .period_first_height(parent_height.saturating_add(1))?;
-        self.header_along_off_tip(parent, parent_height, first_h, in_batch)
-            .map(|first| rbitcoin_consensus::PeriodFirst::of(&first))
-    }
-
-    /// `first` is [`Self::period_first_off_tip`] for the same parent.
+    /// Bits of the child of `parent`, on the branch that ends at `parent`.
     #[doc(hidden)]
     pub fn expected_bits_off_tip(
         &self,
-        header: &Header,
         parent: &Header,
         parent_height: u32,
-        first: Option<rbitcoin_consensus::PeriodFirst>,
         in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
     ) -> Result<CompactTarget, NetError> {
-        let bits =
-            self.expected_bits_off_tip_base(header, parent, parent_height, first, in_batch)?;
-        Ok(rbitcoin_consensus::header::apply_regtest_pow_overlay(
+        rbitcoin_consensus::next_work_bits(
             &self.params,
             parent_height.saturating_add(1),
-            bits,
-            parent.time,
-            header.time,
-        ))
-    }
-
-    fn expected_bits_off_tip_base(
-        &self,
-        header: &Header,
-        parent: &Header,
-        parent_height: u32,
-        first: Option<rbitcoin_consensus::PeriodFirst>,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> Result<CompactTarget, NetError> {
-        let height = parent_height.saturating_add(1);
-        let interval = self.params.difficulty_adjustment_interval();
-        if height == 0 {
-            return Ok(genesis_block(&self.params).header.bits);
-        }
-        if self.params.sidechain.is_some() {
-            return rbitcoin_consensus::next_work_bits(
-                &self.params,
-                height,
-                parent.bits,
-                parent.time,
-                header.time,
-                first,
-                |_| None,
-            )
-            .ok_or_else(|| NetError::Consensus("missing retarget first header".into()));
-        }
-        if !height.is_multiple_of(interval) {
-            return Ok(self.min_diff_off_tip(header, parent, parent_height, in_batch));
-        }
-        if self.params.no_pow_retargeting() {
-            return Ok(parent.bits);
-        }
-        let first =
-            first.ok_or_else(|| NetError::Consensus("missing retarget first header".into()))?;
-        Ok(rbitcoin_consensus::header::retarget_bits(
-            &self.params,
             parent.bits,
             parent.time,
-            first,
-        ))
-    }
-
-    #[doc(hidden)]
-    pub fn min_diff_off_tip(
-        &self,
-        header: &Header,
-        parent: &Header,
-        parent_height: u32,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> CompactTarget {
-        if !self.params.allow_min_difficulty_blocks() {
-            return parent.bits;
-        }
-        let limit = self.params.pow_limit.to_compact_lossy();
-        if rbitcoin_consensus::header::min_diff_gap(&self.params, parent.time, header.time) {
-            return limit;
-        }
-        let interval = self.params.difficulty_adjustment_interval();
-        // `is_multiple_of(0)` panics. Keep that, and do not answer from a cache.
-        if interval != 0 {
-            if let Some(bits) = in_batch
-                .get(&parent.block_hash().to_byte_array())
-                .and_then(|node| node.min_diff_walk)
-            {
-                return bits;
-            }
-        }
-        self.min_diff_walk_slow(parent, parent_height, in_batch)
-    }
-
-    /// `min_diff_off_tip` with no time gap. A child reuses its parent's
-    /// answer: the walk only moves while bits stay at the pow limit and the
-    /// height is not a retarget boundary.
-    #[doc(hidden)]
-    pub fn min_diff_walk_bits(
-        &self,
-        header: &Header,
-        height: u32,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> CompactTarget {
-        if !self.params.allow_min_difficulty_blocks() {
-            return header.bits;
-        }
-        let interval = self.params.difficulty_adjustment_interval();
-        let limit = self.params.pow_limit.to_compact_lossy();
-        if interval != 0 && (height.is_multiple_of(interval) || header.bits != limit) {
-            return header.bits;
-        }
-        if interval != 0 {
-            if let Some(bits) = in_batch
-                .get(&header.prev_blockhash.to_byte_array())
-                .and_then(|node| node.min_diff_walk)
-            {
-                return bits;
-            }
-        }
-        self.min_diff_walk_slow(header, height, in_batch)
-    }
-
-    fn min_diff_walk_slow(
-        &self,
-        header: &Header,
-        height: u32,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> CompactTarget {
-        let limit = self.params.pow_limit.to_compact_lossy();
-        let interval = self.params.difficulty_adjustment_interval();
-        let mut h = height;
-        let mut bits = header.bits;
-        let mut hdr = *header;
-        while !h.is_multiple_of(interval) && bits == limit {
-            #[cfg(debug_assertions)]
-            self.min_diff_walk_steps.fetch_add(1, Ordering::Relaxed);
-            // Height 0 has no parent. Missing parent ends the walk below.
-            let Some(p) = self.sync_parent_header(&hdr.prev_blockhash, in_batch) else {
-                break;
-            };
-            hdr = p;
-            h = h.saturating_sub(1);
-            bits = hdr.bits;
-        }
-        bits
-    }
-
-    #[doc(hidden)]
-    pub fn header_along_off_tip(
-        &self,
-        parent: &Header,
-        parent_height: u32,
-        want: u32,
-        in_batch: &HashMap<[u8; 32], HeaderSyncNode>,
-    ) -> Option<Header> {
-        if want > parent_height {
-            return None;
-        }
-        let mut hdr = *parent;
-        let mut h = parent_height;
-        while h > want {
-            hdr = self.sync_parent_header(&hdr.prev_blockhash, in_batch)?;
-            h = h.saturating_sub(1);
-        }
-        Some(hdr)
+            self.sync_parent_header(&parent.prev_blockhash, in_batch)
+                .map(|grandparent| grandparent.time),
+        )
+        .ok_or_else(|| NetError::Consensus("missing grandparent header".into()))
     }
 
     /// Contiguous tip-extension slice for one-shot load (owned Block).
@@ -3581,50 +3377,6 @@ impl ChainHub {
         Ok(())
     }
 
-    /// Core `UpdateTime`: the clock, raised to
-    /// [`rbitcoin_query::next_block_mintime`]. Past the future limit no block
-    /// on the tip is valid yet, and Core's `CreateNewBlock` refuses
-    /// (bitcoin/bitcoin#36192).
-    #[doc(hidden)]
-    pub fn generate_block_time(&self, tip_h: u32) -> Result<u32, NetError> {
-        let mintime =
-            rbitcoin_query::next_block_mintime(self.query.as_ref(), &self.params, Height(tip_h))
-                .map_err(NetError::from_confirm)?;
-        let now = self.clock.now_secs();
-        let time = mintime.max(now as u32);
-        if rbitcoin_consensus::time_too_new(time, now) {
-            return Err(NetError::Rules(
-                rbitcoin_consensus::ConsensusError::BadHeader("timestamp too far in future"),
-            ));
-        }
-        Ok(time)
-    }
-
-    /// Mine one block paying `script_pubkey` without connecting it.
-    ///
-    /// `generateblock` with `submit=false` returns the hex for `submitheader`.
-    pub fn assemble_block_to_script(
-        &self,
-        script_pubkey: ScriptBuf,
-        extra_txs: Vec<Transaction>,
-    ) -> Result<bitcoin::Block, NetError> {
-        self.ensure_genesis()?;
-        let tip_h = self
-            .tip_height()
-            .ok_or(NetError::Protocol("generate: no tip"))?;
-        let prev = self
-            .tip_hash()
-            .ok_or(NetError::Protocol("generate: no tip hash"))?;
-        let time = self.generate_block_time(tip_h)?;
-        self.mine_paying_block(
-            prev,
-            time,
-            tip_h.saturating_add(1),
-            script_pubkey,
-            extra_txs,
-        )
-    }
-
     /// Core `TestBlockValidity` for a `getblocktemplate` proposal: no PoW, no
     /// UTXO write. `Ok` is the block fees in sat; `Err` is Core's reject
     /// string.
@@ -3636,288 +3388,6 @@ impl ChainHub {
             self.clock.now_secs() as u32,
             block,
         )
-    }
-
-    /// Regtest mines at the next-work bits. The header version is
-    /// [`Self::gbt_block_version`].
-    #[doc(hidden)]
-    pub fn mine_paying_block(
-        &self,
-        prev: BlockHash,
-        time: u32,
-        height: u32,
-        script_pubkey: ScriptBuf,
-        extra_txs: Vec<Transaction>,
-    ) -> Result<bitcoin::Block, NetError> {
-        let version = self.gbt_block_version();
-        let bits = rbitcoin_query::expected_next_bits(
-            self.query.as_ref(),
-            &self.params,
-            Height(height),
-            time,
-        )
-        .map_err(NetError::from_confirm)?;
-        try_mine_regtest_paying_bits(prev, time, height, script_pubkey, extra_txs, bits, version)
-            .map_err(|e| NetError::Consensus(e.into()))
-    }
-
-    /// One `generate` call refuses more than this many blocks.
-    #[doc(hidden)]
-    pub const GENERATE_MAX_BLOCKS: u32 = 10_000;
-
-    #[doc(hidden)]
-    pub fn refuse_over_cap(nblocks: u32, cap: u32) -> Result<(), NetError> {
-        if nblocks > cap {
-            return Err(NetError::Consensus(format!(
-                "nblocks too large (max {cap})"
-            )));
-        }
-        Ok(())
-    }
-
-    #[cfg(debug_assertions)]
-    fn generate_stopped(stop: u32, index: u32) -> bool {
-        stop != 0 && index == stop
-    }
-
-    /// Confirm `nblocks` empty regtest blocks through [`rbitcoin_query::confirm_wire_run`].
-    ///
-    /// IBD packs at most 144 blocks into one confirm wave. A long fixture uses
-    /// that wave. [`Self::generate_to_script_for_rpc_async`] still accepts one block at a time
-    /// on `tip-accept` when the test needs chosen txs or the lane.
-    #[doc(hidden)]
-    pub fn confirm_empty_regtest(&self, nblocks: u32) -> Result<Vec<BlockHash>, NetError> {
-        if nblocks == 0 {
-            return Ok(Vec::new());
-        }
-        Self::refuse_over_cap(nblocks, Self::GENERATE_MAX_BLOCKS)?;
-        self.ensure_genesis()?;
-        // Same hard cap as `CONFIRM_RUN_MAX_BLOCKS` in the IBD packer.
-        const WAVE: u32 = 144;
-        let mut hashes = Vec::with_capacity(nblocks as usize);
-        let mut left = nblocks;
-        while left > 0 {
-            let n = left.min(WAVE);
-            let tip_h = self
-                .tip_height()
-                .ok_or(NetError::Protocol("confirm: no tip"))?;
-            let mut prev = self
-                .tip_hash()
-                .ok_or(NetError::Protocol("confirm: no tip hash"))?;
-            let base = self.generate_block_time(tip_h)?;
-            let mut blocks = Vec::with_capacity(n as usize);
-            for i in 0..n {
-                let height = tip_h.saturating_add(1).saturating_add(i);
-                let block =
-                    rbitcoin_consensus::mine_empty_regtest(prev, base.saturating_add(i), height);
-                prev = block.block_hash();
-                hashes.push(prev);
-                blocks.push((Height(height), block));
-            }
-            rbitcoin_query::confirm_wire_run(&self.query, &self.params, self.milestone, &blocks)
-                .map_err(NetError::from_confirm)?;
-            left = left.saturating_sub(n);
-        }
-        self.ensure_chain_work_prefix()?;
-        // `generate_to_script_for_rpc_async` seals write-behind indexes before it returns.
-        // A fixture that turned the filter index on needs that same watermark.
-        self.drain_generate_indexes();
-        Ok(hashes)
-    }
-
-    /// HTTP `generate*`. Mines off the blocking pool and awaits each connect
-    /// on `tip-accept`, so a pool thread is not held across the block.
-    pub async fn generate_to_script_for_rpc_async(
-        self: &std::sync::Arc<Self>,
-        nblocks: u32,
-        script_pubkey: ScriptBuf,
-        extra_txs: Vec<Transaction>,
-        record_assembly: bool,
-    ) -> Result<Vec<BlockHash>, NetError> {
-        self.generate_paying_async(
-            nblocks,
-            script_pubkey,
-            GenerateFirst::Chosen(extra_txs),
-            record_assembly,
-        )
-        .await
-    }
-
-    /// RPC `generate` / `generatetoaddress` / `generatetodescriptor`.
-    ///
-    /// The pool is read after [`Self::generate_lock`] is held. A second call
-    /// waits, then selects what the first call left.
-    #[doc(hidden)]
-    pub async fn generate_pool_for_rpc_async(
-        self: &std::sync::Arc<Self>,
-        nblocks: u32,
-        script_pubkey: ScriptBuf,
-    ) -> Result<Vec<BlockHash>, NetError> {
-        self.generate_paying_async(nblocks, script_pubkey, GenerateFirst::Pool, true)
-            .await
-    }
-
-    async fn generate_paying_async(
-        self: &std::sync::Arc<Self>,
-        nblocks: u32,
-        script_pubkey: ScriptBuf,
-        first: GenerateFirst,
-        record_assembly: bool,
-    ) -> Result<Vec<BlockHash>, NetError> {
-        if nblocks == 0 {
-            return Ok(Vec::new());
-        }
-        Self::refuse_over_cap(nblocks, Self::GENERATE_MAX_BLOCKS)?;
-        // Accept and the blocksonly pool removal share this task. Dropping
-        // the request must not leave a connected block's txs in the pool.
-        let hub = std::sync::Arc::clone(self);
-        crate::reactor::spawn_with_store_budget(async move {
-            if hub.tip_height().is_none() {
-                let hub_g = std::sync::Arc::clone(&hub);
-                crate::tip_accept::run_on_tip_accept_async(move || hub_g.ensure_genesis_inner())
-                    .await?;
-            }
-            let _guard = hub.generate_lock.lock().await;
-            let mut hashes = Vec::with_capacity(nblocks as usize);
-            let mut extras = match first {
-                GenerateFirst::Chosen(txs) => txs,
-                GenerateFirst::Pool => {
-                    let hub = std::sync::Arc::clone(&hub);
-                    crate::reactor::off_pool(move || hub.pool_txs_for_generate()).await
-                }
-            };
-            for i in 0..nblocks {
-                #[cfg(debug_assertions)]
-                if Self::generate_stopped(hub.generate_fail_before.load(Ordering::Relaxed), i) {
-                    return Err(NetError::Consensus(
-                        "generate lost the tip during proof-of-work".into(),
-                    ));
-                }
-                let txs = if i == 0 {
-                    std::mem::take(&mut extras)
-                } else {
-                    Vec::new()
-                };
-                let ids: Vec<Txid> = txs.iter().map(|tx| tx.compute_txid()).collect();
-                if record_assembly {
-                    let weight = txs.iter().map(|tx| tx.weight().to_wu()).sum();
-                    hub.note_block_assembled(weight, txs.len());
-                }
-                hashes.push(
-                    hub.mine_and_accept_paying_async(&script_pubkey, txs)
-                        .await?,
-                );
-                if !ids.is_empty() {
-                    Self::park_before_generate_commit(&hub).await;
-                    if let Some(mp) = hub.mempool().cloned() {
-                        crate::reactor::off_pool(move || mp.commit_generated_txids(&ids))
-                            .await
-                            .map_err(|e| NetError::Consensus(e.to_string()))?;
-                    }
-                }
-            }
-            let hub_d = std::sync::Arc::clone(&hub);
-            crate::reactor::off_pool(move || hub_d.drain_generate_indexes()).await;
-            Ok(hashes)
-        })
-        .await
-        .expect("generate")
-    }
-
-    /// Test latch between accept and `commit_generated_txids`. Release builds
-    /// return at once. The wait is on the generate task: aborting the request
-    /// does not cancel it.
-    async fn park_before_generate_commit(hub: &ChainHub) {
-        #[cfg(not(debug_assertions))]
-        let _ = hub;
-        #[cfg(debug_assertions)]
-        if hub.pause_before_generate_commit.load(Ordering::Acquire) {
-            hub.generate_commit_parked.store(true, Ordering::Release);
-            while hub.pause_before_generate_commit.load(Ordering::Acquire) {
-                tokio::task::yield_now().await;
-            }
-            hub.generate_commit_parked.store(false, Ordering::Release);
-        }
-    }
-
-    fn drain_generate_indexes(&self) {
-        if let Err(e) = self.query.apply_sh_pending() {
-            rbitcoin_log::warn!("generate: SH write-behind drain: {e}");
-        }
-        if let Err(e) = rbitcoin_query::build_indexes_released(&self.query) {
-            rbitcoin_log::warn!("generate: index write-behind drain: {e}");
-        }
-    }
-
-    /// Live pool transactions for the first block of `generate`.
-    ///
-    /// Caller holds `generate_lock`. The copy does not remove them;
-    /// `commit_generated_txids` does that after the block is accepted.
-    fn pool_txs_for_generate(&self) -> Vec<Transaction> {
-        self.mempool()
-            .map(|mp| mp.select_generate_txs(self.block_min_tx_fee_sat_kvb()))
-            .unwrap_or_default()
-    }
-
-    fn prepare_mined_block(
-        &self,
-        script_pubkey: &ScriptBuf,
-        txs: Vec<Transaction>,
-    ) -> Result<(Block, BlockHash), NetError> {
-        let tip_h = self
-            .tip_height()
-            .ok_or(NetError::Protocol("generate: no tip"))?;
-        let prev = self
-            .tip_hash()
-            .ok_or(NetError::Protocol("generate: no tip hash"))?;
-        let time = self.generate_block_time(tip_h)?;
-        let block = self.mine_paying_block(
-            prev,
-            time,
-            tip_h.saturating_add(1),
-            script_pubkey.clone(),
-            txs,
-        )?;
-        Ok((block, prev))
-    }
-
-    fn accept_mined_block(&self, block: Block, prev: BlockHash) -> Result<bool, NetError> {
-        if self.tip_hash() != Some(prev) {
-            return Ok(false);
-        }
-        match self.accept_block_inner(std::sync::Arc::new(block))? {
-            AcceptOutcome::Accepted { .. } => Ok(true),
-            other => Err(NetError::Consensus(format!(
-                "generate did not extend tip: {other:?}"
-            ))),
-        }
-    }
-
-    async fn mine_and_accept_paying_async(
-        self: &std::sync::Arc<Self>,
-        script_pubkey: &ScriptBuf,
-        txs: Vec<Transaction>,
-    ) -> Result<BlockHash, NetError> {
-        for _attempt in 0..4 {
-            let hub = std::sync::Arc::clone(self);
-            let script_pubkey = script_pubkey.clone();
-            let txs = txs.clone();
-            let (block, prev) =
-                crate::reactor::off_pool(move || hub.prepare_mined_block(&script_pubkey, txs))
-                    .await?;
-            let hash = block.block_hash();
-            let hub = std::sync::Arc::clone(self);
-            let accepted = crate::tip_accept::run_on_tip_accept_async(move || {
-                hub.accept_mined_block(block, prev)
-            })
-            .await?;
-            if accepted {
-                return Ok(hash);
-            }
-        }
-        Err(NetError::Consensus(
-            "generate lost the tip during proof-of-work".into(),
-        ))
     }
 
     /// HTTP `invalidateblock`: disconnect `hash` and descendants from the
@@ -4833,22 +4303,14 @@ impl ChainHub {
                             let parent = &blocks[i - 1].header;
                             let parent_height = height.saturating_sub(1);
                             let mtp = self.mtp_off_tip(parent, &batch)?;
-                            let first = self.period_first_off_tip(parent, parent_height, &batch);
-                            let expected = self.expected_bits_off_tip(
-                                &b.header,
-                                parent,
-                                parent_height,
-                                first,
-                                &batch,
-                            )?;
+                            let expected =
+                                self.expected_bits_off_tip(parent, parent_height, &batch)?;
                             soften_parent_header(self.query.as_ref(), &b.header, height, || {
                                 validate_header_on_parent(
                                     &self.params,
                                     Height(height),
                                     &b.header,
                                     mtp,
-                                    parent.time,
-                                    first,
                                     expected,
                                     hash.to_byte_array(),
                                 )
@@ -4861,14 +4323,12 @@ impl ChainHub {
                 if let Err(e) = checked {
                     return Err(connect_failed_for_header(b.block_hash().to_byte_array(), e));
                 }
-                let min_diff_walk = self.min_diff_walk_bits(&b.header, height, &batch);
                 batch.insert(
                     b.block_hash().to_byte_array(),
                     HeaderSyncNode {
                         fk: Fk(0),
                         header: b.header,
                         height: Some(height),
-                        min_diff_walk: Some(min_diff_walk),
                     },
                 );
             }
@@ -6174,12 +5634,6 @@ impl ChainHub {
 
     /// Walk counter for tests. The node does not branch on it.
     #[cfg(debug_assertions)]
-    pub fn take_min_diff_walk_steps(&self) -> u64 {
-        self.min_diff_walk_steps.swap(0, Ordering::Relaxed)
-    }
-
-    /// Walk counter for tests. The node does not branch on it.
-    #[cfg(debug_assertions)]
     pub fn note_path_work_step(&self) {
         self.path_work_steps.fetch_add(1, Ordering::Relaxed);
     }
@@ -6411,23 +5865,17 @@ fn check_block_proposal_with(
         return Err("inconclusive-not-best-prevblk".into());
     }
     let height = tip_h.0.saturating_add(1);
-    let expected =
-        rbitcoin_query::expected_next_bits(query, params, Height(height), block.header.time)
-            .map(|c| c.to_consensus())
-            .unwrap_or(tip_rec.bits);
+    let expected = rbitcoin_query::expected_next_bits(query, params, Height(height))
+        .map(|c| c.to_consensus())
+        .unwrap_or(tip_rec.bits);
     let mtp = rbitcoin_query::median_time_past_store(query, tip_h).map_err(|e| e.to_string())?;
-    let period_first =
-        rbitcoin_query::period_first(query, params, height).map_err(|e| e.to_string())?;
     let header = ProposalHeader {
         block,
-        height,
         expected_bits: expected,
         mtp,
-        parent_time: tip_rec.timestamp,
-        period_first,
         now,
     };
-    proposal_header_checks(params, header)?;
+    proposal_header_checks(header)?;
     let vctx = rbitcoin_consensus::ValidationContext::at(params, Height(height), milestone);
     if let Err(e) = rbitcoin_consensus::validate_block_structure(block, &vctx) {
         return Err(rbitcoin_consensus::block_reject_reason(&e));
@@ -6435,7 +5883,7 @@ fn check_block_proposal_with(
     let lock_time_cutoff = rbitcoin_consensus::block::lock_time_cutoff(&vctx, block, mtp);
     let (fees, prevouts) = proposal_connect(query, params, block, height, mtp, lock_time_cutoff)?;
     let paid = i64::try_from(fees).map_err(|_| "bad-txns-fee-outofrange")?;
-    rbitcoin_consensus::block::check_coinbase_subsidy(block, &vctx, paid)
+    rbitcoin_consensus::block::check_coinbase_value(block, &vctx, paid)
         .map_err(|e| rbitcoin_consensus::block_reject_reason(&e))?;
     let flags = rbitcoin_consensus::ScriptVerifyFlags::consensus();
     // Structure counts legacy sigops only. Prevouts are already in hand, so
@@ -6470,22 +5918,16 @@ fn check_block_proposal_with(
 
 struct ProposalHeader<'a> {
     block: &'a Block,
-    height: u32,
     expected_bits: u32,
     mtp: u32,
-    parent_time: u32,
-    period_first: Option<rbitcoin_consensus::PeriodFirst>,
     now: u32,
 }
 
-fn proposal_header_checks(params: &ChainParams, header: ProposalHeader<'_>) -> Result<(), String> {
+fn proposal_header_checks(header: ProposalHeader<'_>) -> Result<(), String> {
     let ProposalHeader {
         block,
-        height,
         expected_bits,
         mtp,
-        parent_time,
-        period_first,
         now,
     } = header;
     if block.header.bits.to_consensus() != expected_bits {
@@ -6496,15 +5938,6 @@ fn proposal_header_checks(params: &ChainParams, header: ProposalHeader<'_>) -> R
     // (new MTP often equals that stamp on an incrementing cache).
     if block.header.time < mtp {
         return Err("time-too-old".into());
-    }
-    if let Err(e) = rbitcoin_consensus::header::check_period_times(
-        params,
-        Height(height),
-        parent_time,
-        period_first,
-        &block.header,
-    ) {
-        return Err(rbitcoin_consensus::block_reject_reason(&e));
     }
     if let Err(e) = rbitcoin_consensus::with_now(u64::from(now), || {
         rbitcoin_consensus::header::check_header_version_and_future_time(&block.header)

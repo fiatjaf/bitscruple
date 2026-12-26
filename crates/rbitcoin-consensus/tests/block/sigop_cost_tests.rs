@@ -473,8 +473,7 @@ fn a_later_input_is_checked_after_an_anyone_can_spend() {
 fn job_tx_traits_and_shared_mut_panic() {
     use bitcoin::block::{Header, Version};
     use bitcoin::{Block, BlockHash, CompactTarget, TxMerkleNode};
-    use rbitcoin_consensus::block::{block_subsidy, is_anyone_can_spend, is_final_tx, JobTx};
-    use rbitcoin_consensus::params::ChainParams;
+    use rbitcoin_consensus::block::{is_anyone_can_spend, is_final_tx, JobTx};
     use std::borrow::Borrow;
     use std::sync::Arc;
 
@@ -523,10 +522,6 @@ fn job_tx_traits_and_shared_mut_panic() {
     }));
     assert!(r.is_err(), "shared JobTx must panic on DerefMut");
 
-    let p = ChainParams::mainnet();
-    assert_eq!(block_subsidy(0, &p), 50 * 100_000_000);
-    assert_eq!(block_subsidy(210_000, &p), 25 * 100_000_000);
-    assert_eq!(block_subsidy(6_930_000, &p), 0);
     assert!(is_anyone_can_spend(
         rbitcoin_consensus::testutil::op_true_script().as_script()
     ));

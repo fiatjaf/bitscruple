@@ -103,9 +103,9 @@ pub use state::IbdWorkState;
 use state::{enqueue_header_cmd, HeaderCmd};
 pub use status::LoopStats;
 
-use bitcoin::p2p::Magic;
 use rbitcoin_log::{info, warn};
 use rbitcoin_net::chain::ChainHub;
+use rbitcoin_net::codec::Wire;
 use rbitcoin_net::codec::MAX_HEADERS_RESULTS;
 use rbitcoin_net::error::NetError;
 use std::collections::{HashMap, HashSet};
@@ -948,14 +948,14 @@ pub struct IbdOutcome {
 /// [`ibd_outcome_cancellable`], answering the accepted block count.
 pub async fn ibd_cancellable(
     hub: Arc<ChainHub>,
-    magic: Magic,
+    wire: Wire,
     local_addr: SocketAddr,
     peers: &[rbitcoin_net::NetAddr],
     cfg: IbdConfig,
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     perms: Option<Arc<rbitcoin_net::peers::PeerHub>>,
 ) -> Result<u32, NetError> {
-    ibd_outcome_cancellable(hub, magic, local_addr, peers, cfg, cancel, perms)
+    ibd_outcome_cancellable(hub, wire, local_addr, peers, cfg, cancel, perms)
         .await
         .map(|o| o.accepted)
 }
@@ -963,7 +963,7 @@ pub async fn ibd_cancellable(
 #[allow(clippy::cognitive_complexity)] // IBD coordination: dial, confirm, headers, stall
 pub async fn ibd_outcome_cancellable(
     hub: Arc<ChainHub>,
-    magic: Magic,
+    wire: Wire,
     local_addr: SocketAddr,
     peers: &[rbitcoin_net::NetAddr],
     cfg: IbdConfig,
@@ -1018,7 +1018,7 @@ pub async fn ibd_outcome_cancellable(
     };
 
     let mut dials = dial::Dials::new(dial::DialEnv {
-        magic,
+        wire,
         local_addr,
         sinks: sinks.clone(),
         connect_timeout: cfg.connect_timeout,

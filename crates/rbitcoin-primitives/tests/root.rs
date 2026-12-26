@@ -20,25 +20,6 @@ fn height_display_and_next() {
 }
 
 #[test]
-fn network_parse_display_and_error() {
-    assert_eq!(Network::parse("mainnet").unwrap(), Network::Mainnet);
-    assert_eq!(Network::parse("REGTEST").unwrap(), Network::Regtest);
-    for removed in ["testnet", "testnet4", "signet"] {
-        assert!(Network::parse(removed).is_err(), "{removed}");
-    }
-    assert_eq!(format!("{}", Network::Regtest), "regtest");
-    let err = Network::parse("bogus").unwrap_err();
-    assert_eq!(format!("{err}"), "unknown network `bogus`");
-    let _ = &err as &dyn std::error::Error;
-    assert_eq!(Network::Mainnet.default_p2p_port(), 8333);
-    assert_eq!(Network::Mainnet.default_rpc_port(), 8332);
-    assert_eq!(Network::Regtest.default_p2p_port(), 18444);
-    assert_eq!(Network::Regtest.default_rpc_port(), 18443);
-    assert_eq!(DEFAULT_ELECTRUM_PORT, 50001);
-    assert_eq!(DEFAULT_ESPLORA_PORT, 3000);
-}
-
-#[test]
 fn table_kind_roundtrip() {
     for v in [
         1u16, 2, 3, 7, 8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,

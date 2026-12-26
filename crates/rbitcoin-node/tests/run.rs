@@ -1,8 +1,9 @@
+use rbitcoin_consensus::ChainParams;
 use rbitcoin_net::send_queue::{PeerOutRx, Queued};
 use rbitcoin_net::{AddrMan, Dialer, NetAddr, PeerConnType, TipEvent};
 use rbitcoin_node::config::{parse_btc_to_sat, NodeConfig, NodeEnv};
 use rbitcoin_node::run::*;
-use rbitcoin_primitives::{Fk, Height, Network};
+use rbitcoin_primitives::{Fk, Height};
 use rbitcoin_query::Query;
 use rbitcoin_store::testutil::TempDir;
 use std::net::SocketAddr;
@@ -15,7 +16,7 @@ use tokio::sync::broadcast;
 fn tiny_regtest(dir: impl AsRef<Path>) -> NodeConfig {
     NodeConfig::default()
         .with_datadir(dir.as_ref())
-        .with_network(Network::Regtest)
+        .with_test_chain(ChainParams::fake())
         .with_tiny_heads()
 }
 
@@ -23,13 +24,9 @@ fn scratch(label: &str) -> TempDir {
     TempDir::labeled(label).unwrap()
 }
 
-fn headless_node_cfg(dir: &Path, network: Network) -> NodeConfig {
-    let mut cfg = NodeConfig::default()
-        .with_datadir(dir)
-        .with_network(network)
-        .with_tiny_heads();
+fn headless_node_cfg(dir: &Path) -> NodeConfig {
+    let mut cfg = tiny_regtest(dir);
     cfg.listen.p2p = rbitcoin_node::config::P2pListen::Off;
-    cfg.listen.use_seeds = false;
     cfg.max_run_secs = Some(0);
     cfg
 }
@@ -194,7 +191,7 @@ async fn outbound_regtest_node(label: &str, blocksonly: bool, fresh: bool) -> Ou
     config.mempool.blocksonly = blocksonly;
     let node = P2PNode::start_outbound_only(
         Query::open_or_create_tiny(dir.path().join("store")).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test/".into(),
         0,
@@ -401,7 +398,6 @@ fn deferred_wallet_cfg(dir: &Path, shindex: bool) -> NodeConfig {
     floor[31] = 8;
     let mut cfg = tiny_regtest(dir);
     cfg.listen.p2p = rbitcoin_node::config::P2pListen::Off;
-    cfg.listen.use_seeds = false;
     cfg.listen.health = Some("127.0.0.1:0".parse().unwrap());
     cfg.listen.electrum = Some("127.0.0.1:0".parse().unwrap());
     cfg.listen.esplora = Some(rbitcoin_esplora::server::EsploraListen::Tcp(
@@ -496,8 +492,6 @@ fn trust_peer_dials_only_that_peer() {
             "rbitcoin-node",
             "--datadir",
             dir.path().to_str().unwrap(),
-            "--network",
-            "regtest",
             "--trust-peer",
             addr,
         ],
@@ -509,8 +503,6 @@ fn trust_peer_dials_only_that_peer() {
     assert!(cfg.trust_peer_set());
     assert!(matches!(cfg.listen.p2p, P2pListen::Off));
     assert_eq!(cfg.listen.max_inbound, 0);
-    assert!(!cfg.listen.use_seeds);
-    assert!(!should_resolve_default_seeds(&cfg));
     assert!(!seednodes_allowed(&cfg.listen));
     let mut book = AddrMan::new();
     book.add("198.51.100.9:8333".parse().unwrap());
@@ -657,18 +649,17 @@ fn seednodes_connect_pinning_and_hostname_resolution() {
     listen.connect_dns = vec!["localhost:18445".into()];
     assert!(!seednodes_allowed(&listen), "a --connect hostname pins too");
 
-    let network = Network::Regtest;
-    let addr = resolve_seednode("localhost", network, false).expect("localhost is a seednode");
+    let addr = resolve_seednode("localhost", false).expect("localhost is a seednode");
     let sock = addr.socket_addr().expect("looked-up socket");
-    assert!(sock.ip().is_loopback() && sock.port() == network.default_p2p_port());
+    assert!(sock.ip().is_loopback() && sock.port() == rbitcoin_primitives::P2P_PORT);
 
-    let literal = resolve_seednode("127.0.0.1", network, false).expect("ip literal");
+    let literal = resolve_seednode("127.0.0.1", false).expect("ip literal");
     assert_eq!(
         literal.socket_addr().expect("literal socket").port(),
-        network.default_p2p_port()
+        rbitcoin_primitives::P2P_PORT
     );
 
-    let proxied = resolve_seednode("seed.invalid:18333", network, true).expect("proxy seednode");
+    let proxied = resolve_seednode("seed.invalid:18333", true).expect("proxy seednode");
     assert!(proxied.socket_addr().is_none());
     assert_eq!(proxied.to_string(), "seed.invalid:18333");
 }
@@ -679,7 +670,7 @@ async fn hostname_seednode_is_dialed_from_an_empty_book() {
     let dir = scratch("host-seednode");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut cfg = headless_node_cfg(dir.path(), Network::Regtest);
+    let mut cfg = headless_node_cfg(dir.path());
     cfg.apply_kv("milestone", "0").unwrap();
     cfg.apply_kv("max_inbound", "0").unwrap();
     cfg.apply_kv("seed_node", &format!("localhost:{port}"))
@@ -707,7 +698,7 @@ async fn onion_seednode_reaches_socks_from_operator_config() {
     let dir = scratch("onion-seednode");
     let (listener, proxy) = rbitcoin_net::testutil::bind_loopback().await;
     let onion = "vqfiycyhxoh44hciaznjyeasgevc7n3ht6sbo5ifbdazxyflq6xoidid.onion";
-    let mut cfg = headless_node_cfg(dir.path(), Network::Regtest);
+    let mut cfg = headless_node_cfg(dir.path());
     cfg.apply_kv("milestone", "0").unwrap();
     cfg.apply_kv("max_inbound", "0").unwrap();
     cfg.apply_kv("only_net", "onion").unwrap();
@@ -738,7 +729,7 @@ async fn onion_seednode_reaches_socks_from_operator_config() {
 async fn a_failed_task_mid_run_still_runs_the_shutdown_tail() {
     for (skip, in_loop) in [(0, false), (1, true)] {
         let dir = scratch(&format!("failed-task-{skip}"));
-        let mut cfg = headless_node_cfg(dir.path(), Network::Regtest);
+        let mut cfg = headless_node_cfg(dir.path());
         cfg.apply_kv("milestone", "0").unwrap();
         cfg.apply_kv("max_inbound", "0").unwrap();
         cfg.max_run_secs = Some(30);
@@ -1274,17 +1265,8 @@ async fn empty_book_waits_for_a_discovered_target() {
     let peers_task = Arc::clone(&peers);
     let task = tokio::spawn(async move {
         let mut book = AddrMan::new();
-        wait_for_dialable_targets(
-            &peers_task,
-            &shared_task,
-            &mut book,
-            2,
-            &[],
-            &shutdown_task,
-            false,
-            Network::Regtest,
-        )
-        .await
+        wait_for_dialable_targets(&peers_task, &shared_task, &mut book, 2, &[], &shutdown_task)
+            .await
     });
     tokio::time::timeout(Duration::from_secs(2), parked)
         .await
@@ -1315,79 +1297,18 @@ async fn empty_book_waits_for_a_discovered_target() {
     let shared = Arc::new(Mutex::new(AddrMan::new()));
     let mut book = AddrMan::new();
     assert!(
-        wait_for_dialable_targets(
-            &peers,
-            &shared,
-            &mut book,
-            2,
-            &[],
-            &shutdown,
-            false,
-            Network::Regtest,
-        )
-        .await
-        .is_none(),
+        wait_for_dialable_targets(&peers, &shared, &mut book, 2, &[], &shutdown,)
+            .await
+            .is_none(),
         "shutdown ends the empty-book wait"
     );
 }
 
-/// Pure seed selection rules: default/DNS/proxy gating, proxied `--connect`
-/// pinning, seed addr-fetch queueing, in-flight retry skipping, and rejecting
-/// inbound or DNS self-announce rows as a `--seed-node` answer.
+/// Pure seed selection rules: proxied `--connect` pinning, in-flight retry
+/// skipping, and rejecting rows of other peers as a `--seed-node` answer.
 #[test]
 fn seed_selection_proxy_pin_retry_and_answer_rules() {
-    check_default_and_proxy_seed_gates();
     check_proxied_connect_pin_and_retry();
-}
-
-fn check_default_and_proxy_seed_gates() {
-    use rbitcoin_net::OnlyNet;
-
-    let mut local_proxy = NodeConfig::default();
-    assert!(should_resolve_default_seeds(&local_proxy));
-    local_proxy.listen.proxy = Some("127.0.0.1:9050".parse().unwrap());
-    assert!(!should_resolve_default_seeds(&local_proxy));
-
-    let mut onion = NodeConfig::default();
-    onion.listen.onion = Some("127.0.0.1:9050".parse().unwrap());
-    onion.listen.only_net = vec![OnlyNet::Onion];
-    assert!(should_resolve_default_seeds(&onion) && !should_resolve_dns_seeds(&onion));
-    onion.listen.only_net = vec![OnlyNet::Onion, OnlyNet::Ipv4];
-    assert!(should_resolve_dns_seeds(&onion));
-    onion.listen.only_net.clear();
-    assert!(should_resolve_dns_seeds(&onion));
-
-    let proxied = |network| {
-        let mut cfg = NodeConfig::default().with_network(network);
-        cfg.listen.proxy = Some("127.0.0.1:9050".parse().unwrap());
-        cfg
-    };
-    let mut main_proxied = proxied(Network::Mainnet);
-    assert!(
-        should_queue_proxy_seeds(&main_proxied)
-            && !should_add_fixed_seeds_behind_proxy(&main_proxied)
-    );
-    main_proxied.listen.only_net = vec![OnlyNet::Onion];
-    assert!(
-        !should_queue_proxy_seeds(&main_proxied)
-            && should_add_fixed_seeds_behind_proxy(&main_proxied)
-    );
-
-    assert!(
-        !should_queue_proxy_seeds(&NodeConfig::default())
-            && !should_queue_proxy_seeds(&proxied(Network::Regtest))
-    );
-    let mut connect = proxied(Network::Mainnet);
-    connect.listen.connect = vec![NetAddr::from_socket("127.0.0.1:8333".parse().unwrap())];
-    let mut named = proxied(Network::Mainnet);
-    named.listen.connect_dns = vec!["node.example:8333".into()];
-    let mut no_seeds = proxied(Network::Mainnet);
-    no_seeds.listen.use_seeds = false;
-    let mut trusted = proxied(Network::Mainnet);
-    trusted.trust_peer = Some(NetAddr::from_socket("127.0.0.1:8333".parse().unwrap()));
-    for cfg in [&connect, &named, &no_seeds, &trusted] {
-        assert!(!should_queue_proxy_seeds(cfg));
-    }
 }
 
 fn check_proxied_connect_pin_and_retry() {
@@ -1395,15 +1316,12 @@ fn check_proxied_connect_pin_and_retry() {
     use bitcoin::p2p::ServiceFlags;
     use rbitcoin_net::peer::{on_addrv2, PeerFollowState};
 
-    let regtest_port = Network::Regtest.default_p2p_port();
-    let pinned = proxied_connect_names(
-        &[
-            "peer.example:8444".to_string(),
-            "bare.example".to_string(),
-            "2001:db8::1".to_string(),
-        ],
-        Network::Regtest,
-    );
+    let regtest_port = rbitcoin_primitives::P2P_PORT;
+    let pinned = proxied_connect_names(&[
+        "peer.example:8444".to_string(),
+        "bare.example".to_string(),
+        "2001:db8::1".to_string(),
+    ]);
     let dialed: Vec<_> = follow_dial_targets(Some(&pinned), &AddrMan::default(), 8, &[])
         .into_iter()
         .map(rbitcoin_net::DialTarget::from_net)
@@ -1424,19 +1342,6 @@ fn check_proxied_connect_pin_and_retry() {
         ]
     );
 
-    let (peers, mut rx) = peer_hub_with_dialer();
-    let seeds = rbitcoin_net::seeds::dns_seeds(Network::Mainnet);
-    assert_eq!(
-        queue_proxy_seed_addrfetch(&peers, Network::Mainnet),
-        seeds.len()
-    );
-    for host_want in seeds {
-        let req = rx.try_recv().expect("queued dial request");
-        assert_eq!(req.typ, PeerConnType::AddrFetch);
-        assert_eq!(req.target, domain(host_want, 8333));
-    }
-    assert!(rx.try_recv().is_err(), "one dial per seed");
-
     // In-flight retry skip and standalone seed wait gate.
     let (peers, mut rx) = peer_hub_with_dialer();
     let seed: NetAddr = "1.2.3.4:8333".parse().unwrap();
@@ -1454,14 +1359,9 @@ fn check_proxied_connect_pin_and_retry() {
     let redial = rbitcoin_ibd::Peerless::Redial {
         cap: Duration::from_secs(60),
     };
-    assert!(seed_nodes_wait(&[seed], redial, false));
-    assert!(!seed_nodes_wait(&[seed], redial, true));
-    assert!(!seed_nodes_wait(
-        &[seed],
-        rbitcoin_ibd::Peerless::GiveUp,
-        false
-    ));
-    assert!(!seed_nodes_wait(&[], redial, false));
+    assert!(seed_nodes_wait(&[seed], redial));
+    assert!(!seed_nodes_wait(&[seed], rbitcoin_ibd::Peerless::GiveUp));
+    assert!(!seed_nodes_wait(&[], redial));
 
     // Only the seed node's own row ends the seed wait.
     let peers = rbitcoin_net::PeerHub::new();
@@ -1496,7 +1396,7 @@ fn check_proxied_connect_pin_and_retry() {
     assert_eq!(book.lock().unwrap().len(), 2);
     assert!(
         !seed_book_answered(&peers, &seeds, before),
-        "a DNS seed's self-announce is not the seed node's answer"
+        "another peer's self-announce is not the seed node's answer"
     );
     one_row(&seed_node, 1);
     assert!(
@@ -1568,33 +1468,6 @@ async fn p2p_bind_errors_match_core_init_error_text() {
     );
 }
 
-/// `--proxy --only-net onion` reaches no clearnet seed, so the fixed onion
-/// seeds are the only way to a first peer. The node dials one through SOCKS.
-#[tokio::test]
-async fn proxy_only_net_onion_dials_a_fixed_onion_seed() {
-    let dir = scratch("proxy-only-onion");
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut cfg = headless_node_cfg(dir.path(), Network::Mainnet);
-    cfg.apply_kv("milestone", "0").unwrap();
-    cfg.apply_kv("max_inbound", "0").unwrap();
-    cfg.apply_kv("only_net", "onion").unwrap();
-    cfg.apply_kv("proxy", &listener.local_addr().unwrap().to_string())
-        .unwrap();
-    cfg.listen.use_seeds = true;
-    cfg.validate().unwrap();
-
-    let capture = tokio::spawn(accept_socks5_domain_connect(listener, false));
-    tokio::time::timeout(Duration::from_secs(45), run_p2p(cfg))
-        .await
-        .expect("run must stop")
-        .unwrap();
-    let (host, _) = tokio::time::timeout(Duration::from_secs(1), capture)
-        .await
-        .expect("a fixed onion seed must reach SOCKS CONNECT")
-        .unwrap();
-    assert!(host.ends_with(".onion"), "dialed {host}");
-}
-
 #[test]
 fn shutdown_flag_and_node_handle_smoke() {
     let sd = Shutdown::new();
@@ -1625,7 +1498,6 @@ fn shutdown_flag_and_node_handle_smoke() {
 
     let dir = scratch("run-node");
     let handle = run_node(tiny_regtest(dir.path())).expect("run_node");
-    assert_eq!(handle.network_name(), "regtest");
     assert_eq!(
         handle.query.store().headers.head_target_slots(),
         64,
@@ -1665,7 +1537,6 @@ async fn termination_signals_run_the_shutdown_flush() {
     if std::env::var("RBTC_TEST_TERM_SIGNAL").is_ok() {
         let dir = std::env::var("RBTC_TEST_TERM_DIR").expect("term datadir");
         let mut cfg = tiny_regtest(&dir);
-        cfg.listen.use_seeds = false;
         cfg.apply_kv("listen", "127.0.0.1:0")
             .expect("ephemeral listen");
         run_p2p(cfg).await.expect("signal shutdown");
@@ -1732,7 +1603,6 @@ async fn termination_signals_run_the_shutdown_flush() {
 async fn sigterm_ends_a_start_waiting_on_tor_control() {
     if let Ok(dir) = std::env::var("RBTC_TEST_TOR_WAIT_DIR") {
         let mut cfg = tiny_regtest(&dir);
-        cfg.listen.use_seeds = false;
         cfg.apply_kv("listen", "127.0.0.1:0")
             .expect("ephemeral listen");
         cfg.tor.control = Some(
@@ -1864,7 +1734,6 @@ async fn run_p2p_refused_connect_flushes_book_and_dials_proxy() {
     });
 
     let mut cfg = tiny_regtest(dir.path()).with_p2p_listen("127.0.0.1:0".parse().unwrap());
-    cfg.listen.use_seeds = false;
     cfg.listen.connect = vec![NetAddr::from_socket(connect)];
     cfg.listen.proxy = Some(proxy);
     cfg.max_run_secs = Some(0);
@@ -1921,7 +1790,6 @@ async fn a_full_book_saves_the_rows_learned_while_following() {
 
     let mut cfg = tiny_regtest(dir.path());
     cfg.listen.p2p = rbitcoin_node::config::P2pListen::Off;
-    cfg.listen.use_seeds = false;
     // A pinned peer that refuses and a capped run: catch-up gives up, and the
     // node follows without dialing the book.
     cfg.max_run_secs = Some(60);
@@ -1968,8 +1836,8 @@ fn startup_index_mode_query_flags_and_prune_guard() {
 
     let def = NodeConfig::default();
     assert!(def.sh_auto_rebuild);
-    run_fresh("genesis-coinbase", &def, |q, cfg| {
-        let want = cfg.chain_params().unwrap().genesis_coinbase_txid;
+    run_fresh("genesis-coinbase", &def, |q, _| {
+        let want = ChainParams::fake().genesis_coinbase_txid;
         assert_eq!(q.genesis_coinbase_txid.get(), Some(&want));
     });
 
@@ -2461,7 +2329,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
     use std::sync::atomic::AtomicU64;
 
     let (peers, mut rx) = peer_hub_with_dialer();
-    let mainnet = Network::Mainnet;
+    let seed_addr: NetAddr = "127.0.0.1:8333".parse().unwrap();
     let shared = Arc::new(Mutex::new(AddrMan::new()));
     shared
         .lock()
@@ -2483,7 +2351,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
         },
         short,
         Duration::from_millis(400),
-        || requeue_proxy_seeds(&peers, mainnet),
+        || redial_seed_nodes(&peers, &[seed_addr]),
     )
     .await;
     assert!(
@@ -2520,7 +2388,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
             },
             short,
             Duration::from_secs(60),
-            || requeue_proxy_seeds(&peers, mainnet),
+            || redial_seed_nodes(&peers, &[seed_addr]),
         ),
     )
     .await
@@ -2540,7 +2408,7 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
         },
         Duration::from_secs(60),
         Duration::from_secs(60),
-        || requeue_proxy_seeds(&peers, mainnet),
+        || redial_seed_nodes(&peers, &[seed_addr]),
     )
     .await;
     assert!(book.is_none(), "shutdown ends the wait with no book");
@@ -2564,79 +2432,6 @@ async fn await_seed_book_reply_retry_shutdown_and_deadline() {
     assert_eq!(req.typ, PeerConnType::AddrFetch);
     assert_eq!(req.target, rbitcoin_net::DialTarget::from_net(seed_addr));
     assert!(rx.try_recv().is_err(), "a seed in flight is not stacked");
-}
-
-/// Core's `ThreadDNSAddressSeed`: an empty book asks the DNS seeds at
-/// once. A known book waits 11 s (5 min past 1,000 rows, rechecked every
-/// 11 s) and skips the seeds once two outbound full-relay peers are up.
-/// Short of that, the seeds are asked after the wait.
-///
-/// The clock is paused, so the waits are not wall time.
-#[tokio::test(start_paused = true)]
-async fn dns_seeds_wait_for_known_peers_first() {
-    use std::sync::atomic::AtomicUsize;
-
-    let seed: SocketAddr = "1.2.3.4:8333".parse().unwrap();
-    let asked = Arc::new(AtomicUsize::new(0));
-    let resolver = |asked: &Arc<AtomicUsize>| {
-        let asked = Arc::clone(asked);
-        move || {
-            asked.fetch_add(1, Ordering::SeqCst);
-            vec![seed]
-        }
-    };
-    let sd = Shutdown::new();
-    assert_eq!(DNSSEEDS_DELAY_FEW_PEERS, Duration::from_secs(11));
-    assert_eq!(DNSSEEDS_DELAY_MANY_PEERS, Duration::from_secs(300));
-
-    // Empty book: no wait.
-    let t0 = tokio::time::Instant::now();
-    let got = dns_seeds_when_needed(0, || 0, &sd, resolver(&asked)).await;
-    assert_eq!(got, Some(vec![seed]));
-    assert_eq!(t0.elapsed(), Duration::ZERO);
-    assert_eq!(asked.swap(0, Ordering::SeqCst), 1);
-
-    // Known book with two outbound peers up: the seeds are not asked.
-    let t0 = tokio::time::Instant::now();
-    let got = dns_seeds_when_needed(50, || 2, &sd, resolver(&asked)).await;
-    assert_eq!(got, None);
-    assert_eq!(t0.elapsed(), DNSSEEDS_DELAY_FEW_PEERS);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
-
-    // Known book, one peer up: the seeds are asked after the wait.
-    let t0 = tokio::time::Instant::now();
-    let got = dns_seeds_when_needed(50, || 1, &sd, resolver(&asked)).await;
-    assert_eq!(got, Some(vec![seed]));
-    assert_eq!(t0.elapsed(), DNSSEEDS_DELAY_FEW_PEERS);
-    assert_eq!(asked.swap(0, Ordering::SeqCst), 1);
-
-    // A large book waits longer and stops at the first check with peers up.
-    let t0 = tokio::time::Instant::now();
-    let up_at = t0 + 2 * DNSSEEDS_DELAY_FEW_PEERS;
-    let outbound = move || usize::from(tokio::time::Instant::now() >= up_at) * 2;
-    let got = dns_seeds_when_needed(
-        DNSSEEDS_DELAY_PEER_THRESHOLD,
-        outbound,
-        &sd,
-        resolver(&asked),
-    )
-    .await;
-    assert_eq!(got, None);
-    assert_eq!(t0.elapsed(), 2 * DNSSEEDS_DELAY_FEW_PEERS);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
-
-    let t0 = tokio::time::Instant::now();
-    let got =
-        dns_seeds_when_needed(DNSSEEDS_DELAY_PEER_THRESHOLD, || 0, &sd, resolver(&asked)).await;
-    assert_eq!(got, Some(vec![seed]));
-    assert_eq!(t0.elapsed(), DNSSEEDS_DELAY_MANY_PEERS);
-    assert_eq!(asked.swap(0, Ordering::SeqCst), 1);
-
-    // Shutdown during the wait: nothing is asked.
-    sd.request();
-    let got = dns_seeds_when_needed(50, || 0, &sd, resolver(&asked)).await;
-    assert_eq!(got, None);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
 /// `--esplora-max-inflight` reaches the listener: with a limit of one, a
@@ -2665,7 +2460,6 @@ async fn start_esplora_applies_max_inflight() {
     let handles = start_esplora_if_ready(
         true,
         Some(EsploraListen::Tcp("127.0.0.1:0".parse().unwrap())),
-        Network::Regtest,
         None,
         1,
         rbitcoin_electrum::DEFAULT_MAX_CONNECTIONS_PER_SOURCE,
@@ -2738,7 +2532,6 @@ async fn start_esplora_applies_max_inflight() {
 
 #[tokio::test]
 async fn wallet_listeners_stay_unbound_when_not_ready() {
-    use rbitcoin_consensus::ChainParams;
     use rbitcoin_esplora::server::EsploraListen;
     use rbitcoin_net::MempoolHub;
     use std::sync::atomic::AtomicU8;
@@ -2750,7 +2543,6 @@ async fn wallet_listeners_stay_unbound_when_not_ready() {
     let mp = MempoolHub::open(dir.path().join("mempool"), Arc::clone(&hub.query)).unwrap();
     let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let listen = Arc::new(AtomicU8::new(0));
-    let params = ChainParams::regtest();
     let shutdown = Shutdown::new();
 
     let (handles, bridge, _) = start_electrum_if_ready(
@@ -2764,7 +2556,6 @@ async fn wallet_listeners_stay_unbound_when_not_ready() {
         Vec::new(),
         &shutdown,
         &hub,
-        &params,
         &mp,
         &listen,
     )
@@ -2775,7 +2566,6 @@ async fn wallet_listeners_stay_unbound_when_not_ready() {
     let handles = start_esplora_if_ready(
         false,
         Some(EsploraListen::Tcp(addr)),
-        Network::Regtest,
         None,
         1,
         rbitcoin_electrum::DEFAULT_MAX_CONNECTIONS_PER_SOURCE,
@@ -3038,10 +2828,16 @@ async fn publish_listener_addr_wakes_the_waiter() {
     assert_eq!(got, addr);
 }
 
+/// The fake chain with the genesis block that real sidechains have.
+fn on_bitcoins_genesis() -> ChainParams {
+    let genesis = bitcoin::constants::genesis_block(bitcoin::Network::Bitcoin);
+    ChainParams::fake().with_genesis(genesis)
+}
+
 fn plant_regtest_genesis(dir: &Path) {
     let cfg = tiny_regtest(dir);
     let q = Query::open_or_create_layout(cfg.store_layout()).unwrap();
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let genesis = rbitcoin_consensus::genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(
         &q,
@@ -3060,7 +2856,7 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
     let empty_dir = scratch("empty-main");
     tokio::time::timeout(
         Duration::from_secs(60),
-        run_p2p(headless_node_cfg(empty_dir.path(), Network::Mainnet)),
+        run_p2p(headless_node_cfg(empty_dir.path()).with_test_chain(on_bitcoins_genesis())),
     )
     .await
     .expect("empty datadir must open")
@@ -3070,7 +2866,7 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
     plant_regtest_genesis(reg_dir.path());
     tokio::time::timeout(
         Duration::from_secs(60),
-        run_p2p(headless_node_cfg(reg_dir.path(), Network::Regtest)),
+        run_p2p(headless_node_cfg(reg_dir.path())),
     )
     .await
     .expect("matching network must open")
@@ -3082,7 +2878,9 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
     let rpc_l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (p2p, rpc) = (p2p_l.local_addr().unwrap(), rpc_l.local_addr().unwrap());
     drop((p2p_l, rpc_l));
-    let mut cfg = headless_node_cfg(wrong_dir.path(), Network::Mainnet).with_p2p_listen(p2p);
+    let mut cfg = headless_node_cfg(wrong_dir.path())
+        .with_test_chain(on_bitcoins_genesis())
+        .with_p2p_listen(p2p);
     cfg.rpc.listen = Some(rpc);
     cfg.rpc.socket = true;
     let msg = tokio::time::timeout(Duration::from_secs(60), run_p2p(cfg))
@@ -3090,7 +2888,7 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
         .expect("wrong datadir must refuse before the run cap")
         .expect_err("wrong datadir must refuse")
         .to_string();
-    let stored = rbitcoin_consensus::ChainParams::regtest()
+    let stored = rbitcoin_consensus::ChainParams::fake()
         .genesis_hash
         .to_string();
     assert!(
@@ -3109,9 +2907,9 @@ async fn datadir_open_matches_network_and_refuses_foreign_genesis_early() {
 }
 
 fn tiny_sidechain(dir: &Path, slot: u8) -> NodeConfig {
-    let mut cfg = tiny_regtest(dir);
-    cfg.slot = Some(slot);
-    cfg
+    let mut params = ChainParams::fake();
+    params.magic[0] = slot;
+    tiny_regtest(dir).with_test_chain(params)
 }
 
 fn open_and_close(cfg: NodeConfig) -> Result<(), rbitcoin_node::NodeError> {
@@ -3126,9 +2924,7 @@ fn datadir_of_one_sidechain_refuses_another() {
     let dir = scratch("net-slot");
     open_and_close(tiny_sidechain(dir.path(), 1)).expect("first open");
     open_and_close(tiny_sidechain(dir.path(), 1)).expect("same slot reopens");
-    let magic = |cfg: NodeConfig| {
-        rbitcoin_net::service::magic_for_params(&cfg.chain_params().unwrap()).to_string()
-    };
+    let magic = |cfg: NodeConfig| rbitcoin_primitives::hex_encode(cfg.test_chain.unwrap().0.magic);
     let stored = magic(tiny_sidechain(dir.path(), 1));
     for other in [tiny_sidechain(dir.path(), 2), tiny_regtest(dir.path())] {
         let started = magic(other.clone());
@@ -3136,8 +2932,8 @@ fn datadir_of_one_sidechain_refuses_another() {
         let text = open_and_close(other).unwrap_err().to_string();
         assert!(
             text.contains("Wrong datadir for network?")
-                && text.contains(&format!("stored network regtest {stored}"))
-                && text.contains(&format!("started network regtest {started}")),
+                && text.contains(&format!("stored network {stored}"))
+                && text.contains(&format!("started network {started}")),
             "{text}"
         );
     }
@@ -3149,7 +2945,7 @@ fn datadir_of_one_sidechain_refuses_another() {
 fn datadir_network_marker_adoption_and_foreign_refusal() {
     let no_adopt = scratch("net-no-adopt");
     plant_regtest_genesis(no_adopt.path());
-    let mainnet = tiny_regtest(no_adopt.path()).with_network(Network::Mainnet);
+    let mainnet = tiny_regtest(no_adopt.path()).with_test_chain(on_bitcoins_genesis());
     assert!(open_and_close(mainnet).is_err() && !no_adopt.path().join(NETWORK_MARKER).exists());
     open_and_close(tiny_regtest(no_adopt.path())).expect("regtest datadir still opens");
 
@@ -3168,7 +2964,7 @@ fn datadir_network_marker_adoption_and_foreign_refusal() {
         assert!(
             lines
                 .iter()
-                .any(|(_, l)| l.contains("no network marker") && l.contains("adopting regtest")),
+                .any(|(_, l)| l.contains("no network marker") && l.contains("adopting 0161")),
             "no adopt line in {lines:?}"
         );
         open_err(tiny_sidechain(dir.path(), 2));
@@ -3814,12 +3610,13 @@ async fn run_p2p_defers_wallet_listeners_until_tip_meets_min_chain_work() {
 
         wait_node_following(health, &format!("shindex={shindex}")).await;
 
-        let _ = rpc_post(
+        let mined = rpc_post(
             rpc,
             &token,
             r#"{"id":1,"method":"generatetodescriptor","params":[2,"raw(51)"]}"#,
         )
         .await;
+        assert!(mined["result"].is_array(), "{mined}");
         if shindex {
             let deadline = Instant::now() + Duration::from_secs(15);
             loop {

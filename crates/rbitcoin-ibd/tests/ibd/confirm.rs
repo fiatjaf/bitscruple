@@ -1539,7 +1539,7 @@ fn ibd_confirm_pin_fault() {
 
     let (_dir, hub0) = rbitcoin_net::chain::tiny_regtest_hub_labeled("confirm-pin-fault");
     hub0.query.enter_direct_index_mode().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let hub = Arc::new(hub0);
     hub.ensure_genesis().unwrap();
     let genesis = hub.tip_hash().expect("genesis");

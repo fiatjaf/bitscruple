@@ -29,7 +29,6 @@ pub fn outbound_pass(ctx: &RpcContext) -> Value {
     json!({
         "skipped_pinned": counts.skipped_pinned,
         "not_stagnant": counts.not_stagnant,
-        "skipped_seeds_off": counts.skipped_seeds_off,
         "rotated": counts.rotated,
         "no_spare": counts.no_spare,
     })
@@ -173,7 +172,7 @@ pub fn addnode(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
         ));
     }
     ready
-        .addnode_host(node, cmd, ctx.network.default_p2p_port())
+        .addnode_host(node, cmd, rbitcoin_primitives::P2P_PORT)
         .map_err(|e| rpc_error(ERR_MISC, e))?;
     Ok(Value::Null)
 }

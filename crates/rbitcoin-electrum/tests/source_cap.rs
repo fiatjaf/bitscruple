@@ -1,4 +1,3 @@
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_electrum::server::{ElectrumHandle, ServeLimits, DEFAULT_MAX_CONNECTIONS_PER_SOURCE};
 use rbitcoin_electrum::{run_electrum, ElectrumConfig};
 use rbitcoin_query::testutil::tiny_query_labeled;
@@ -11,7 +10,7 @@ use tokio::net::TcpStream;
 async fn start(cfg: ElectrumConfig) -> (ElectrumHandle, rbitcoin_query::testutil::TempDir) {
     let (dir, q) = tiny_query_labeled("electrum-source-cap");
     let (tip_tx, _) = tokio::sync::broadcast::channel(4);
-    let handle = run_electrum(cfg, Arc::new(q), ChainParams::regtest(), tip_tx, None)
+    let handle = run_electrum(cfg, Arc::new(q), tip_tx, None)
         .await
         .expect("electrum");
     (handle, dir)
@@ -74,7 +73,7 @@ async fn electrum_caps_one_source_and_serves_another() {
     if !matches!(rbitcoin_net::listen::ipv6_wildcard_accepts_ipv4(), Ok(true)) {
         return;
     }
-    let mut cfg = ElectrumConfig::for_params("[::]:0".parse().unwrap(), &ChainParams::regtest());
+    let mut cfg = ElectrumConfig::new("[::]:0".parse().unwrap());
     cfg.limits.max_connections = 16;
     cfg.limits.max_connections_per_source = 2;
     cfg.limits.exempt_loopback = false;
@@ -127,8 +126,7 @@ async fn electrum_caps_one_source_and_serves_another() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn electrum_loopback_is_exempt_from_the_per_source_cap() {
-    let mut cfg =
-        ElectrumConfig::for_params("127.0.0.1:0".parse().unwrap(), &ChainParams::regtest());
+    let mut cfg = ElectrumConfig::new("127.0.0.1:0".parse().unwrap());
     cfg.limits.max_connections = 16;
     cfg.limits.max_connections_per_source = 2;
     let (handle, _dir) = start(cfg).await;

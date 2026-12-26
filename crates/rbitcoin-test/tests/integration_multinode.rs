@@ -26,7 +26,7 @@ async fn start_node(dir: &TempDir) -> P2PNode {
     P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -39,7 +39,7 @@ async fn start_node_inbound(dir: &TempDir, max_inbound: usize) -> P2PNode {
     P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test/".into(),
         max_inbound,
@@ -69,7 +69,7 @@ async fn start_padded(dir: &TempDir) -> P2PNode {
     P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -429,7 +429,7 @@ async fn p2p_timeout_getaddr_and_keepalive_ping() {
         one.add(std::net::SocketAddr::from(([1, 2, 3, 4], 8333)));
         seed.peers.set_addrman(Arc::new(Mutex::new(one)));
 
-        let magic = bitcoin::p2p::Magic::from(bitcoin::Network::Regtest).to_bytes();
+        let magic = rbitcoin_net::codec::Wire::fake().magic.to_bytes();
         let mut raw = tokio::net::TcpStream::connect(seed.local_addr)
             .await
             .expect("tcp to seed");
@@ -489,8 +489,11 @@ async fn p2p_timeout_getaddr_and_keepalive_ping() {
         };
         obsolete
             .write_contents(
-                &rbitcoin_net::encode_v2_contents(NetworkMessage::Version(obsolete_ver))
-                    .expect("encode obsolete VERSION"),
+                &rbitcoin_net::encode_v2_contents(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    NetworkMessage::Version(obsolete_ver),
+                )
+                .expect("encode obsolete VERSION"),
             )
             .await
             .expect("write obsolete VERSION");
@@ -521,14 +524,21 @@ async fn p2p_timeout_getaddr_and_keepalive_ping() {
         };
         pre_verack
             .write_contents(
-                &rbitcoin_net::encode_v2_contents(NetworkMessage::Version(ok_ver))
-                    .expect("encode VERSION"),
+                &rbitcoin_net::encode_v2_contents(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    NetworkMessage::Version(ok_ver),
+                )
+                .expect("encode VERSION"),
             )
             .await
             .expect("write VERSION");
         pre_verack
             .write_contents(
-                &rbitcoin_net::encode_v2_contents(NetworkMessage::Ping(1)).expect("encode ping"),
+                &rbitcoin_net::encode_v2_contents(
+                    &rbitcoin_net::codec::Wire::fake(),
+                    NetworkMessage::Ping(1),
+                )
+                .expect("encode ping"),
             )
             .await
             .expect("write ping prior to verack");
@@ -824,7 +834,7 @@ fn shared_regtest_pad_copy_isolation_and_filter_hwm() {
         let next = mine_regtest_block(tip_hash_of(q), time + 600, h + 1, vec![]);
         accept_and_connect_block(
             q,
-            &ChainParams::regtest(),
+            &ChainParams::fake(),
             Height(h + 1),
             &next,
             Milestone::NONE,
@@ -844,10 +854,8 @@ fn shared_regtest_pad_copy_isolation_and_filter_hwm() {
     let (q100b, _) = open_empty_regtest_snap(d100b.path().join("store"), EmptySnap::H100);
     let qf1 = open_padded_query(&df1);
     let qf2 = open_padded_query(&df2);
-    let (qs1, chain) =
-        open_mature_regtest_with_spend(ds1.path().join("store"), &ChainParams::regtest());
-    let (qs2, _) =
-        open_mature_regtest_with_spend(ds2.path().join("store"), &ChainParams::regtest());
+    let (qs1, chain) = open_mature_regtest_with_spend(ds1.path().join("store"));
+    let (qs2, _) = open_mature_regtest_with_spend(ds2.path().join("store"));
 
     let tip_100 = tip_hash_of(&q100b);
     let tip_f1 = tip_hash_of(&qf2);
@@ -1461,7 +1469,6 @@ fn attach_relay_mempool(node: &P2PNode, dir: &TempDir) {
 
 /// Outbound feeler: VERSION completes, then the session closes (no live follow).
 async fn pin_feeler_handshake_timeout_after_silence() {
-    use bitcoin::p2p::Magic;
     use tokio::net::TcpStream;
 
     let (listener, addr) = rbitcoin_net::testutil::bind_loopback().await;
@@ -1471,7 +1478,7 @@ async fn pin_feeler_handshake_timeout_after_silence() {
     match run_feeler_timed(
         Duration::from_millis(50),
         client,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         addr,
         peer,
         0,
@@ -1595,14 +1602,14 @@ impl RawInbound {
         use bitcoin::p2p::address::Address;
         use bitcoin::p2p::message::NetworkMessage;
         use bitcoin::p2p::message_network::VersionMessage;
-        use bitcoin::p2p::{Magic, ServiceFlags};
+        use bitcoin::p2p::ServiceFlags;
         use rbitcoin_net::v2::{open_v2, read_v2_frame, write_v2_msg};
 
         let stream = tokio::net::TcpStream::connect(node).await.ok()?;
         let addr = stream.local_addr().ok()?;
         let (mut reader, mut writer, _, _) = open_v2(
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             false,
             rbitcoin_net::CountersHandle::detached(),
         )
@@ -1619,18 +1626,28 @@ impl RawInbound {
             start_height: 0,
             relay,
         };
-        write_v2_msg(&mut writer, NetworkMessage::Version(version))
-            .await
-            .ok()?;
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut writer,
+            NetworkMessage::Version(version),
+        )
+        .await
+        .ok()?;
         loop {
-            let frame = read_v2_frame(&mut reader, Magic::REGTEST).await.ok()?;
+            let frame = read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake())
+                .await
+                .ok()?;
             if matches!(frame.decode().payload(), NetworkMessage::Verack) {
                 break;
             }
         }
-        write_v2_msg(&mut writer, NetworkMessage::Verack)
-            .await
-            .ok()?;
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut writer,
+            NetworkMessage::Verack,
+        )
+        .await
+        .ok()?;
         Some(Self {
             addr,
             reader,
@@ -1641,9 +1658,12 @@ impl RawInbound {
     /// True when the node closes this session within `limit`.
     async fn closed_within(&mut self, limit: Duration) -> bool {
         let drain = async {
-            while rbitcoin_net::v2::read_v2_frame(&mut self.reader, bitcoin::p2p::Magic::REGTEST)
-                .await
-                .is_ok()
+            while rbitcoin_net::v2::read_v2_frame(
+                &mut self.reader,
+                &rbitcoin_net::codec::Wire::fake(),
+            )
+            .await
+            .is_ok()
             {}
         };
         tokio::time::timeout(limit, drain).await.is_ok()
@@ -2783,7 +2803,7 @@ fn reorg_same_height_then_multi_block_branch() {
     use rbitcoin_net::{AcceptOutcome, ChainHub};
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let last_pad = params.coinbase_maturity() + 1;
     let (q, blocks) = rbitcoin_test::open_empty_regtest_snap(
         dir.path().join("store"),
@@ -3351,7 +3371,11 @@ const SILENT_AGENT: &str = "/rbitcoin:silent/";
 
 async fn next_ping(raw: &mut rbitcoin_net::V2PlainSession) -> u64 {
     use bitcoin::p2p::message::NetworkMessage;
-    let ping_id = rbitcoin_net::encode_v2_contents(NetworkMessage::Ping(0)).expect("encode")[0];
+    let ping_id = rbitcoin_net::encode_v2_contents(
+        &rbitcoin_net::codec::Wire::fake(),
+        NetworkMessage::Ping(0),
+    )
+    .expect("encode")[0];
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let c = raw.read_contents().await.expect("read");
@@ -3392,9 +3416,11 @@ async fn pong_first_ping_then_go_silent(node: &P2PNode) -> rbitcoin_net::V2Plain
         relay: true,
     };
     for msg in [NetworkMessage::Version(ver), NetworkMessage::Verack] {
-        raw.write_contents(&encode_v2_contents(msg).expect("encode"))
-            .await
-            .expect("write handshake");
+        raw.write_contents(
+            &encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), msg).expect("encode"),
+        )
+        .await
+        .expect("write handshake");
     }
     let row = || {
         node.peers
@@ -3403,7 +3429,10 @@ async fn pong_first_ping_then_go_silent(node: &P2PNode) -> rbitcoin_net::V2Plain
             .find(|p| p.subver == SILENT_AGENT)
             .expect("silent peer row")
     };
-    let pong = |n: u64| encode_v2_contents(NetworkMessage::Pong(n)).expect("encode");
+    let pong = |n: u64| {
+        encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), NetworkMessage::Pong(n))
+            .expect("encode")
+    };
 
     let nonce = next_ping(&mut raw).await;
     let laps = node.peers.heartbeat_laps();

@@ -9,6 +9,7 @@ mod end_of_ibd;
 mod integration_multinode;
 mod outbound_refill_journey;
 mod scenarios;
+mod sidechain_journey;
 mod trust_peer_waiver_journey;
 
 /// Admit as an unattributed relay through

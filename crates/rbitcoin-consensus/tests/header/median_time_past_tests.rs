@@ -15,8 +15,7 @@ fn max_target_bits_are_difficulty_one() {
     assert_eq!(difficulty_float(0x1d00_ffff), 1.0);
 }
 
-/// Block 32256 `nBits` (`0x1d00d86a`), the compact pinned by
-/// `mainnet_retarget_32256_matches_core_compact`.
+/// Bitcoin block 32256's `nBits`.
 #[test]
 fn mainnet_32256_difficulty_is_frozen() {
     assert_eq!(difficulty_float(0x1d00_d86a), 1.1828995343128408);
@@ -24,7 +23,7 @@ fn mainnet_32256_difficulty_is_frozen() {
 
 #[test]
 fn validate_header_on_parent_uses_the_caller_digest() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut header = rbitcoin_consensus::params::genesis_block(&params).header;
     header.version = Version::from_consensus(4);
     header.time = 1_700_000_000;
@@ -33,27 +32,16 @@ fn validate_header_on_parent_uses_the_caller_digest() {
     rbitcoin_consensus::grind_regtest_pow(&mut header);
     let hash = header.block_hash().to_byte_array();
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
-        validate_header_on_parent(&params, Height(1), &header, 0, 0, None, header.bits, hash)
-            .unwrap();
-        let err = validate_header_on_parent(
-            &params,
-            Height(1),
-            &header,
-            0,
-            0,
-            None,
-            header.bits,
-            [0xff; 32],
-        )
-        .unwrap_err();
+        validate_header_on_parent(&params, Height(1), &header, 0, header.bits, hash).unwrap();
+        let err =
+            validate_header_on_parent(&params, Height(1), &header, 0, header.bits, [0xff; 32])
+                .unwrap_err();
         assert!(matches!(err, ConsensusError::InvalidPow), "{err:?}");
         let err = validate_header_on_parent(
             &params,
             Height(1),
             &header,
             0,
-            0,
-            None,
             CompactTarget::from_consensus(0x1d00_ffff),
             hash,
         )
@@ -67,84 +55,17 @@ fn validate_header_on_parent_uses_the_caller_digest() {
 
 #[test]
 fn pow_hash_meets_target_meet_miss_and_limit() {
-    let rt = ChainParams::regtest();
+    let rt = ChainParams::fake();
     let easy = CompactTarget::from_consensus(rbitcoin_consensus::REGTEST_POW_BITS);
-    pow_hash_meets_target([0u8; 32], easy, rt.pow_limit).unwrap();
-    let mainnet_bits = CompactTarget::from_consensus(0x1d00_ffff);
-    let miss = pow_hash_meets_target([0xff; 32], mainnet_bits, Target::MAX_ATTAINABLE_MAINNET)
-        .unwrap_err();
+    pow_hash_meets_target([0u8; 32], easy, &rt).unwrap();
+    let hard = CompactTarget::from_consensus(0x1d00_ffff);
+    let miss = pow_hash_meets_target([0xff; 32], hard, &rt).unwrap_err();
     assert!(matches!(miss, ConsensusError::InvalidPow), "{miss:?}");
-    let err = pow_hash_meets_target([0u8; 32], easy, ChainParams::mainnet().pow_limit).unwrap_err();
+    let harder = ChainParams::new(rt.magic, hard, hard, rt.block_time, rt.sidechain.clone());
+    let err = pow_hash_meets_target([0u8; 32], easy, &harder).unwrap_err();
     assert!(
         matches!(err, ConsensusError::BadHeader(s) if s.contains("pow limit")),
         "{err:?}"
-    );
-}
-
-/// Mainnet block 32256 (`000000004f2886a170adb7204cb0c7a824217dd24d11a74423d564c4e0904967`).
-///
-/// Parent 32255 time `1262152739`, bits `0x1d00ffff`. Period start is
-/// height 30240, time `1261130161`. Timespan `1022578` is inside the
-/// clamp, so the compact is Core's `GetCompact` of that product:
-/// `0x1d00d86a`. The literal is not produced by calling the function
-/// under test.
-#[test]
-fn mainnet_retarget_32256_matches_core_compact() {
-    let params = ChainParams::mainnet();
-    let got = next_work_bits(
-        &params,
-        32_256,
-        CompactTarget::from_consensus(0x1d00_ffff),
-        1_262_152_739,
-        1_262_152_739,
-        Some(PeriodFirst {
-            time: 1_261_130_161,
-        }),
-        |_| None,
-    );
-    assert_eq!(got, Some(CompactTarget::from_consensus(0x1d00_d86a)));
-}
-
-/// Clamp and pow-limit cap, with expected compacts written as integers.
-///
-/// Core order: timespan clamped to `[target/4, target*4]` (1_209_600 is
-/// two weeks), `target * timespan / 1_209_600`, then cap at the pow
-/// limit, then `GetCompact`.
-///
-/// - Quarter floor from `0x1d00ffff` and a 1-second span. Clamped span is
-///   302_400. `0xffff << 208` * 302_400 / 1_209_600 compacts to
-///   `0x1c3fffc0`. Without the floor the compact is `0x1a0ddead`.
-/// - 4× ceiling from `0x1c1fffe0` (`0xffff << 205`) and a span one second
-///   past four periods. Clamped product compacts to `0x1c7fff80`, still
-///   under the pow limit. Without the ceiling the compact is `0x1c7fff81`.
-/// - Pow-limit cap from `0x1d007fff` (`0x7fff << 208`) and an exact 4×
-///   span. The product exceeds the limit. Compact is `0x1d00ffff`.
-///   Without the cap it is `0x1d01fffc`.
-#[test]
-fn retarget_clamps_timespan_and_caps_at_pow_limit() {
-    let params = ChainParams::mainnet();
-    let bits = |prev: u32, prev_time: u32, first: u32| {
-        next_work_bits(
-            &params,
-            2_016,
-            CompactTarget::from_consensus(prev),
-            prev_time,
-            prev_time,
-            Some(PeriodFirst { time: first }),
-            |_| None,
-        )
-    };
-    assert_eq!(
-        bits(0x1d00_ffff, 2, 1),
-        Some(CompactTarget::from_consensus(0x1c3f_ffc0))
-    );
-    assert_eq!(
-        bits(0x1c1f_ffe0, 4_838_402, 1),
-        Some(CompactTarget::from_consensus(0x1c7f_ff80))
-    );
-    assert_eq!(
-        bits(0x1d00_7fff, 4_838_401, 1),
-        Some(CompactTarget::from_consensus(0x1d00_ffff))
     );
 }
 
@@ -166,81 +87,8 @@ fn mtp_times_picks_middle_of_sorted() {
 }
 
 #[test]
-fn next_work_bits_walks_back_past_min_difficulty() {
-    let mut params = ChainParams::mainnet();
-    params.btc.allow_min_difficulty_blocks = true;
-    let limit = params.pow_limit.to_compact_lossy();
-    let full = CompactTarget::from_consensus(0x1d00_eeee);
-    assert_ne!(full, limit);
-    let prev_time = 1_000_000u32;
-    let walked = next_work_bits(
-        &params,
-        3,
-        limit,
-        prev_time,
-        prev_time + 100,
-        None,
-        |h| match h {
-            1 => Some(limit),
-            0 => Some(full),
-            _ => None,
-        },
-    )
-    .unwrap();
-    assert_eq!(walked, full);
-
-    let spacing = params.btc.pow_target_spacing;
-    let gap = next_work_bits(
-        &params,
-        3,
-        full,
-        prev_time,
-        prev_time + (spacing as u32) * 2 + 1,
-        None,
-        |_| None,
-    )
-    .unwrap();
-    assert_eq!(gap, limit);
-
-    let mainnet = ChainParams::mainnet();
-    let kept = next_work_bits(
-        &mainnet,
-        3,
-        full,
-        prev_time,
-        prev_time + (spacing as u32) * 2 + 1,
-        None,
-        |_| Some(limit),
-    )
-    .unwrap();
-    assert_eq!(kept, full);
-}
-
-/// Core regtest's min-difficulty walk stops at a multiple of 144, its period
-/// length, and takes the bits there. Harder bits below that height are not
-/// reached.
-#[test]
-fn regtest_min_difficulty_walk_stops_at_a_144_block_period_start() {
-    let params = ChainParams::regtest();
-    let limit = params.pow_limit.to_compact_lossy();
-    let harder = CompactTarget::from_consensus(0x200f_ffff);
-    let t = 1_000_000u32;
-    let walked = next_work_bits(&params, 146, limit, t, t + 1, None, |h| {
-        Some(if h < 144 { harder } else { limit })
-    })
-    .unwrap();
-    assert_eq!(walked, limit);
-    // Within one period the walk still reaches the harder bits.
-    let walked = next_work_bits(&params, 143, limit, t, t + 1, None, |h| {
-        Some(if h < 140 { harder } else { limit })
-    })
-    .unwrap();
-    assert_eq!(walked, harder);
-}
-
-#[test]
 fn check_header_rejects_without_a_store() {
-    let params = ChainParams::mainnet();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::params::genesis_block(&params);
     let mut bad = genesis.header;
     bad.nonce = bad.nonce.wrapping_add(1);
@@ -252,7 +100,6 @@ fn check_header_rejects_without_a_store() {
         None,
         &[],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(
@@ -276,7 +123,6 @@ fn check_header_rejects_without_a_store() {
         None,
         &[parent.time],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(matches!(missing, ConsensusError::BadPrev), "{missing:?}");
@@ -290,7 +136,6 @@ fn check_header_rejects_without_a_store() {
         Some(parent),
         &[parent.time],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(matches!(bad_prev, ConsensusError::BadPrev), "{bad_prev:?}");
@@ -305,7 +150,6 @@ fn check_header_rejects_without_a_store() {
         Some(parent),
         &[parent.time],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(
@@ -323,7 +167,6 @@ fn check_header_rejects_without_a_store() {
         Some(parent),
         &[parent.time],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(
@@ -331,7 +174,7 @@ fn check_header_rejects_without_a_store() {
         "{bits:?}"
     );
 
-    child.bits = parent.bits;
+    child.bits = params.initial_bits;
     let pow = check_header(
         &params,
         Height(1),
@@ -340,32 +183,29 @@ fn check_header_rejects_without_a_store() {
         Some(parent),
         &[parent.time],
         None,
-        |_| None,
     )
     .unwrap_err();
     assert!(matches!(pow, ConsensusError::InvalidPow), "{pow:?}");
 
-    let interval = params.difficulty_adjustment_interval();
     let retarget = check_header(
         &params,
-        Height(interval),
+        Height(3),
         &child,
         [0xff; 32],
         Some(parent),
         &[parent.time],
         None,
-        |_| Some(parent.bits),
     )
     .unwrap_err();
     assert!(
-        matches!(retarget, ConsensusError::BadHeader(s) if s.contains("missing retarget")),
+        matches!(retarget, ConsensusError::BadHeader(s) if s.contains("missing grandparent")),
         "{retarget:?}"
     );
 }
 
 #[test]
 fn check_header_returns_the_median_it_checked() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::params::genesis_block(&params);
     let genesis_mtp = check_header(
         &params,
@@ -375,13 +215,12 @@ fn check_header_returns_the_median_it_checked() {
         None,
         &[],
         None,
-        |_| None,
     )
     .unwrap();
     assert_eq!(genesis_mtp, 0);
 
     let parent_time = genesis.header.time;
-    let block = rbitcoin_consensus::regtest_pad::mine_empty_regtest(
+    let block = rbitcoin_consensus::fake_scruple::mine_empty_regtest(
         genesis.block_hash(),
         parent_time + 1,
         1,
@@ -399,7 +238,6 @@ fn check_header_returns_the_median_it_checked() {
         }),
         &times,
         None,
-        |_| None,
     )
     .unwrap();
     assert_eq!(
@@ -413,10 +251,10 @@ fn check_header_returns_the_median_it_checked() {
 /// locktime look non-final.
 #[test]
 fn waived_median_keeps_the_window() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::params::genesis_block(&params);
     let parent_time = genesis.header.time;
-    let mut block = rbitcoin_consensus::regtest_pad::mine_empty_regtest(
+    let mut block = rbitcoin_consensus::fake_scruple::mine_empty_regtest(
         genesis.block_hash(),
         parent_time + 1,
         1,
@@ -447,7 +285,6 @@ fn waived_median_keeps_the_window() {
         }),
         &[parent_time],
         None,
-        |_| None,
     )
     .expect("waived median still returns");
     assert_eq!(mtp, parent_time);
@@ -463,7 +300,7 @@ fn waived_median_keeps_the_window() {
 
 #[test]
 fn check_header_version_and_future_time_regtest() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut h = rbitcoin_consensus::params::genesis_block(&params).header;
     h.version = Version::from_consensus(1);
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
@@ -484,7 +321,7 @@ fn check_header_version_and_future_time_regtest() {
 
 #[test]
 fn h8_timestamp_exactly_two_hours_accepts_plus_one_rejects() {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let mut h = rbitcoin_consensus::params::genesis_block(&params).header;
     h.version = Version::from_consensus(4);
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
@@ -501,7 +338,7 @@ fn h8_timestamp_exactly_two_hours_accepts_plus_one_rejects() {
 
 #[test]
 fn h9_version_is_at_least_4_from_the_start() {
-    let mut h = rbitcoin_consensus::params::genesis_block(&ChainParams::mainnet()).header;
+    let mut h = rbitcoin_consensus::params::genesis_block(&ChainParams::fake()).header;
     rbitcoin_consensus::clock::with_now(1_700_000_000, || {
         h.time = 1_700_000_000;
         h.version = Version::from_consensus(3);
@@ -512,132 +349,30 @@ fn h9_version_is_at_least_4_from_the_start() {
     });
 }
 
-/// Pure next-work arithmetic over a scripted ancestry; no session reaches the
-/// 144 boundary without mining 144 blocks.
+/// The first two blocks have the initial bits. Then the time between the
+/// parent and its own parent decides.
 #[test]
-fn regtest_pow_overlay_follows_next_work() {
-    let mut params = ChainParams::regtest();
-    let limit = params.pow_limit.to_compact_lossy();
-    let overlay = CompactTarget::from_consensus(0x200f_ffff);
-    params
-        .apply_regtest_pow_bits(overlay.to_consensus())
-        .unwrap();
-    let plain = ChainParams::regtest();
-    let spacing = params.btc.pow_target_spacing as u32;
-    let t = 1_000_000u32;
-    let no_ancestors = |_: u32| None;
-
-    // Height 1 after genesis, and after a run of overlay blocks.
-    let at = |p: &ChainParams, h, prev, dt, first| {
-        next_work_bits(p, h, prev, t, t + dt, first, |_| Some(limit)).unwrap()
+fn next_work_follows_the_parents_solve_time() {
+    let fake = ChainParams::fake();
+    let initial = CompactTarget::from_consensus(0x1e0f_ffff);
+    let max = CompactTarget::from_consensus(0x1f7f_ffff);
+    let params = ChainParams::new(fake.magic, initial, max, 600, fake.sidechain);
+    let t = 1_000_000;
+    let next = |height, prev, solve_time: u32| {
+        let grandparent = params.grandparent_height(height).map(|_| t - solve_time);
+        next_work_bits(&params, height, prev, t, grandparent)
     };
-    assert_eq!(at(&params, 1, limit, 1, None), overlay);
-    assert_eq!(at(&params, 2, overlay, 1, None), overlay);
-    assert_eq!(at(&params, 1000, overlay, spacing, None), overlay);
-    // Without the overlay the bits are unchanged.
-    assert_eq!(at(&plain, 1, limit, 1, None), limit);
-
-    // 144 boundary: regtest does not retarget, so the parent bits stand.
-    // A pow-limit parent stays the pow limit, gap or not.
-    let first = Some(PeriodFirst { time: t - 5 });
-    assert_eq!(at(&params, 144, overlay, 1, first), overlay);
-    assert_eq!(at(&params, 144, limit, 1, first), limit);
-    assert_eq!(at(&params, 144, limit, 10 * spacing, first), limit);
-
-    // A hand-set field on mainnet does not replace the first period's bits.
-    let mut main = ChainParams::mainnet();
-    let main_limit = main.pow_limit.to_compact_lossy();
-    main.regtest_pow_bits_overlay = Some(overlay);
-    assert_eq!(at(&main, 1, main_limit, 1, None), main_limit);
-
-    // More than two spacings after the parent: the limit bits stay.
-    assert_eq!(at(&params, 5, overlay, 2 * spacing + 1, None), limit);
-    assert_eq!(at(&params, 5, overlay, 2 * spacing, None), overlay);
-    // The next normal block after that min-difficulty block is overlay again:
-    // the walk-back reaches genesis, whose limit bits are not a difficulty.
-    let walked = next_work_bits(&params, 6, limit, t, t + 1, None, |_| Some(limit)).unwrap();
-    assert_eq!(walked, overlay);
-    // The walk-back finds an overlay ancestor below the gap block.
-    let walked = next_work_bits(&params, 6, limit, t, t + 1, None, |h| {
-        Some(if h == 4 { overlay } else { limit })
-    })
-    .unwrap();
-    assert_eq!(walked, overlay);
-    assert!(next_work_bits(&params, 6, limit, t, t + 1, None, no_ancestors).is_none());
-
-    // A chain already carrying harder bits keeps them: unset or a new value
-    // only replaces pow-limit bits.
-    let mut other = ChainParams::regtest();
-    other.apply_regtest_pow_bits(0x1f7f_ffff).unwrap();
-    assert_eq!(at(&plain, 7, overlay, 1, None), overlay);
-    assert_eq!(at(&other, 7, overlay, 1, None), overlay);
-}
-
-/// The shortest regtest retarget period Core's clamp can carry is 4 s: its
-/// lower bound is `timespan / 4`, which is zero below that, and a period with
-/// no elapsed time would then retarget to a zero target. At 4 s such a period
-/// is the 4x step instead, and a target near zero stops at the floor.
-#[test]
-fn regtest_retarget_refuses_a_period_the_clamp_cannot_carry() {
-    let t = 1_000_000u32;
-    for (block_time, interval) in [(1, 2), (1, 3), (3, 1)] {
-        let mut short = ChainParams::regtest();
-        assert!(
-            short.apply_regtest_retarget(block_time, interval).is_err(),
-            "{block_time} s x {interval}"
-        );
-        assert_eq!(short.regtest_retarget, None);
+    assert_eq!(next(0, initial, 600), None);
+    for height in [1, 2] {
+        assert_eq!(next(height, max, 1), Some(initial));
     }
-    // At 4 s the hardest step is a quarter and the floor is target 4. A start
-    // target below it is refused. Repeated no-elapsed periods from target 4
-    // or 8 would round to 2 or 1 and then zero; they stop at the floor.
-    let mut tiny = ChainParams::regtest();
-    tiny.apply_regtest_pow_bits(0x0103_0000).unwrap();
-    assert!(tiny.apply_regtest_retarget(1, 4).is_err());
-    for start in [0x0104_0000, 0x0108_0000] {
-        let mut hard = ChainParams::regtest();
-        hard.apply_regtest_pow_bits(start).unwrap();
-        hard.apply_regtest_retarget(1, 4).unwrap();
-        let mut prev = CompactTarget::from_consensus(start);
-        for height in [8, 12, 16] {
-            let first = Some(PeriodFirst { time: t });
-            prev = next_work_bits(&hard, height, prev, t, t + 1, first, |_| None).unwrap();
-            assert_eq!(prev.to_consensus(), 0x0104_0000, "{start:#x} at {height}");
-        }
-    }
-
-    let mut params = ChainParams::regtest();
-    params.apply_regtest_pow_bits(0x1f00_ffff).unwrap();
-    params.apply_regtest_retarget(1, 4).unwrap();
-    let prev = CompactTarget::from_consensus(0x1f00_ffff);
-    // Height 8 is the second boundary, so it retargets; the whole period
-    // landed in one second, and one with a parent older than its first block.
-    for first_time in [t, t + 1] {
-        let first = Some(PeriodFirst { time: first_time });
-        let bits = next_work_bits(&params, 8, prev, t, t + 1, first, |_| None).unwrap();
-        assert_ne!(bits.to_consensus(), 0, "first at {first_time}");
-        let step = difficulty_float(bits.to_consensus()) / difficulty_float(prev.to_consensus());
-        assert!((step - 4.0).abs() < 0.01, "difficulty rose {step}x");
-    }
-}
-
-#[test]
-fn regtest_retarget_clamps_an_easy_base_and_a_tiny_result() {
-    let mut params = ChainParams::regtest();
-    params.apply_regtest_retarget(1, 4).unwrap();
-    let ret = params.regtest_retarget.unwrap();
-    let easy = params.pow_limit.to_compact_lossy();
-    assert!(Target::from_compact(easy) > ret.ceiling);
-    let t = 1_000_000u32;
-    let clamped = retarget_bits(&params, easy, t + 4, PeriodFirst { time: t });
-    assert!(Target::from_compact(clamped) <= ret.ceiling);
-    // Four times the target timespan is the retarget cap, so this easy base
-    // comes back as the ceiling compact.
-    let stretched = retarget_bits(&params, easy, t + 1_000, PeriodFirst { time: t });
-    assert_eq!(stretched, ret.ceiling.to_compact_lossy());
-
-    let floor_bits = ret.floor.to_compact_lossy();
-    let sunk = retarget_bits(&params, floor_bits, t, PeriodFirst { time: t + 100 });
-    assert!(Target::from_compact(sunk) >= ret.floor);
-    assert_ne!(sunk.to_consensus(), 0);
+    assert_eq!(next(3, initial, 600), Some(initial));
+    let (fast, slow) = (
+        next(3, initial, 1).unwrap(),
+        next(3, initial, 6_000).unwrap(),
+    );
+    assert!(Target::from_compact(fast) < Target::from_compact(initial));
+    assert!(Target::from_compact(slow) > Target::from_compact(initial));
+    assert_eq!(next(3, max, 6_000), Some(max));
+    assert_eq!(next_work_bits(&params, 3, initial, t, None), None);
 }

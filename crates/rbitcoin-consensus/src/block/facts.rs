@@ -271,18 +271,6 @@ pub fn reject_empty_confirm_batch(empty: bool) -> Result<(), ConsensusError> {
     }
 }
 
-pub fn require_retarget_first(
-    on_boundary: bool,
-    no_retarget: bool,
-    first: Option<crate::header::PeriodFirst>,
-) -> Result<Option<crate::header::PeriodFirst>, ConsensusError> {
-    if on_boundary && !no_retarget && first.is_none() {
-        Err(ConsensusError::BadHeader("missing retarget first header"))
-    } else {
-        Ok(first)
-    }
-}
-
 pub fn reject_confirm_batch(heights: &[u32]) -> Result<(), ConsensusError> {
     if heights.is_empty() {
         return Err(ConsensusError::BadBlock("empty confirm batch"));

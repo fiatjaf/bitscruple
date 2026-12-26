@@ -4,7 +4,7 @@ use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_esplora::EsploraListen;
 use rbitcoin_net::netaddr::ExternalEndpoint;
 use rbitcoin_primitives::{
-    Network, DEFAULT_ELECTRUM_PORT, DEFAULT_ESPLORA_PORT, DEFAULT_HEALTH_PORT,
+    DEFAULT_ELECTRUM_PORT, DEFAULT_ESPLORA_PORT, DEFAULT_HEALTH_PORT, P2P_PORT, RPC_PORT,
 };
 
 use rbitcoin_store::HeadScale;
@@ -16,6 +16,35 @@ use std::time::Duration;
 
 /// Default max concurrent inbound P2P sessions (same as net `DEFAULT_MAX_INBOUND`).
 pub const DEFAULT_MAX_INBOUND: u32 = rbitcoin_net::DEFAULT_MAX_INBOUND as u32;
+
+/// See [`NodeConfig::test_chain`].
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct TestChain(pub std::sync::Arc<ChainParams>);
+
+/// Seconds in a time like `30s`, `10m` or `600`, up to a day.
+fn parse_block_time(val: &str) -> Option<u32> {
+    let (number, unit) = match val.strip_suffix('m') {
+        Some(minutes) => (minutes, 60),
+        None => (val.strip_suffix('s').unwrap_or(val), 1),
+    };
+    let secs = number.parse::<u32>().ok()?.checked_mul(unit)?;
+    (1..=24 * 60 * 60).contains(&secs).then_some(secs)
+}
+
+impl PartialEq for TestChain {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for TestChain {}
+
+impl From<ChainParams> for TestChain {
+    fn from(params: ChainParams) -> Self {
+        Self(std::sync::Arc::new(params))
+    }
+}
 
 /// P2P bind: omitted flag (loopback default), `--listen=0` / `--no-listen`, or an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -98,7 +127,6 @@ pub struct ListenOpts {
     /// `--connect` names that are not a `NetAddr` (clearnet DNS, Warnet tanks).
     pub connect_dns: Vec<String>,
     pub seednodes: Vec<String>,
-    pub use_seeds: bool,
     pub max_outbound: u32,
     pub max_inbound: u32,
     pub max_inbound_explicit: bool,
@@ -141,7 +169,6 @@ impl Default for ListenOpts {
             connect: Vec::new(),
             connect_dns: Vec::new(),
             seednodes: Vec::new(),
-            use_seeds: true,
             max_outbound: 16,
             max_inbound: DEFAULT_MAX_INBOUND,
             max_inbound_explicit: false,
@@ -173,17 +200,6 @@ impl ListenOpts {
         self.onion_bind = None;
     }
 
-    /// `--only-net` leaves IPv4 or IPv6 reachable (an empty list leaves all).
-    pub fn clearnet_reachable(&self) -> bool {
-        self.only_net.is_empty()
-            || self.only_net.iter().any(|net| {
-                matches!(
-                    net,
-                    rbitcoin_net::OnlyNet::Ipv4 | rbitcoin_net::OnlyNet::Ipv6
-                )
-            })
-    }
-
     pub fn dialer(&self) -> rbitcoin_net::Dialer {
         rbitcoin_net::Dialer::with_proxies(self.proxy, self.onion, self.proxy_randomize)
     }
@@ -195,23 +211,20 @@ impl ListenOpts {
         }
     }
 
-    pub fn p2p_bind_addr(&self, network: Network) -> Option<SocketAddr> {
+    pub fn p2p_bind_addr(&self) -> Option<SocketAddr> {
         match self.p2p {
             P2pListen::Off => None,
             P2pListen::Auto if self.onion_bind.is_some() => None,
-            P2pListen::Auto => Some(SocketAddr::from((
-                [127, 0, 0, 1],
-                network.default_p2p_port(),
-            ))),
+            P2pListen::Auto => Some(SocketAddr::from(([127, 0, 0, 1], P2P_PORT))),
             P2pListen::Socket(a) => Some(a),
         }
     }
 
     /// Primary P2P bind, with a Tor-only listener as fallback.
-    pub fn start_p2p_bind(&self, network: Network) -> Option<SocketAddr> {
-        self.p2p_bind_addr(network)
+    pub fn start_p2p_bind(&self) -> Option<SocketAddr> {
+        self.p2p_bind_addr()
             .or(self.onion_bind)
-            .or_else(|| self.implicit_onion_bind(network))
+            .or_else(|| self.implicit_onion_bind())
     }
 
     fn esplora_tcp_bind(&self) -> Option<SocketAddr> {
@@ -222,12 +235,12 @@ impl ListenOpts {
     }
 
     #[doc(hidden)]
-    pub fn implicit_onion_bind(&self, network: Network) -> Option<SocketAddr> {
+    pub fn implicit_onion_bind(&self) -> Option<SocketAddr> {
         if !self.listen_onion || self.onion_bind.is_some() {
             return None;
         }
         let port = match self.p2p {
-            P2pListen::Auto => network.default_p2p_port() + 1,
+            P2pListen::Auto => P2P_PORT + 1,
             P2pListen::Socket(_) | P2pListen::Off => 0,
         };
         Some(SocketAddr::from(([127, 0, 0, 1], port)))
@@ -301,9 +314,9 @@ impl std::fmt::Debug for Sv2AuthoritySecret {
 /// JSON-RPC listen and auth.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RpcOpts {
-    /// TCP bind. Filled from `--rpc-listen` (optional ADDR uses network default port).
+    /// TCP bind. Filled from `--rpc-listen` (optional ADDR uses the default port).
     pub listen: Option<SocketAddr>,
-    /// `--rpc-listen` was set with no ADDR; resolve after `--network`.
+    /// `--rpc-listen` was set with no ADDR.
     pub listen_default: bool,
     /// Unix JSON-RPC socket (`--rpc`, `--rpc-listen`, or `--rpc-socket`).
     pub socket: bool,
@@ -358,6 +371,9 @@ impl Default for RpcOpts {
 /// `false` (off), `true`/`false` in any case.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NodeEnv {
+    /// See [`NodeConfig::test_chain`].
+    #[doc(hidden)]
+    pub test_chain: Option<TestChain>,
     /// `RBITCOIN_P2P_MAX_INBOUND`.
     pub p2p_max_inbound: Option<u32>,
     /// `RBITCOIN_BLOCK_QUEUE_BYTES`, else `RBITCOIN_BLOCK_QUEUE_GB` in GiB.
@@ -399,6 +415,7 @@ impl NodeEnv {
         let wait = var("RBITCOIN_RPC_WAIT_TIP_IDLE");
         let rpc_wait_received_blocks = wait.1.as_deref() == Some(OsStr::new("received"));
         Ok(Self {
+            test_chain: None,
             p2p_max_inbound: env_num(var("RBITCOIN_P2P_MAX_INBOUND"))?,
             bq_assign_stop_bytes: bq_bytes
                 .or(bq_gib.map(|g| g.saturating_mul(1 << 30)))
@@ -465,10 +482,15 @@ pub struct NodeConfig {
     pub mempool: MempoolOpts,
     pub rpc: RpcOpts,
     pub tor: TorControlOpts,
-    pub network: Network,
-    /// Scruple drivechain slot of the sidechain to run (`--slot`). `None` is
-    /// plain Bitcoin, which the binary only runs on regtest.
+    /// The chain to run in tests, instead of the one that `slot` and the
+    /// scruple node make.
+    #[doc(hidden)]
+    pub test_chain: Option<TestChain>,
+    /// Scruple drivechain slot of the sidechain to run (`--slot`).
     pub slot: Option<u8>,
+    /// Seconds between blocks that the difficulty aims at (`--block-time`).
+    /// Every node of a chain needs the same.
+    pub block_time: u32,
     /// `host:port` of the scruple node's RPC server (`--scruple-rpc`).
     pub scruple_rpc: Option<String>,
     /// The scruple node's data directory (`--scruple-dir`).
@@ -593,13 +615,6 @@ pub struct NodeConfig {
     pub asmap: Option<PathBuf>,
     /// `--ua-comment` fragments (BIP14 parens in subversion).
     pub uacomments: Vec<String>,
-    /// `--regtest-pow-bits` compact bits fixed for every regtest block >= 1, or
-    /// only through the first retarget height when regtest retargeting is on.
-    pub regtest_pow_bits: Option<u32>,
-    /// `--regtest-block-time` seconds per block that regtest retargets toward.
-    pub regtest_block_time: Option<u64>,
-    /// `--regtest-retarget-interval` blocks per regtest retarget period.
-    pub regtest_retarget_interval: Option<u32>,
     /// Do not evict/ban inbound (`--trusted`; Core functional `-whitelist=noban`).
     pub trusted: bool,
     /// Always announce inbound txs (`--always-relay`; Core `forcerelay`).
@@ -618,13 +633,8 @@ pub struct NodeConfig {
     pub alert_notify: Option<String>,
     /// `--min-chain-work` (32-byte BE work). `None` = no extra densify/relay floor.
     pub minimum_chain_work: Option<[u8; 32]>,
-    /// `--mock-time` at start (`None` = wall clock). Regtest only.
-    pub mock_time: Option<i64>,
     /// `--max-tip-age` seconds (`None` = 24h default on ChainHub).
     pub max_tip_age_secs: Option<u64>,
-    /// `--block-version` override of the generate and template version
-    /// (`None` = Core `ComputeBlockVersion`). Regtest only.
-    pub block_version: Option<i32>,
     /// `--block-min-tx-fee` as BTC/kvB text (`None` = default 1 sat/kvB).
     pub block_min_tx_fee_btc: Option<String>,
     /// BIP152 extra compact-block prefill (default **on**; `--prefill-compact=0` disables).
@@ -673,7 +683,7 @@ fn reject_trust_peer_listen(listen: &ListenOpts) -> Result<(), NodeError> {
             "trust-peer cannot be combined with --max-inbound greater than 0".into(),
         ));
     }
-    if listen.use_seeds || !listen.seednodes.is_empty() {
+    if !listen.seednodes.is_empty() {
         return Err(NodeError::Config(
             "trust-peer cannot be combined with --seed-node".into(),
         ));
@@ -692,8 +702,9 @@ impl Default for NodeConfig {
             mempool: MempoolOpts::default(),
             rpc: RpcOpts::default(),
             tor: TorControlOpts::default(),
-            network: Network::Mainnet,
+            test_chain: None,
             slot: None,
+            block_time: rbitcoin_consensus::sidechain::DEFAULT_BLOCK_TIME_SECS,
             scruple_rpc: None,
             scruple_dir: None,
             smoke: false,
@@ -746,9 +757,6 @@ impl Default for NodeConfig {
             api_log: None,
             asmap: None,
             uacomments: Vec::new(),
-            regtest_pow_bits: None,
-            regtest_block_time: None,
-            regtest_retarget_interval: None,
             trusted: false,
             always_relay: false,
             relay: false,
@@ -758,9 +766,7 @@ impl Default for NodeConfig {
             startup_notify: None,
             alert_notify: None,
             minimum_chain_work: None,
-            mock_time: None,
             max_tip_age_secs: None,
-            block_version: None,
             block_min_tx_fee_btc: None,
             prefill_compact: true,
             peer_mempool_sync: false,
@@ -797,8 +803,9 @@ impl NodeConfig {
         self
     }
 
-    pub fn with_network(mut self, network: Network) -> Self {
-        self.network = network;
+    #[doc(hidden)]
+    pub fn with_test_chain(mut self, chain: impl Into<TestChain>) -> Self {
+        self.test_chain = Some(chain.into());
         self
     }
 
@@ -905,73 +912,36 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// The scruple node and slot of the sidechain, if this is one.
-    pub fn scruple(&self) -> Result<Option<rbitcoin_scruple::Config>, NodeError> {
-        self.slot
-            .map(|slot| {
-                rbitcoin_scruple::Config::new(
-                    self.network,
-                    slot,
-                    self.scruple_rpc.clone(),
-                    self.scruple_dir.clone(),
-                )
-            })
-            .transpose()
-            .map_err(NodeError::Config)
+    /// Where the scruple node is.
+    pub fn scruple_node(&self) -> rbitcoin_scruple::ScrupleNode {
+        rbitcoin_scruple::ScrupleNode::new(self.scruple_rpc.clone(), self.scruple_dir.clone())
     }
 
     /// Bitcoin options that mean nothing on a sidechain, or would break it.
     fn validate_sidechain(&self) -> Result<(), NodeError> {
-        if self.scruple()?.is_none() {
-            if self.scruple_rpc.is_some() || self.scruple_dir.is_some() {
-                return Err(NodeError::Config(
-                    "scruple-rpc and scruple-dir require slot".into(),
-                ));
-            }
+        if self
+            .slot
+            .is_some_and(|slot| slot >= rbitcoin_scruple::SLOTS)
+        {
+            return Err(NodeError::Config(format!(
+                "slot must be less than {}",
+                rbitcoin_scruple::SLOTS
+            )));
+        }
+        if self.test_chain.is_some() {
             return Ok(());
         }
         let unsupported = [
             ("milestone", self.milestone_height != 0),
-            ("regtest-pow-bits", self.regtest_pow_bits.is_some()),
-            ("regtest-block-time", self.regtest_block_time.is_some()),
-            (
-                "regtest-retarget-interval",
-                self.regtest_retarget_interval.is_some(),
-            ),
             ("sv2-tp-listen", self.sv2_tp_listen.is_some()),
             ("esplora-block-template", self.esplora_block_template),
         ];
         match unsupported.iter().find(|(_, set)| *set) {
             Some((name, _)) => Err(NodeError::Config(format!(
-                "{name} cannot be combined with slot"
+                "{name} does not work on a merge-mined chain"
             ))),
             None => Ok(()),
         }
-    }
-
-    /// Compose immutable consensus parameters from operator configuration.
-    pub fn chain_params(&self) -> Result<ChainParams, NodeError> {
-        let mut params = ChainParams::for_network(self.network);
-        if let Some(scruple) = self.scruple()? {
-            return Ok(rbitcoin_scruple::chain_params(
-                params,
-                scruple.network,
-                scruple.slot,
-            ));
-        }
-        if let Some(bits) = self.regtest_pow_bits {
-            params
-                .apply_regtest_pow_bits(bits)
-                .map_err(|e| NodeError::Config(format!("regtest_pow_bits: {e}")))?;
-        }
-        if self.regtest_block_time.is_some() || self.regtest_retarget_interval.is_some() {
-            let block_time = self.regtest_block_time.unwrap_or(10 * 60);
-            let interval = self.regtest_retarget_interval.unwrap_or(2016);
-            params
-                .apply_regtest_retarget(block_time, interval)
-                .map_err(|e| NodeError::Config(format!("regtest retarget: {e}")))?;
-        }
-        Ok(params)
     }
 
     pub fn validate(&self) -> Result<(), NodeError> {
@@ -1001,23 +971,6 @@ impl NodeConfig {
         if self.listen.max_outbound == 0 {
             return Err(NodeError::Config("max-outbound must be >= 1".into()));
         }
-        // Core `BlockAssembler` reads `-blockversion` only on regtest
-        // (`MineBlocksOnDemand`) and ignores it elsewhere. Refusing keeps a
-        // leftover flag from silently stopping a miner's signals.
-        // Core applies startup `-mocktime` on any chain. Here it also fixes
-        // the peer and mempool clocks, which stops peer timers and drops a
-        // ban that has not expired on wall time, and `setmocktime` cannot
-        // move it off regtest.
-        let regtest_only = [
-            (self.block_version.is_some(), "block-version"),
-            (self.mock_time.is_some(), "mock-time"),
-        ];
-        if let Some((_, flag)) = regtest_only
-            .iter()
-            .find(|(set, _)| *set && self.network != Network::Regtest)
-        {
-            return Err(NodeError::Config(format!("{flag} is regtest only")));
-        }
         if self.metrics && self.listen.health.is_none() {
             return Err(NodeError::Config("--metrics needs --health-listen".into()));
         }
@@ -1045,13 +998,11 @@ impl NodeConfig {
     /// that can receive traffic from overlay forwarders.
     fn validate_v1_bind(&self) -> Result<(), NodeError> {
         let forwarded = [
-            ("--listen", self.listen.p2p_bind_addr(self.network)),
+            ("--listen", self.listen.p2p_bind_addr()),
             ("--listen=onion", self.listen.onion_bind),
             (
                 "--listen-onion",
-                self.listen
-                    .implicit_onion_bind(self.network)
-                    .filter(|a| a.port() != 0),
+                self.listen.implicit_onion_bind().filter(|a| a.port() != 0),
             ),
             ("--electrum-listen", self.listen.electrum),
             ("--esplora-listen", self.listen.esplora_tcp_bind()),
@@ -1124,7 +1075,6 @@ impl NodeConfig {
         }
         self.listen.reset_p2p_listeners(P2pListen::Off);
         self.listen.listen_onion = false;
-        self.listen.use_seeds = false;
         self.listen.max_inbound = 0;
         self.listen.seednodes.clear();
         Ok(())
@@ -1290,7 +1240,7 @@ impl NodeConfig {
     fn validate_fixed_tor_bind(&self) -> Result<(), NodeError> {
         let Some(tor) = self
             .listen
-            .implicit_onion_bind(self.network)
+            .implicit_onion_bind()
             .filter(|addr| addr.port() != 0)
         else {
             return Ok(());
@@ -1318,7 +1268,7 @@ impl NodeConfig {
                 IpAddr::V6(_) => false,
             };
             if overlaps {
-                let ordinary = SocketAddr::new(tor.ip(), self.network.default_p2p_port());
+                let ordinary = SocketAddr::new(tor.ip(), P2P_PORT);
                 return Err(NodeError::Config(format!(
                     "{flag} {addr} conflicts with the implicit Tor listener {tor}. Set --listen {ordinary} to keep ordinary P2P listening there and let the OS pick a free Tor port."
                 )));
@@ -1405,13 +1355,10 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// Fill `--rpc-listen` omitted ADDR from `--network`. Implies unix socket.
+    /// Fill `--rpc-listen` omitted ADDR. Implies unix socket.
     pub fn resolve_listen_defaults(&mut self) {
         if self.rpc.listen_default && self.rpc.listen.is_none() {
-            self.rpc.listen = Some(SocketAddr::from((
-                [127, 0, 0, 1],
-                self.network.default_rpc_port(),
-            )));
+            self.rpc.listen = Some(SocketAddr::from(([127, 0, 0, 1], RPC_PORT)));
         }
         if self.rpc.listen.is_some() {
             self.rpc.socket = true;
@@ -1540,11 +1487,6 @@ impl NodeConfig {
             let (key, val) = match line.split_once('=') {
                 Some((k, v)) => (k.trim(), v.trim()),
                 None => {
-                    // Boolean flags: `no_seeds=1` preferred; bare `regtest`.
-                    if line.eq_ignore_ascii_case("regtest") {
-                        self.network = Network::Regtest;
-                        continue;
-                    }
                     return Err(NodeError::Config(format!(
                         "conf {}:{}: expected key=value",
                         path.display(),
@@ -1593,15 +1535,18 @@ impl NodeConfig {
                 }
                 self.datadir.cold = Some(PathBuf::from(val));
             }
-            "network" => {
-                self.network = Network::parse(val)
-                    .map_err(|e| NodeError::Config(format!("conf network: {e}")))?;
-            }
             "slot" => {
                 self.slot = Some(
                     val.parse()
                         .map_err(|e| NodeError::Config(format!("conf slot: {e}")))?,
                 );
+            }
+            "block_time" => {
+                self.block_time = parse_block_time(val).ok_or_else(|| {
+                    NodeError::Config(format!(
+                        "conf block_time: {val:?} is not a time like 30s or 10m, from 1s to 1440m"
+                    ))
+                })?;
             }
             "scruple_rpc" => self.scruple_rpc = Some(val.to_string()),
             "scruple_dir" => self.scruple_dir = Some(PathBuf::from(val)),
@@ -2006,23 +1951,6 @@ impl NodeConfig {
                     rbitcoin_rpc::RpcCookiePerms::parse(val).map_err(NodeError::Config)?;
             }
             "ua_comment" => self.uacomments.push(val.to_string()),
-            "regtest_pow_bits" => {
-                self.regtest_pow_bits = Some(
-                    ChainParams::parse_regtest_pow_bits(val)
-                        .map_err(|e| NodeError::Config(format!("conf regtest_pow_bits: {e}")))?,
-                );
-            }
-            "regtest_block_time" => {
-                self.regtest_block_time = Some(
-                    val.parse()
-                        .map_err(|e| NodeError::Config(format!("conf regtest_block_time: {e}")))?,
-                );
-            }
-            "regtest_retarget_interval" => {
-                self.regtest_retarget_interval = Some(val.parse().map_err(|e| {
-                    NodeError::Config(format!("conf regtest_retarget_interval: {e}"))
-                })?);
-            }
             "persist_mempool" => self.mempool.persist = conf_bool("persist_mempool", val)?,
             "trusted" => self.trusted = conf_bool("trusted", val)?,
             "always_relay" => self.always_relay = conf_bool("always_relay", val)?,
@@ -2215,15 +2143,6 @@ impl NodeConfig {
             "metrics" => self.metrics = conf_bool("metrics", val)?,
             "rest" => self.rpc.rest = conf_bool("rest", val)?,
             "inhibit_suspend" => self.inhibit_suspend = conf_bool("inhibit_suspend", val)?,
-            "mock_time" => {
-                let n: i64 = val
-                    .parse()
-                    .map_err(|e| NodeError::Config(format!("conf mock_time: {e}")))?;
-                if n < 0 {
-                    return Err(NodeError::Config("conf mock_time must be >= 0".into()));
-                }
-                self.mock_time = Some(n);
-            }
             "check_blocks" => {
                 let n: i64 = val
                     .parse()
@@ -2239,12 +2158,6 @@ impl NodeConfig {
                 }
                 self.max_tip_age_secs = Some(n as u64);
             }
-            "block_version" => {
-                self.block_version = Some(
-                    val.parse()
-                        .map_err(|e| NodeError::Config(format!("conf block_version: {e}")))?,
-                );
-            }
             "block_min_tx_fee" => {
                 if val.is_empty() {
                     return Err(NodeError::Config(
@@ -2258,12 +2171,6 @@ impl NodeConfig {
             "alert_notify" => {
                 if !val.is_empty() {
                     self.alert_notify = Some(val.to_string());
-                }
-            }
-            "no_seeds" => self.listen.use_seeds = !conf_bool("no_seeds", val)?,
-            "regtest" => {
-                if conf_network_bool("regtest", val)? {
-                    self.network = Network::Regtest;
                 }
             }
             _ => return Ok(ConfApply::Unknown(key.to_string())),
@@ -2310,16 +2217,6 @@ pub fn parse_authority_sec(key: &str, val: &str) -> Result<Sv2AuthoritySecret, N
                 "conf {key}: want a secp256k1 secret key (64 hex or key-utils base58check)"
             ))
         })
-}
-
-/// The network key (`regtest=`): an empty value selects the network, as Core's
-/// `InterpretBool` reads it and 0.9.x read the four keys it had. Otherwise
-/// [`conf_bool`].
-fn conf_network_bool(key: &str, val: &str) -> Result<bool, NodeError> {
-    if val.is_empty() {
-        return Ok(true);
-    }
-    conf_bool(key, val)
 }
 
 fn conf_bool(key: &str, val: &str) -> Result<bool, NodeError> {

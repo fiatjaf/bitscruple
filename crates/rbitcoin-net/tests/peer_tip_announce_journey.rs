@@ -462,7 +462,9 @@ fn served_block_payload(p: PeerOut) -> Vec<u8> {
     match p {
         PeerOut::Encoded(bytes) => {
             assert_eq!(bytes.first().copied(), Some(2), "v2 block short id");
-            bytes[1..].to_vec()
+            // The proof after the block is empty.
+            assert_eq!(bytes.last(), Some(&0));
+            bytes[1..bytes.len() - 1].to_vec()
         }
         PeerOut::Served(NetworkMessage::Block(b)) => serialize(&b),
         other => panic!("expected served block, got {other:?}"),
@@ -1295,6 +1297,8 @@ async fn send_cmpct_raw_first_prefill(
     payload.extend_from_slice(raw);
     payload.push(0);
     payload.extend(bitcoin::consensus::serialize(&hsi.prefilled_txs[0].tx));
+    // No proof.
+    payload.push(0);
     let peers = rbitcoin_net::peers::PeerHub::new();
     let session = live_peer(&peers, 18631, 71, true);
     let (out_tx, mut out_rx) = peer_out_channel();
@@ -1304,7 +1308,7 @@ async fn send_cmpct_raw_first_prefill(
     }
     handle_peer_frame(
         FramedMessage {
-            magic: Magic::from(Network::Regtest),
+            wire: rbitcoin_net::codec::Wire::fake(),
             command: *b"cmpctblock\0\0",
             payload,
         },

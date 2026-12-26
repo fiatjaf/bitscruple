@@ -278,7 +278,7 @@ fn skeleton_miss_binds_only_what_tx_head_holds() {
     use rbitcoin_consensus::{ChainParams, Milestone};
     use rbitcoin_primitives::Height;
     let (_dir, q) = tmp_store();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     rbitcoin_query::accept_and_connect_block(
         &q,

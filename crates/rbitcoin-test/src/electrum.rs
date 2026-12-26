@@ -1,6 +1,5 @@
 //! Shared Electrum JSON-RPC line framing helpers for `rbitcoin-test` journeys.
 
-use rbitcoin_consensus::ChainParams;
 use rbitcoin_electrum::{run_electrum, ElectrumConfig, ElectrumHandle, TipNotify};
 use rbitcoin_net::MempoolHub;
 use rbitcoin_query::Query;
@@ -69,14 +68,13 @@ pub async fn electrum_rpc_once(addr: SocketAddr, method: &str, params: Value) ->
 /// Start an ephemeral Electrum listener for `q` and return a connected client stream.
 pub async fn start_electrum(
     q: Arc<Query>,
-    params: &ChainParams,
     mp: Option<Arc<MempoolHub>>,
     configure: impl FnOnce(&mut ElectrumConfig),
 ) -> (ElectrumHandle, broadcast::Sender<TipNotify>, TcpStream) {
     let (tip_tx, _) = broadcast::channel(8);
-    let mut cfg = ElectrumConfig::for_params(crate::listeners::any_port(), params);
+    let mut cfg = ElectrumConfig::new(crate::listeners::any_port());
     configure(&mut cfg);
-    let handle = run_electrum(cfg, q, params.clone(), tip_tx.clone(), mp)
+    let handle = run_electrum(cfg, q, tip_tx.clone(), mp)
         .await
         .expect("electrum listen");
     let stream = TcpStream::connect(handle.local_addr)

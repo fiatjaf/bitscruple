@@ -1,18 +1,15 @@
 //! The BIP 54 test vectors (`bip-0054/test_vectors` in bitcoin/bips, CC0).
 //!
-//! They are mainnet headers, blocks, and transactions, meant to be checked
-//! with the cleanup on from genesis. Mainnet parameters with
-//! `enforce_bip54` set are that chain.
-use bitcoin::block::{Block, Header};
+//! They are mainnet blocks and transactions, meant to be checked with the
+//! cleanup on from genesis. Its rules on the times of a difficulty period
+//! have no meaning here, so those vectors are missing.
+use bitcoin::block::Block;
 use bitcoin::consensus::encode::deserialize_hex;
-use bitcoin::hashes::Hash;
 use bitcoin::{Transaction, TxOut};
 use rbitcoin_consensus::block::{
     reject_bip54_sigops, reject_bip54_tx_size, validate_block_structure, SpendSigopRules,
     ValidationContext,
 };
-use rbitcoin_consensus::error::ConsensusError;
-use rbitcoin_consensus::header::{check_header, ParentHeader, PeriodFirst};
 use rbitcoin_consensus::milestone::Milestone;
 use rbitcoin_consensus::params::ChainParams;
 use rbitcoin_primitives::Height;
@@ -39,8 +36,8 @@ fn vectors(name: &str) -> Value {
     serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("json {path:?}: {e}"))
 }
 
-fn mainnet_with_bip54() -> ChainParams {
-    let mut params = ChainParams::mainnet();
+fn params_with_bip54() -> ChainParams {
+    let mut params = ChainParams::fake();
     params.enforce_bip54 = true;
     params
 }
@@ -60,102 +57,11 @@ fn verdict(case: &Value) -> (bool, &str) {
     )
 }
 
-/// Check `new` on top of `chain` (genesis first) the way confirm does. They
-/// are early mainnet headers, whose version is too low here.
-fn extend(
-    params: &ChainParams,
-    chain: &mut Vec<Header>,
-    new: &[Header],
-) -> Result<(), ConsensusError> {
-    let _guard = rbitcoin_consensus::TrustCollect::enter();
-    for header in new {
-        let height = chain.len() as u32;
-        let parent = chain.last().map(|p| ParentHeader {
-            hash: p.block_hash().to_byte_array(),
-            time: p.time,
-            bits: p.bits,
-        });
-        let times: Vec<u32> = chain[chain.len().saturating_sub(11)..]
-            .iter()
-            .map(|h| h.time)
-            .collect();
-        let first = params
-            .period_first_height(height)
-            .map(|h| PeriodFirst::of(&chain[h as usize]));
-        check_header(
-            params,
-            Height(height),
-            header,
-            header.block_hash().to_byte_array(),
-            parent,
-            &times,
-            first,
-            |h| chain.get(h as usize).map(|x| x.bits),
-        )?;
-        let faults = rbitcoin_consensus::drain_warnings();
-        if let Some((_, fault)) = faults
-            .into_iter()
-            .find(|(_, fault)| !matches!(fault, ConsensusError::BadVersion(1)))
-        {
-            return Err(fault);
-        }
-        chain.push(*header);
-    }
-    Ok(())
-}
-
-/// One node of `timestamps.json`: a run of headers, then either alternative
-/// continuations or the verdict for the whole chain. Returns the leaf count.
-fn walk_timestamps(
-    params: &ChainParams,
-    node: &Value,
-    mut chain: Vec<Header>,
-    plain: &ChainParams,
-) -> usize {
-    let headers: Vec<Header> = rows(&node["block_headers"]).iter().map(hex).collect();
-    let mut on_mainnet = chain.clone();
-    extend(plain, &mut on_mainnet, &headers).expect("every chain is valid without BIP 54");
-    let checked = extend(params, &mut chain, &headers);
-    let Some(extensions) = node.get("extensions") else {
-        let (valid, comment) = verdict(node);
-        match &checked {
-            Ok(()) => assert!(valid, "accepted: {comment}"),
-            Err(err) => {
-                assert!(!valid, "rejected with {err:?}: {comment}");
-                let reason = rbitcoin_consensus::block_reject_reason(err);
-                assert!(
-                    reason == "time-timewarp-attack" || reason == "time-negative-interval",
-                    "{reason}: {comment}"
-                );
-            }
-        }
-        return 1;
-    };
-    checked.expect("a shared prefix is valid");
-    rows(extensions)
-        .iter()
-        .map(|next| walk_timestamps(params, next, chain.clone(), plain))
-        .sum()
-}
-
-/// `timestamps.json`: mainnet header chains from genesis across two
-/// retargets, with the timewarp and Murch-Zawy bounds at their edges.
-#[test]
-fn bip54_timestamp_vectors() {
-    let leaves = walk_timestamps(
-        &mainnet_with_bip54(),
-        &vectors("timestamps.json.zst"),
-        Vec::new(),
-        &ChainParams::mainnet(),
-    );
-    assert_eq!(leaves, 9);
-}
-
 /// `coinbases.json`: five mainnet blocks from genesis; the last one's
 /// coinbase carries the `nLockTime` and `nSequence` under test.
 #[test]
 fn bip54_coinbase_vectors() {
-    let params = mainnet_with_bip54();
+    let params = params_with_bip54();
     let cases = vectors("coinbases.json");
     assert_eq!(rows(&cases).len(), 7);
     for case in rows(&cases) {
@@ -230,8 +136,8 @@ fn bip54_sigops_vectors() {
 /// prevout adds nothing to a BIP 54 count.
 #[test]
 fn bip54_rules_are_off_without_the_switch() {
-    let plain = ChainParams::mainnet();
-    let cleanup = mainnet_with_bip54();
+    let plain = ChainParams::fake();
+    let cleanup = params_with_bip54();
     let structure = |params: &ChainParams, block: &Block, height: u32| {
         validate_block_structure(
             block,

@@ -234,68 +234,10 @@ impl fmt::Display for Height {
     }
 }
 
-/// Network selection for the node process.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Network {
-    #[default]
-    Mainnet,
-    Regtest,
-}
-
-impl Network {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Network::Mainnet => "mainnet",
-            Network::Regtest => "regtest",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Network, ParseNetworkError> {
-        match s.to_ascii_lowercase().as_str() {
-            "main" | "mainnet" => Ok(Network::Mainnet),
-            "regtest" => Ok(Network::Regtest),
-            other => Err(ParseNetworkError {
-                input: other.to_string(),
-            }),
-        }
-    }
-
-    /// Core-matching P2P listen port.
-    pub fn default_p2p_port(self) -> u16 {
-        match self {
-            Network::Mainnet => 8333,
-            Network::Regtest => 18444,
-        }
-    }
-
-    /// Core-matching JSON-RPC TCP port.
-    pub fn default_rpc_port(self) -> u16 {
-        match self {
-            Network::Mainnet => 8332,
-            Network::Regtest => 18443,
-        }
-    }
-}
-
-impl fmt::Display for Network {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Unknown network name from CLI / config.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseNetworkError {
-    pub input: String,
-}
-
-impl fmt::Display for ParseNetworkError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown network `{}`", self.input)
-    }
-}
-
-impl std::error::Error for ParseNetworkError {}
+/// Default P2P listen port, Bitcoin's.
+pub const P2P_PORT: u16 = 8333;
+/// Default JSON-RPC TCP port, Bitcoin's.
+pub const RPC_PORT: u16 = 8332;
 
 /// Table kind identifiers stored in file headers ([`SCHEMA.md`](../../SCHEMA.md)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

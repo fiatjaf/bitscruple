@@ -15,7 +15,7 @@ pub use crate::http::DEFAULT_MIN_DRAIN_RATE as RPC_MIN_DRAIN_RATE;
 pub use crate::http::DEFAULT_REPLY_BYTES as REST_REPLY_BYTES;
 #[doc(hidden)]
 pub use crate::http::DEFAULT_REPLY_CHUNK as REST_REPLY_CHUNK;
-use crate::methods::{RpcContext, RpcRegtest};
+use crate::methods::RpcContext;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -44,7 +44,6 @@ use rbitcoin_log::info;
 #[cfg(unix)]
 use rbitcoin_log::warn;
 use rbitcoin_net::{BlockingRegion, MempoolHub};
-use rbitcoin_primitives::Network;
 use rbitcoin_query::{ApiSurface, StorePermit};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -138,7 +137,6 @@ pub struct RpcConfig {
     /// Socket mode 0660 (the process group may connect) instead of owner-only 0600.
     pub socket_shared: bool,
     pub datadir: PathBuf,
-    pub network: Network,
     /// Override token path (default `{datadir}/rpc.token`).
     pub token_path: Option<PathBuf>,
     /// Optional Core-format `username:password` file accepted as HTTP Basic on TCP.
@@ -221,7 +219,7 @@ pub fn work_queue_permits(configured: Option<usize>) -> usize {
 pub async fn run_rpc(
     config: RpcConfig,
     mempool: Arc<MempoolHub>,
-    regtest: Option<Arc<dyn RpcRegtest>>,
+    scruple: Option<Arc<rbitcoin_scruple::Node>>,
     peers: Arc<rbitcoin_net::PeerHub>,
     chain: Arc<rbitcoin_net::ChainHub>,
     addrman: Arc<std::sync::Mutex<rbitcoin_net::AddrMan>>,
@@ -247,14 +245,13 @@ pub async fn run_rpc(
     let ctx = Arc::new(RpcContext {
         query: Arc::clone(&chain.query),
         mempool,
-        network: config.network,
         start: Instant::now(),
         stop: Arc::clone(&stop),
         subversion: config.subversion.clone().unwrap_or_else(|| {
             rbitcoin_primitives::rbitcoin_subversion(env!("CARGO_PKG_VERSION"), &[] as &[&str])
                 .unwrap_or_else(|_| format!("/rbitcoin:{}/", env!("CARGO_PKG_VERSION")))
         }),
-        regtest,
+        scruple,
         peers,
         chain,
         addrman,

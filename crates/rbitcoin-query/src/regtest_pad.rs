@@ -22,8 +22,8 @@ pub fn pad_empty_from(
     let mut cbs = Vec::new();
     for h in from_h..=last {
         let time = tip_time + 600;
-        let bits = crate::expected_next_bits(query, params, Height(h), time)
-            .expect("pad parent is linked");
+        let bits =
+            crate::expected_next_bits(query, params, Height(h)).expect("pad parent is linked");
         let b = mine_regtest_paying_bits(
             tip,
             time,

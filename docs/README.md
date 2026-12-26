@@ -29,7 +29,7 @@ into `AGENTS.md`.
 
 [`sidechain.md`](./sidechain.md) owns everything that differs from upstream
 rbitcoin. The spec crosswalks, `external_findings/`, `consensus-tests.md`,
-`core-functional.md`, and the harnesses in `scripts/consensus-spec/` and
+`core-functional.md`, and the harnesses in
 `scripts/core-functional/` compare upstream with Bitcoin Core. What they say about
 testnets, signet, and activation heights isn't true of this fork, and those
 harnesses don't pass here.
@@ -55,7 +55,7 @@ harnesses don't pass here.
 | [`experimental-mainnet.md`](./experimental-mainnet.md) | Pointer. The runbook moved to `operator/mainnet.md`. |
 | [`sidechain.md`](./sidechain.md) | The scruple sidechain: running it, wallets, pegging in and out, mining, and every rule that differs from Bitcoin. |
 | [`rpc.md`](./rpc.md) | Core-class JSON-RPC subset. |
-| [`consensus-tests.md`](./consensus-tests.md) | Rules we own vs Core corpora, and the bitcoin-consensus-spec release gate. |
+| [`consensus-tests.md`](./consensus-tests.md) | Rules we own vs Core corpora. |
 | [`blvm-consensus-crosswalk.md`](./blvm-consensus-crosswalk.md) | BLVM register ids mapped to our code and tests. Gaps both ways stay there. |
 | [`core-functional.md`](./core-functional.md) | Core functional harness. |
 | [`overlay-functional.md`](./overlay-functional.md) | Private Tor / i2pd / cjdns mesh harness (labeled / nightly). |

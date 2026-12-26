@@ -923,12 +923,12 @@ pub fn stamp_check_header_link(
         } else {
             let expect_prev = pipeline.and_then(|p| p.parent_hash).unwrap_or([0u8; 32]);
             rbitcoin_consensus::block::reject_prev_link(&prev_bytes, &expect_prev)?;
-            pow_hash_meets_target(hash, header.bits, params.pow_limit)?;
+            pow_hash_meets_target(hash, header.bits, params)?;
         }
         return Ok(());
     }
     rbitcoin_consensus::block::reject_prev_link(&prev_bytes, &prev_meta_hash.unwrap_or([0u8; 32]))?;
-    pow_hash_meets_target(hash, header.bits, params.pow_limit)?;
+    pow_hash_meets_target(hash, header.bits, params)?;
     Ok(())
 }
 

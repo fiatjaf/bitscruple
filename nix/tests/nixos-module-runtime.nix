@@ -29,7 +29,7 @@ pkgs.testers.runNixOSTest {
         enable = true;
         package = fakePackage;
         dataDir = "/var/lib/rbitcoin-test";
-        network = "regtest";
+        slot = 1;
         p2p = {
           address = "127.0.0.1";
           port = 18445;
@@ -80,10 +80,10 @@ pkgs.testers.runNixOSTest {
     machine.succeed("grep -Fx -- '--datadir' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '--datadir-hdd' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '/var/lib/rbitcoin-test' /var/lib/rbitcoin-test/args")
-    machine.succeed("grep -Fx -- '--network' /var/lib/rbitcoin-test/args")
-    machine.succeed("grep -Fx -- 'regtest' /var/lib/rbitcoin-test/args")
+    machine.succeed("grep -Fx -- '--slot' /var/lib/rbitcoin-test/args")
+    machine.succeed("grep -Fx -- '1' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '127.0.0.1:18445' /var/lib/rbitcoin-test/args")
-    machine.succeed("grep -Fx -- '127.0.0.1:18443' /var/lib/rbitcoin-test/args")
+    machine.succeed("grep -Fx -- '127.0.0.1:8332' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '--max-outbound' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '4' /var/lib/rbitcoin-test/args")
     machine.succeed("grep -Fx -- '--tor-control' /var/lib/rbitcoin-test/args")

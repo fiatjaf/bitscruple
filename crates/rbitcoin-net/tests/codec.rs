@@ -1,19 +1,18 @@
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::consensus::serialize;
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use bitcoin::Network;
 use rbitcoin_net::codec::*;
 
-fn mainnet_magic() -> Magic {
-    Magic::from(Network::Bitcoin)
+fn fake_wire() -> rbitcoin_net::codec::Wire {
+    rbitcoin_net::codec::Wire::fake()
 }
 
 #[test]
 fn frame_decode_headers_block_and_command_validation() {
     // 1. Verack ignores checksum; command byte validation accepts null-padded digits.
     let frame = FramedMessage {
-        magic: mainnet_magic(),
+        wire: fake_wire(),
         command: *b"verack\0\0\0\0\0\0",
         payload: Vec::new(),
     };
@@ -36,12 +35,13 @@ fn frame_decode_headers_block_and_command_validation() {
     }
 
     // 2. Block hash from header matches full block; trailing bytes are ignored.
-    let magic = Magic::from(Network::Bitcoin);
+    let wire = fake_wire();
     let genesis = genesis_block(Network::Bitcoin);
     let want = genesis.block_hash();
-    let payload = serialize(&genesis);
+    let mut payload = serialize(&genesis);
+    payload.push(0);
     let full = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"block\0\0\0\0\0\0\0",
         payload,
     };
@@ -55,7 +55,7 @@ fn frame_decode_headers_block_and_command_validation() {
     assert_eq!(header.len(), 80);
     assert_eq!(
         FramedMessage {
-            magic,
+            wire: wire.clone(),
             command: *b"block\0\0\0\0\0\0\0",
             payload: header.clone(),
         }
@@ -65,7 +65,7 @@ fn frame_decode_headers_block_and_command_validation() {
     header.pop();
     assert_eq!(
         FramedMessage {
-            magic,
+            wire: wire.clone(),
             command: *b"block\0\0\0\0\0\0\0",
             payload: header,
         }
@@ -74,13 +74,14 @@ fn frame_decode_headers_block_and_command_validation() {
     );
 
     let regtest_genesis = rbitcoin_consensus::testutil::regtest_genesis();
-    let rg_payload = serialize(&regtest_genesis);
-    let rg_magic = Magic::from(Network::Regtest);
+    let mut rg_payload = serialize(&regtest_genesis);
+    rg_payload.push(0);
+    let rg_wire = rbitcoin_net::codec::Wire::fake();
     for extra in [&[][..], &[0u8][..], &[0u8; 6][..], &[0xffu8; 3][..]] {
         let mut p = rg_payload.clone();
         p.extend_from_slice(extra);
         let f = FramedMessage {
-            magic: rg_magic,
+            wire: rg_wire.clone(),
             command: *b"block\0\0\0\0\0\0\0",
             payload: p,
         };
@@ -103,7 +104,7 @@ fn check_headers_cap_and_ping_nonce() {
         v
     };
     let over = FramedMessage {
-        magic: mainnet_magic(),
+        wire: fake_wire(),
         command: *b"headers\0\0\0\0\0",
         payload: count_payload((MAX_HEADERS_RESULTS as u64) + 1),
     };
@@ -112,7 +113,7 @@ fn check_headers_cap_and_ping_nonce() {
         Err(NetError::MessageTooLarge(n)) if n == MAX_HEADERS_RESULTS + 1
     ));
     let at_cap = FramedMessage {
-        magic: mainnet_magic(),
+        wire: fake_wire(),
         command: *b"headers\0\0\0\0\0",
         payload: count_payload(MAX_HEADERS_RESULTS as u64),
     };
@@ -123,7 +124,7 @@ fn check_headers_cap_and_ping_nonce() {
     let nonce = 0x1122_3344_5566_7788u64;
     assert_eq!(
         FramedMessage {
-            magic: mainnet_magic(),
+            wire: fake_wire(),
             command: *b"ping\0\0\0\0\0\0\0\0",
             payload: nonce.to_le_bytes().to_vec(),
         }
@@ -132,7 +133,7 @@ fn check_headers_cap_and_ping_nonce() {
     );
     assert_eq!(
         FramedMessage {
-            magic: mainnet_magic(),
+            wire: fake_wire(),
             command: *b"ping\0\0\0\0\0\0\0\0",
             payload: vec![1, 2, 3],
         }
@@ -151,7 +152,7 @@ fn core_limits_documented() {
     let mut payload = vec![0xfd];
     payload.extend_from_slice(&50_001u16.to_le_bytes());
     let frame = FramedMessage {
-        magic: Magic::from(bitcoin::Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command: *b"inv\0\0\0\0\0\0\0\0\0",
         payload: payload.clone(),
     };
@@ -163,7 +164,7 @@ fn core_limits_documented() {
     at_cap.extend_from_slice(&50_000u16.to_le_bytes());
     at_cap.resize(at_cap.len() + 50_000 * 36, 0);
     let at_cap = FramedMessage {
-        magic: Magic::from(bitcoin::Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command: *b"inv\0\0\0\0\0\0\0\0\0",
         payload: at_cap,
     };
@@ -176,7 +177,7 @@ fn core_limits_documented() {
     );
     for command in [*b"getdata\0\0\0\0\0", *b"notfound\0\0\0\0"] {
         let over = FramedMessage {
-            magic: Magic::from(bitcoin::Network::Regtest),
+            wire: rbitcoin_net::codec::Wire::fake(),
             command,
             payload: payload.clone(),
         };
@@ -186,7 +187,7 @@ fn core_limits_documented() {
         }
     }
     let tx = FramedMessage {
-        magic: Magic::from(bitcoin::Network::Regtest),
+        wire: rbitcoin_net::codec::Wire::fake(),
         command: *b"tx\0\0\0\0\0\0\0\0\0\0",
         payload,
     };
@@ -198,8 +199,8 @@ fn core_limits_documented() {
         "a tx payload is not an inv count"
     );
     assert_eq!(MAX_HEADERS_RESULTS, 2_000);
-    assert_eq!(HEADER_WIRE_BYTES, 81);
-    assert_eq!(MAX_HEADERS_CONTENTS, 1 + 12 + 3 + 2_000 * 81);
+    assert_eq!(HEADER_WIRE_BYTES, 80 + 3 + 1_900);
+    assert_eq!(MAX_HEADERS_CONTENTS, 1 + 12 + 3 + 2_000 * 1_983);
     assert_eq!(MAX_LOCATOR_SZ, 101);
     assert_eq!(MAX_SUBVERSION_LENGTH, 256);
     // Stricter than rust-bitcoin's 5MB
@@ -210,11 +211,11 @@ fn core_limits_documented() {
 
 #[test]
 fn frame_helpers_ping_headers_notfound_and_encode_cost() {
-    let magic = mainnet_magic();
+    let wire = fake_wire();
     let nonce: u64 = 0x1122_3344_5566_7788;
     let payload = nonce.to_le_bytes().to_vec();
     let ping = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"ping\0\0\0\0\0\0\0\0",
         payload: payload.clone(),
     };
@@ -223,14 +224,14 @@ fn frame_helpers_ping_headers_notfound_and_encode_cost() {
     assert!(!ping.decode_is_cpu_heavy());
 
     let short = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"ping\0\0\0\0\0\0\0\0",
         payload: vec![1, 2, 3],
     };
     assert!(short.ping_nonce().is_none());
 
     let headers = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"headers\0\0\0\0\0",
         payload: vec![],
     };
@@ -239,7 +240,7 @@ fn frame_helpers_ping_headers_notfound_and_encode_cost() {
     assert!(headers.block_hash_from_header().is_none());
 
     let nf = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"notfound\0\0\0\0",
         payload: vec![],
     };
@@ -248,7 +249,7 @@ fn frame_helpers_ping_headers_notfound_and_encode_cost() {
 
     for cmd in [*b"inv\0\0\0\0\0\0\0\0\0", *b"getdata\0\0\0\0\0"] {
         let small = FramedMessage {
-            magic,
+            wire: wire.clone(),
             command: cmd,
             payload: vec![0u8; 1 + 64 * 36],
         };
@@ -257,7 +258,7 @@ fn frame_helpers_ping_headers_notfound_and_encode_cost() {
             "<=64 inv/getdata entries stay inline"
         );
         let large = FramedMessage {
-            magic,
+            wire: wire.clone(),
             command: cmd,
             payload: vec![0u8; 1 + 64 * 36 + 1],
         };
@@ -269,7 +270,7 @@ fn frame_helpers_ping_headers_notfound_and_encode_cost() {
 
     // Corrupt payload → Unknown path (not a panic).
     let bad = FramedMessage {
-        magic,
+        wire: wire.clone(),
         command: *b"block\0\0\0\0\0\0\0",
         payload: vec![0u8; 10],
     };
@@ -436,7 +437,7 @@ fn peer_frames_keep_rare_commands_and_feefilter_bounds() {
 
 fn frame(command: [u8; 12], payload: Vec<u8>) -> FramedMessage {
     FramedMessage {
-        magic: mainnet_magic(),
+        wire: fake_wire(),
         command,
         payload,
     }
@@ -558,6 +559,7 @@ fn short_witness_counts_and_walk_bounds() {
             payload.extend_from_slice(&[0, 0]);
             payload.extend_from_slice(&0u32.to_le_bytes());
         }
+        payload.push(0);
         assert!(matches!(
             frame(*b"cmpctblock\0\0", payload).try_decode().unwrap().payload(),
             NetworkMessage::CmpctBlock(c) if c.compact_block.prefilled_txs.len() == usize::from(prefills)
@@ -610,7 +612,7 @@ fn witness_tx_cmpctblock_and_blocktxn_still_decode() {
             }],
         },
     };
-    match frame(*b"cmpctblock\0\0", serialize(&compact))
+    match frame(*b"cmpctblock\0\0", [serialize(&compact), vec![0]].concat())
         .try_decode()
         .expect("cmpctblock")
         .payload()
@@ -637,7 +639,7 @@ fn witness_tx_cmpctblock_and_blocktxn_still_decode() {
         other => panic!("expected blocktxn, got {other:?}"),
     }
 
-    let block_payload = serialize(&genesis);
+    let block_payload = [serialize(&genesis), vec![0]].concat();
     match frame(*b"block\0\0\0\0\0\0\0", block_payload)
         .try_decode()
         .expect("genesis block")

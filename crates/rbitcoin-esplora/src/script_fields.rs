@@ -4,7 +4,6 @@
 //! extensions). Address is best-effort when the script is a standard pay-to form.
 
 use bitcoin::script::Script;
-use bitcoin::Network;
 use rbitcoin_rpc::methods::mine::TxoutType;
 
 /// Documented Esplora scriptpubkey / scriptsig projection fields.
@@ -18,12 +17,12 @@ pub struct EsploraScriptFields {
 }
 
 /// Project a scriptPubKey (or scriptSig) into Esplora JSON fields.
-pub fn esplora_script_fields(script: &[u8], network: Network) -> EsploraScriptFields {
+pub fn esplora_script_fields(script: &[u8]) -> EsploraScriptFields {
     let s = Script::from_bytes(script);
     let hex = rbitcoin_primitives::hex_encode(script);
     let asm = s.to_asm_string();
     let script_type = classify_script(s);
-    let address = rbitcoin_consensus::address::encode(s, network);
+    let address = rbitcoin_consensus::address::encode(s);
     EsploraScriptFields {
         hex,
         asm,

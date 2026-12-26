@@ -19,7 +19,7 @@ let
           package = fakePackage;
           dataDir = "/srv/rbitcoin";
           coldDataDir = "/srv/rbitcoin-cold";
-          network = "regtest";
+          slot = 1;
           logLevel = "debug";
           scripthashIndex = true;
           environment.RBITCOIN_IO = "uring";
@@ -48,10 +48,9 @@ let
           alwaysRelay = true;
           relay = true;
           netPermission = [ "noban@192.0.2.0/24" ];
-          netPermissionBind = [ "noban@127.0.0.1:18444" ];
+          netPermissionBind = [ "noban@127.0.0.1:8333" ];
           netPermissionRelay = false;
           netPermissionForceRelay = true;
-          blockVersion = 2;
           blockMinTxFee = "0.00001000";
           apiLog = "/srv/rbitcoin/api.jsonl";
           minChainWork = "01";
@@ -89,7 +88,6 @@ let
               "peer.example:8333"
             ];
             seedNodes = [ "seed.example" ];
-            noSeeds = true;
             externalIp = [ "203.0.113.5" ];
             peerTimeout = 60;
             discoverFromPeers = true;
@@ -153,7 +151,12 @@ let
     inherit (pkgs.stdenv.hostPlatform) system;
     modules = [
       module
-      { services.rbitcoin.enable = true; }
+      {
+        services.rbitcoin = {
+          enable = true;
+          slot = 1;
+        };
+      }
     ];
   };
   defaultCfg = defaultSystem.config.services.rbitcoin;
@@ -165,6 +168,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           electrum.maxSubs = 25000;
           electrum.maxSpSubs = 100;
           electrum.idleTimeout = 3600;
@@ -192,6 +196,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           rpc.socketPath = "/run/rbitcoin/rpc.sock";
           rpc.cookieFile = "/run/rbitcoin/rpc.cookie";
         };
@@ -207,6 +212,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           rpc.enable = true;
           rpc.cookieFile = "/var/lib/rbitcoin/.cookie";
         };
@@ -225,6 +231,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           rpc.enable = true;
           rpc.cookieFile = "/run/rbitcoin/rpc.cookie";
           rpc.cookiePerms = "group";
@@ -241,6 +248,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           rpc.enable = true;
           rpc.cookiePerms = "group";
         };
@@ -256,6 +264,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           metrics = true;
         };
       }
@@ -270,6 +279,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           health.enable = true;
           metrics = true;
         };
@@ -289,6 +299,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           rpc.enable = true;
           rpc.rest = true;
         };
@@ -305,6 +316,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           sv2.tp = {
             enable = true;
             authoritySecretFile = "${builtins.storeDir}/0000000000000000000000000000000-sv2-authority";
@@ -344,6 +356,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
         } // opts;
       }
     ];
@@ -356,12 +369,15 @@ let
       hiddenService = false;
     };
   };
-  regtestOpts = {
-    network = "regtest";
+  slotOpts = {
+    slot = 2;
+    blockTime = "30s";
+    scruple.rpc = "127.0.0.1:18332";
+    scruple.dir = "/var/lib/scruple";
     rpc.enable = true;
   };
-  regtestCfg = (moduleOnly regtestOpts).config.services.rbitcoin;
-  regtestExec = execOf regtestOpts;
+  slotCfg = (moduleOnly slotOpts).config.services.rbitcoin;
+  slotExec = execOf slotOpts;
   v1PortMsg = "services.rbitcoin.netPermissionBind v1 needs its own port, not the P2P, onion, Electrum, Esplora, RPC, health, or SV2 port";
   onionListenNeedsOnionMsg = "services.rbitcoin.p2p.onionListen requires p2p.listenOnion or an onion p2p.externalIp";
   onionListenAddrMsg = "services.rbitcoin.p2p.onionListen needs a specific IP and a nonzero port, as ADDR:PORT or [ADDR]:PORT";
@@ -443,6 +459,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           esplora = {
             enable = true;
             hiddenService = true;
@@ -459,6 +476,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           p2p.listenOnion = true;
         };
       }
@@ -483,6 +501,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           p2p.listenOnion = true;
         };
         services.tor = {
@@ -505,7 +524,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
-          network = "regtest";
+          slot = 1;
           p2p.openFirewall = true;
           netPermissionBind = [
             "noban@0.0.0.0:8334"
@@ -526,6 +545,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           dataDir = "/srv/rbitcoin";
           apiLog = "/var/log/rbitcoin/api.jsonl";
         };
@@ -608,6 +628,7 @@ let
           services.rbitcoin = {
             enable = true;
             package = fakePackage;
+            slot = 1;
           } // opts;
         }
       ];
@@ -615,14 +636,13 @@ let
   badSystem = moduleOnly;
 in
 assert defaultCfg.package == expectedPackage;
-assert defaultCfg.network == "mainnet";
+assert defaultCfg.blockTime == null;
 assert defaultCfg.p2p.port == 8333;
 assert defaultCfg.p2p.listen == true;
 assert defaultCfg.p2p.maxInbound == 200;
 assert defaultCfg.p2p.maxOutbound == null;
 assert defaultCfg.p2p.connect == [ ];
 assert defaultCfg.p2p.seedNodes == [ ];
-assert defaultCfg.p2p.noSeeds == false;
 assert defaultCfg.blockFilterIndex == false;
 assert defaultCfg.mempool.persist == true;
 assert defaultCfg.mempool.prefillCompact == true;
@@ -678,12 +698,12 @@ assert defaultCfg.sv2.tp.staleGrace == 10;
 assert defaultCfg.sv2.tp.feeDelta == 1000;
 assert defaultCfg.sv2.tp.templateInterval == 5;
 assert defaultCfg.sv2.tp.netgroupSessions == 4;
-assert cfg.services.rbitcoin.p2p.port == 18444;
-assert cfg.services.rbitcoin.rpc.port == 18443;
+assert cfg.services.rbitcoin.p2p.port == 8333;
+assert cfg.services.rbitcoin.rpc.port == 8332;
 assert
   builtins.sort builtins.lessThan cfg.networking.firewall.allowedTCPPorts == [
     3000
-    18444
+    8333
     18447
     50001
   ];
@@ -693,9 +713,9 @@ assert service.serviceConfig.Group == "rbitcoin";
 assert service.serviceConfig.KillSignal == "SIGTERM";
 assert builtins.match ".*--datadir /srv/rbitcoin.*" execStart != null;
 assert builtins.match ".*--datadir-cold /srv/rbitcoin-cold.*" execStart != null;
-assert builtins.match ".*--network regtest.*" execStart != null;
-assert builtins.match ".*--listen 127.0.0.1:18444.*" execStart != null;
-assert builtins.match ".*--rpc-listen 127.0.0.1:18443.*" execStart != null;
+assert builtins.match ".*--slot 1.*" execStart != null;
+assert builtins.match ".*--listen 127.0.0.1:8333.*" execStart != null;
+assert builtins.match ".*--rpc-listen 127.0.0.1:8332.*" execStart != null;
 assert builtins.match ".*--rest.*" execStart == null;
 assert builtins.match ".*--rest.*" restOnExec != null;
 assert builtins.match ".*--trust-peer.*" (
@@ -713,6 +733,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           trustPeer = "192.0.2.1:8333";
         };
       }
@@ -727,6 +748,7 @@ let
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           trustPeer = "192.0.2.1:8333";
           p2p.listen = true;
         };
@@ -750,6 +772,7 @@ assert builtins.match ".*--milestone 100.*" (
         services.rbitcoin = {
           enable = true;
           package = fakePackage;
+          slot = 1;
           milestone = 100;
         };
       }
@@ -813,7 +836,6 @@ assert builtins.match ".*--max-outbound 8.*" execStart != null;
 assert builtins.match ".*--connect 192.0.2.10:8333.*" execStart != null;
 assert builtins.match ".*--connect peer.example:8333.*" execStart != null;
 assert builtins.match ".*--seed-node seed.example.*" execStart != null;
-assert builtins.match ".*--no-seeds.*" execStart != null;
 assert builtins.match ".*--external-ip 203.0.113.5.*" execStart != null;
 assert builtins.match ".*--peer-timeout 60.*" execStart != null;
 assert builtins.match ".*--asmap /srv/rbitcoin/ip_asn.dat.*" execStart != null;
@@ -836,10 +858,9 @@ assert builtins.match ".*--trusted.*" execStart != null;
 assert builtins.match ".*--always-relay.*" execStart != null;
 assert builtins.match ".*--relay .*" execStart != null;
 assert builtins.match ".*--net-permission noban@192.0.2.0/24.*" execStart != null;
-assert builtins.match ".*--net-permission-bind noban@127.0.0.1:18444.*" execStart != null;
+assert builtins.match ".*--net-permission-bind noban@127.0.0.1:8333.*" execStart != null;
 assert builtins.match ".*--net-permission-relay=0.*" execStart != null;
 assert builtins.match ".*--net-permission-force-relay.*" execStart != null;
-assert builtins.match ".*--block-version 2.*" execStart != null;
 assert builtins.match ".*--block-min-tx-fee 0.00001000.*" execStart != null;
 assert builtins.match ".*--rpc-token-file /run/rbitcoin/rpc.token.*" execStart != null;
 assert builtins.match ".*--rpc-work-queue 32.*" execStart != null;
@@ -959,11 +980,11 @@ assert unixSystem.config.networking.firewall.allowedTCPPorts == [ ];
 assert unixSystem.config.systemd.tmpfiles.settings."10-rbitcoin"."/run/rbitcoin".d.mode == "0750";
 assert builtins.elem "/run/rbitcoin" unixSystem.config.systemd.services.rbitcoin.serviceConfig.ReadWritePaths;
 assert builtins.match ".*--esplora-onion.*" onionOffExec == null;
-assert regtestCfg.p2p.port == 18444;
-assert regtestCfg.rpc.port == 18443;
-assert builtins.match ".*--network regtest( .*|$)" regtestExec != null;
-assert builtins.match ".*--listen 0\\.0\\.0\\.0:18444( .*|$)" regtestExec != null;
-assert builtins.match ".*--rpc-listen 127\\.0\\.0\\.1:18443( .*|$)" regtestExec != null;
+assert slotCfg.p2p.port == 8333;
+assert slotCfg.rpc.port == 8332;
+assert builtins.match ".*--slot 2 --block-time 30s --scruple-rpc 127\\.0\\.0\\.1:18332 --scruple-dir /var/lib/scruple( .*|$)" slotExec != null;
+assert builtins.match ".*--listen 0\\.0\\.0\\.0:8333( .*|$)" slotExec != null;
+assert builtins.match ".*--rpc-listen 127\\.0\\.0\\.1:8332( .*|$)" slotExec != null;
 assert rbitcoinFailures (moduleOnly {
   silentPaymentIndex = true;
   pruneSeqSigWit = true;
@@ -1184,7 +1205,7 @@ assert builtins.elem trustSeedMsg (failedAssertions (badSystem {
 }));
 assert builtins.elem bindNeedsListenMsg (failedAssertions (badSystem {
   p2p.listen = false;
-  netPermissionBind = [ "noban@127.0.0.1:18444" ];
+  netPermissionBind = [ "noban@127.0.0.1:8333" ];
 }));
 assert builtins.elem bindTrustMsg (failedAssertions (badSystem {
   trustPeer = "192.0.2.1:8333";
@@ -1248,7 +1269,7 @@ assert builtins.elem coldSysMsg (failedAssertions (badSystem { coldDataDir = "/v
 assert !builtins.elem coldSysMsg (failedAssertions (badSystem { coldDataDir = "/srv/rbitcoin-cold"; }));
 assert cfg.systemd.tmpfiles.settings."10-rbitcoin"."/srv/rbitcoin".d.mode == "0700";
 assert builtins.match ".*--check-blocks 4294967296.*" (execOf { checkBlocks = 4294967296; }) != null;
-assert builtins.elem 18444 bindFwSystem.config.networking.firewall.allowedTCPPorts;
+assert builtins.elem 8333 bindFwSystem.config.networking.firewall.allowedTCPPorts;
 assert builtins.elem 8334 bindFwSystem.config.networking.firewall.allowedTCPPorts;
 assert builtins.elem 9444 bindFwSystem.config.networking.firewall.allowedTCPPorts;
 # A v1 listener is plaintext P2P for a local indexer; openFirewall leaves it closed.

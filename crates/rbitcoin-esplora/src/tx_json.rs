@@ -2,7 +2,7 @@
 
 use crate::script_fields::esplora_script_fields;
 use bitcoin::hashes::Hash;
-use bitcoin::{Network, Transaction, Txid};
+use bitcoin::{Transaction, Txid};
 use rbitcoin_net::MempoolHub;
 pub use rbitcoin_net::{pool_settle, require_settled};
 
@@ -240,7 +240,6 @@ pub fn utxo_list_body(
 pub fn history_items_to_tx_json(
     query: &Query,
     items: &[ScriptHashHistoryItem],
-    network: Network,
     view: &ChainView,
 ) -> Result<Vec<Value>, QueryError> {
     let mut out = Vec::with_capacity(items.len());
@@ -248,7 +247,7 @@ pub fn history_items_to_tx_json(
         if item.tx_fk.is_null() {
             continue;
         }
-        out.push(build_tx_json(query, item.tx_fk, network, Some(view))?);
+        out.push(build_tx_json(query, item.tx_fk, Some(view))?);
     }
     Ok(out)
 }
@@ -267,38 +266,24 @@ fn status_for(query: &Query, tx_fk: Fk, view: Option<&ChainView>) -> Result<Valu
 pub fn build_tx_json(
     query: &Query,
     tx_fk: Fk,
-    network: Network,
     view: Option<&ChainView>,
 ) -> Result<Value, QueryError> {
     let (wire, stored_txid, parents) = match query.reconstruct_tx_with_inputs(tx_fk) {
         Ok(v) => v,
         Err(rbitcoin_store::StoreError::Pruned { .. }) => {
-            return build_tx_json_pruned(query, tx_fk, network, view);
+            return build_tx_json_pruned(query, tx_fk, view);
         }
         Err(e) => return Err(e),
     };
     let status = status_for(query, tx_fk, view)?;
-    tx_json_from_wire(
-        query,
-        &wire,
-        network,
-        status,
-        &parents,
-        stored_txid,
-        None,
-        None,
-    )
+    tx_json_from_wire(query, &wire, status, &parents, stored_txid, None, None)
 }
 
 /// Parent txid and vout from `input.body`, and `prevout` (`null` for a
 /// coinbase or an output the store does not hold). No scriptSig, witness,
 /// or sequence.
 #[doc(hidden)]
-pub fn pruned_vin(
-    query: &Query,
-    tx_fk: Fk,
-    network: Network,
-) -> Result<Option<Vec<Value>>, QueryError> {
+pub fn pruned_vin(query: &Query, tx_fk: Fk) -> Result<Option<Vec<Value>>, QueryError> {
     let Some(edges) = query.store().input_edges(tx_fk)? else {
         return Ok(None);
     };
@@ -320,7 +305,7 @@ pub fn pruned_vin(
             .ok()
             .and_then(|(_meta, outs)| {
                 outs.get(edge.vout as usize)
-                    .map(|o| vout_fields(&o.script, o.value, network))
+                    .map(|o| vout_fields(&o.script, o.value))
             })
             .unwrap_or(Value::Null);
         vin.push(json!({
@@ -337,7 +322,6 @@ pub fn pruned_vin(
 pub fn build_tx_json_pruned(
     query: &Query,
     tx_fk: Fk,
-    network: Network,
     view: Option<&ChainView>,
 ) -> Result<Value, QueryError> {
     let (tx, outs) = query.store().get_tx_meta_and_outputs(tx_fk)?;
@@ -345,7 +329,7 @@ pub fn build_tx_json_pruned(
     let status = status_for(query, tx_fk, view)?;
     let vout: Vec<Value> = outs
         .iter()
-        .map(|o| vout_fields(&o.script, o.value, network))
+        .map(|o| vout_fields(&o.script, o.value))
         .collect();
     let mut obj = json!({
         "txid": block_hash_hex(&txid),
@@ -355,7 +339,7 @@ pub fn build_tx_json_pruned(
         "status": status,
         "pruned": true,
     });
-    if let Some(vin) = pruned_vin(query, tx_fk, network)? {
+    if let Some(vin) = pruned_vin(query, tx_fk)? {
         obj["vin"] = json!(vin);
     }
     if let Some(row) = query.txstat_row(tx_fk)? {
@@ -372,25 +356,16 @@ pub fn build_tx_json_pruned(
 pub fn build_tx_json_from_tx(
     query: &Query,
     tx: &Transaction,
-    network: Network,
     fee: Option<i64>,
     mempool: Option<&MempoolHub>,
 ) -> Result<Value, QueryError> {
-    build_tx_json_from_tx_with_status(
-        query,
-        tx,
-        network,
-        json!({ "confirmed": false }),
-        fee,
-        mempool,
-    )
+    build_tx_json_from_tx_with_status(query, tx, json!({ "confirmed": false }), fee, mempool)
 }
 
 /// Wire tx JSON with a caller-supplied `status` (archived reconstruct).
 pub fn build_tx_json_from_tx_with_status(
     query: &Query,
     tx: &Transaction,
-    network: Network,
     status: Value,
     fee: Option<i64>,
     mempool: Option<&MempoolHub>,
@@ -398,7 +373,6 @@ pub fn build_tx_json_from_tx_with_status(
     tx_json_from_wire(
         query,
         tx,
-        network,
         status,
         &[],
         tx.compute_txid().to_byte_array(),
@@ -412,7 +386,6 @@ pub fn build_tx_json_from_tx_with_status(
 pub fn tx_json_from_wire(
     query: &Query,
     wire: &Transaction,
-    network: Network,
     status: Value,
     stored_inputs: &[InputParent],
     txid_bytes: [u8; 32],
@@ -422,7 +395,7 @@ pub fn tx_json_from_wire(
     let mut vin = Vec::with_capacity(wire.input.len());
     let mut fee_in: Option<i64> = Some(0);
     let mut prev_spks: Vec<Vec<u8>> = Vec::with_capacity(wire.input.len());
-    let mut prevouts = prevouts_json(query, stored_inputs, wire, network, mempool)?;
+    let mut prevouts = prevouts_json(query, stored_inputs, wire, mempool)?;
     for (i, tin) in wire.input.iter().enumerate() {
         let is_coinbase = tin.previous_output.is_null();
         let mut vin_obj = json!({
@@ -441,7 +414,7 @@ pub fn tx_json_from_wire(
         });
 
         let ss = tin.script_sig.as_bytes();
-        let ss_f = esplora_script_fields(ss, network);
+        let ss_f = esplora_script_fields(ss);
         vin_obj["scriptsig"] = Value::String(ss_f.hex);
         vin_obj["scriptsig_asm"] = Value::String(ss_f.asm);
 
@@ -483,7 +456,7 @@ pub fn tx_json_from_wire(
     for tout in &wire.output {
         let val = tout.value.to_sat() as i64;
         out_sum = out_sum.saturating_add(val);
-        let spk_f = esplora_script_fields(tout.script_pubkey.as_bytes(), network);
+        let spk_f = esplora_script_fields(tout.script_pubkey.as_bytes());
         let mut o = json!({
             "scriptpubkey": spk_f.hex,
             "scriptpubkey_asm": spk_f.asm,
@@ -530,20 +503,19 @@ pub fn prevout_json(
     stored_inputs: &[InputParent],
     idx: usize,
     tin: &bitcoin::TxIn,
-    network: Network,
     mempool: Option<&MempoolHub>,
 ) -> Result<Option<(Value, u64, Vec<u8>)>, QueryError> {
     if let Some(inp) = stored_inputs.get(idx) {
         if !inp.create_fk().is_null() {
             if let Ok(out) = query.tx_output_at_fk(inp.create_fk(), inp.prev_index()) {
-                return Ok(Some(prevout_value(out.script, out.value, network)));
+                return Ok(Some(prevout_value(out.script, out.value)));
             }
         }
     }
     let prev_txid = tin.previous_output.txid.to_byte_array();
     if let Some(pfk) = query.tx_fk_by_txid(&prev_txid)? {
         if let Ok(out) = query.tx_output_at_fk(pfk, tin.previous_output.vout) {
-            return Ok(Some(prevout_value(out.script, out.value, network)));
+            return Ok(Some(prevout_value(out.script, out.value)));
         }
     }
     if let Some(prev) = mempool.and_then(|m| m.get_tx(&tin.previous_output.txid)) {
@@ -551,7 +523,6 @@ pub fn prevout_json(
             return Ok(Some(prevout_value(
                 o.script_pubkey.as_bytes().to_vec(),
                 o.value.to_sat(),
-                network,
             )));
         }
     }
@@ -571,7 +542,6 @@ fn prevouts_json(
     query: &Query,
     stored_inputs: &[InputParent],
     wire: &Transaction,
-    network: Network,
     mempool: Option<&MempoolHub>,
 ) -> Result<Vec<Option<PrevoutJson>>, QueryError> {
     let mut outs = ParentOutputs::default();
@@ -619,19 +589,18 @@ fn prevouts_json(
     let mut out: Vec<Option<PrevoutJson>> = vec![None; wire.input.len()];
     for (i, _) in wire.input.iter().enumerate().filter(|(_, t)| spends(t)) {
         if let Some(rec) = stored(i).and_then(|(fk, vout)| outs.get(fk, vout)) {
-            out[i] = Some(prevout_value(rec.script.clone(), rec.value, network));
+            out[i] = Some(prevout_value(rec.script.clone(), rec.value));
         }
     }
     for (i, pfk) in by_txid {
         let prev = wire.input[i].previous_output;
         if let Some(rec) = pfk.and_then(|pfk| outs.get(pfk, prev.vout)) {
-            out[i] = Some(prevout_value(rec.script.clone(), rec.value, network));
+            out[i] = Some(prevout_value(rec.script.clone(), rec.value));
         } else if let Some(tx) = mempool.and_then(|m| m.get_tx(&prev.txid)) {
             if let Some(o) = tx.output.get(prev.vout as usize) {
                 out[i] = Some(prevout_value(
                     o.script_pubkey.as_bytes().to_vec(),
                     o.value.to_sat(),
-                    network,
                 ));
             }
         }
@@ -695,14 +664,14 @@ impl ParentOutputs {
     }
 }
 
-fn prevout_value(script: Vec<u8>, value: u64, network: Network) -> (Value, u64, Vec<u8>) {
-    let json = vout_fields(&script, value, network);
+fn prevout_value(script: Vec<u8>, value: u64) -> (Value, u64, Vec<u8>) {
+    let json = vout_fields(&script, value);
     (json, value, script)
 }
 
 #[doc(hidden)]
-pub fn vout_fields(script: &[u8], value: u64, network: Network) -> Value {
-    let f = esplora_script_fields(script, network);
+pub fn vout_fields(script: &[u8], value: u64) -> Value {
+    let f = esplora_script_fields(script);
     let mut o = json!({
         "scriptpubkey": f.hex,
         "scriptpubkey_asm": f.asm,

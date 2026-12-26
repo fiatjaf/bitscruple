@@ -41,7 +41,7 @@ async fn peer_catchup_compact_reorg() {
     use bitcoin::script::ScriptBuf;
     use bitcoin::transaction::Version as TxVersion;
     use bitcoin::{
-        CompactTarget, OutPoint, Sequence, Target, Transaction, TxIn, TxMerkleNode, Witness,
+        CompactTarget, OutPoint, Sequence, Transaction, TxIn, TxMerkleNode, Witness,
     };
     use rbitcoin_primitives::Height;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -119,13 +119,7 @@ async fn peer_catchup_compact_reorg() {
             txdata: vec![coinbase(height, 0x01)],
         };
         rbitcoin_consensus::testutil::seal_merkle(&mut block);
-        let target = Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         block
     };
     let private = mine(gen, 1_300_000_100, 1);
@@ -612,7 +606,7 @@ async fn catchup_reorg_and_drain(
     use bitcoin::script::ScriptBuf;
     use bitcoin::transaction::Version as TxVersion;
     use bitcoin::{
-        CompactTarget, OutPoint, Sequence, Target, Transaction, TxIn, TxMerkleNode,
+        CompactTarget, OutPoint, Sequence, Transaction, TxIn, TxMerkleNode,
         Witness,
     };
     use std::time::{Duration, Instant};
@@ -933,13 +927,7 @@ async fn catchup_reorg_and_drain(
         txdata: vec![coinbase(1, 0x07)],
     };
     rbitcoin_consensus::testutil::seal_merkle(&mut orphan);
-    let target = Target::from_compact(bits);
-    for nonce in 0..u32::MAX {
-        orphan.header.nonce = nonce;
-        if orphan.header.validate_pow(target).is_ok() {
-            break;
-        }
-    }
+    rbitcoin_consensus::grind_regtest_pow(&mut orphan.header);
     let (miss_tx, mut miss_rx) = peer_out_channel();
     let mut miss_follow = PeerFollowState::new();
     miss_follow

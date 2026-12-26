@@ -70,7 +70,7 @@ async fn read_self_announcement(stream: TcpStream) -> (V2PlainSession, Vec<NetAd
             .unwrap();
     let addresses = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let frame = read_v2_frame(&mut peer.reader, Magic::REGTEST)
+            let frame = read_v2_frame(&mut peer.reader, &rbitcoin_net::codec::Wire::fake())
                 .await
                 .unwrap();
             if let NetworkMessage::AddrV2(rows) = frame.decode().into_payload() {
@@ -91,7 +91,7 @@ async fn tor_automatic_listener_reports_an_occupied_backend() {
     let env = require_env();
     let dir = TempDir::new().unwrap();
     let rpc = ephemeral_addr();
-    let ordinary_port = Network::Regtest.default_p2p_port();
+    let ordinary_port = rbitcoin_primitives::P2P_PORT;
     let ordinary = SocketAddr::from(([127, 0, 0, 1], ordinary_port));
     let backend = SocketAddr::from(([127, 0, 0, 1], ordinary_port + 1));
     let _occupied = tokio::net::TcpListener::bind(backend)
@@ -505,7 +505,13 @@ async fn cjdns_tun_two_node() {
         flags: BloomFlags::None,
     };
     probe
-        .write_contents(&encode_v2_contents(NetworkMessage::FilterLoad(bloom)).unwrap())
+        .write_contents(
+            &encode_v2_contents(
+                &rbitcoin_net::codec::Wire::fake(),
+                NetworkMessage::FilterLoad(bloom),
+            )
+            .unwrap(),
+        )
         .await
         .expect("write filterload");
     wait_jsonrpc(
@@ -782,9 +788,11 @@ async fn cjdns_handshake(bind: Ipv6Addr, to: SocketAddr, agent: &str) -> V2Plain
         relay: true,
     };
     for msg in [NetworkMessage::Version(ver), NetworkMessage::Verack] {
-        raw.write_contents(&encode_v2_contents(msg).expect("encode"))
-            .await
-            .expect("write handshake");
+        raw.write_contents(
+            &encode_v2_contents(&rbitcoin_net::codec::Wire::fake(), msg).expect("encode"),
+        )
+        .await
+        .expect("write handshake");
     }
     raw
 }

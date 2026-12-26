@@ -501,7 +501,6 @@ pub fn getutxos(ctx: &RpcContext, fmt: RestFmt, param: &str) -> Result<RestReply
         }
         Err(chain::UtxoLookupError::Rpc(e)) => return Err(rpc_to_rest(e)),
     };
-    let net = rpc_btc_network(ctx.network);
     let mut bitmap = String::with_capacity(batch.coins.len());
     let mut utxos = Vec::new();
     for coin in batch.coins {
@@ -513,7 +512,7 @@ pub fn getutxos(ctx: &RpcContext, fmt: RestFmt, param: &str) -> Result<RestReply
         utxos.push(json!({
             "height": coin.height.unwrap_or(MEMPOOL_HEIGHT),
             "value": sat_btc_json(coin.value as i64),
-            "scriptPubKey": script_pubkey_json(&coin.script, net),
+            "scriptPubKey": script_pubkey_json(&coin.script),
         }));
     }
     Ok(json_body(json!({

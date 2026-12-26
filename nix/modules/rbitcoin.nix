@@ -19,16 +19,6 @@ let
 
   cfg = config.services.rbitcoin;
 
-  p2pPorts = {
-    mainnet = 8333;
-    regtest = 18444;
-  };
-
-  rpcPorts = {
-    mainnet = 8332;
-    regtest = 18443;
-  };
-
   socket =
     address: port:
     if lib.hasInfix ":" address && !lib.hasPrefix "[" address then
@@ -328,9 +318,15 @@ let
     "${cfg.package}/bin/rbitcoin-node"
     "--datadir"
     cfg.dataDir
-    "--network"
-    cfg.network
+    "--slot"
+    (toString cfg.slot)
   ]
+  ++ optional (cfg.blockTime != null) "--block-time"
+  ++ optional (cfg.blockTime != null) cfg.blockTime
+  ++ optional (cfg.scruple.rpc != null) "--scruple-rpc"
+  ++ optional (cfg.scruple.rpc != null) cfg.scruple.rpc
+  ++ optional (cfg.scruple.dir != null) "--scruple-dir"
+  ++ optional (cfg.scruple.dir != null) cfg.scruple.dir
   ++ (
     if cfg.p2p.listen then
       [
@@ -355,7 +351,6 @@ let
   ++ optional (cfg.p2p.maxOutbound != null) (toString cfg.p2p.maxOutbound)
   ++ lib.concatMap (a: [ "--connect" a ]) cfg.p2p.connect
   ++ lib.concatMap (a: [ "--seed-node" a ]) cfg.p2p.seedNodes
-  ++ optional cfg.p2p.noSeeds "--no-seeds"
   ++ lib.concatMap (a: [ "--external-ip" a ]) cfg.p2p.externalIp
   ++ optional (cfg.p2p.peerTimeout != null) "--peer-timeout"
   ++ optional (cfg.p2p.peerTimeout != null) (toString cfg.p2p.peerTimeout)
@@ -488,8 +483,6 @@ let
   ++ lib.concatMap (a: [ "--wallet-trusted-proxy" a ]) cfg.walletTrustedProxies
   ++ optional (!cfg.netPermissionRelay) "--net-permission-relay=0"
   ++ optional cfg.netPermissionForceRelay "--net-permission-force-relay"
-  ++ optional (cfg.blockVersion != null) "--block-version"
-  ++ optional (cfg.blockVersion != null) (toString cfg.blockVersion)
   ++ optional (cfg.blockMinTxFee != null) "--block-min-tx-fee"
   ++ optional (cfg.blockMinTxFee != null) cfg.blockMinTxFee
   ++ optional (cfg.apiLog != null) "--api-log"
@@ -606,13 +599,33 @@ in
       description = "Group under which the node runs.";
     };
 
-    network = mkOption {
-      type = types.enum [
-        "mainnet"
-        "regtest"
-      ];
-      default = "mainnet";
-      description = "Bitcoin network to join.";
+    slot = mkOption {
+      type = types.ints.between 0 255;
+      example = 1;
+      description = "Pass `--slot`: the drivechain slot on scruple of the sidechain to run.";
+    };
+
+    blockTime = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "30s";
+      description = "Pass `--block-time`: how often blocks should come. Every node of a chain needs the same. Null means 10 minutes.";
+    };
+
+    scruple = {
+      rpc = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "127.0.0.1:18332";
+        description = "Pass `--scruple-rpc`: `host:port` of the scruple node's RPC server. Null is one on this computer.";
+      };
+
+      dir = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/var/lib/scruple";
+        description = "Pass `--scruple-dir`: the scruple node's data directory. The service user has to be able to read the RPC cookie in it.";
+      };
     };
 
     logLevel = mkOption {
@@ -891,12 +904,6 @@ in
       '';
     };
 
-    blockVersion = mkOption {
-      type = types.nullOr (types.ints.between (-2147483648) 2147483647);
-      default = null;
-      description = "Pass `--block-version` for the generate and template version overlay. Regtest only: the node refuses it on other networks. Null omits the flag.";
-    };
-
     blockMinTxFee = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -1078,7 +1085,7 @@ in
 
       port = mkOption {
         type = types.port;
-        default = p2pPorts.${cfg.network};
+        default = 8333;
         description = "Bitcoin P2P listen port.";
       };
 
@@ -1120,12 +1127,6 @@ in
         default = [ ];
         example = [ "seed.example.com" ];
         description = "Repeatable `--seed-node` hosts. Refused together with `trustPeer`.";
-      };
-
-      noSeeds = mkOption {
-        type = types.bool;
-        default = false;
-        description = "Pass `--no-seeds`.";
       };
 
       externalIp = mkOption {
@@ -1229,7 +1230,7 @@ in
 
       port = mkOption {
         type = types.port;
-        default = rpcPorts.${cfg.network};
+        default = 8332;
         description = "JSON-RPC listen port.";
       };
 

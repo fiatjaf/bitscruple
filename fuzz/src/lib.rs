@@ -399,7 +399,7 @@ pub fn spawn_bitcoind_p2p(
 
 pub fn regtest_genesis_time() -> i64 {
     i64::from(
-        rbitcoin_consensus::genesis_block(&rbitcoin_consensus::ChainParams::regtest())
+        rbitcoin_consensus::genesis_block(&rbitcoin_consensus::ChainParams::fake())
             .header
             .time,
     )
@@ -524,7 +524,7 @@ pub fn open_diff_hub(
     });
     let hub = rbitcoin_net::ChainHub::new(
         q,
-        ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
     );
     hub.ensure_genesis()

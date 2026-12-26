@@ -3,60 +3,32 @@ use super::descriptor::{bare_multisig, infer_descriptor, p2pk_key};
 use super::*;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::hashes::Hash;
-use bitcoin::key::PublicKey;
-use bitcoin::script::Builder;
-use bitcoin::{Block, BlockHash, Network as BtcNetwork, ScriptBuf, Transaction, Txid};
+use bitcoin::{Block, BlockHash, ScriptBuf, Transaction};
 use rbitcoin_consensus::address;
 use rbitcoin_net::Selected;
-use rbitcoin_primitives::{Height, Network};
+use rbitcoin_primitives::Height;
 
 use serde_json::{json, Value};
-use std::str::FromStr;
 #[cfg(debug_assertions)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub fn require_regtest(ctx: &RpcContext, method: &str) -> Result<(), Value> {
-    if ctx.network != Network::Regtest {
-        return Err(rpc_error(ERR_MISC, format!("{method} is regtest only")));
-    }
-    Ok(())
-}
-
-pub fn require_regtest_miner<'a>(
-    ctx: &'a RpcContext,
-    method: &str,
-) -> Result<&'a dyn RpcRegtest, Value> {
-    super::sidechain::refuse_bitcoin_mining()?;
-    require_regtest(ctx, method)?;
-    ctx.regtest
-        .as_deref()
-        .ok_or_else(|| rpc_error(ERR_MISC, format!("{method} requires a live chain hub")))
-}
-
-pub fn rpc_btc_network(n: Network) -> BtcNetwork {
-    match n {
-        Network::Mainnet => BtcNetwork::Bitcoin,
-        Network::Regtest => BtcNetwork::Regtest,
-    }
-}
-
 /// Core `ScriptToUniv` with `hex`.
-pub fn script_pubkey_json(script: &bitcoin::Script, network: BtcNetwork) -> Value {
-    let mut obj = script_json(script, network);
+pub fn script_pubkey_json(script: &bitcoin::Script) -> Value {
+    let mut obj = script_json(script);
     obj["hex"] = json!(rbitcoin_primitives::hex_encode(script.as_bytes()));
     obj
 }
 
 /// Core `ScriptToUniv` without `hex`, as `decodescript` prints its input.
-pub fn script_json(script: &bitcoin::Script, network: BtcNetwork) -> Value {
+pub fn script_json(script: &bitcoin::Script) -> Value {
     let mut obj = json!({
         "asm": script_asm(script, SighashAsm::Hex),
         "type": TxoutType::of(script).name(),
-        "desc": infer_descriptor(script, network),
+        "desc": infer_descriptor(script),
     });
-    if let Some(addr) = address::encode(script, network) {
+    if let Some(addr) = address::encode(script) {
         obj["address"] = json!(addr);
     }
     obj
@@ -135,8 +107,8 @@ pub fn is_p2anchor(script: &bitcoin::Script) -> bool {
     b == rbitcoin_primitives::P2A_SCRIPT
 }
 
-pub fn decode_output_script(ctx: &RpcContext, s: &str) -> Result<ScriptBuf, Value> {
-    match parse_address(s, rpc_btc_network(ctx.network)) {
+pub fn decode_output_script(s: &str) -> Result<ScriptBuf, Value> {
+    match parse_address(s) {
         Ok(script) => return Ok(script),
         Err(address::AddressError::WrongNetwork) => {
             return Err(rpc_error(ERR_INVALID_ADDRESS_OR_KEY, "Invalid address"));
@@ -168,385 +140,11 @@ pub fn mempool_block_txs(ctx: &RpcContext) -> Vec<(Arc<Transaction>, Selected)> 
     mempool_block_txs_for(&ctx.chain, &ctx.mempool)
 }
 
-pub async fn generate_with_mempool_async(
-    ctx: &RpcContext,
-    nblocks: u32,
-    script: ScriptBuf,
-) -> Result<Value, Value> {
-    let chain = Arc::clone(&ctx.chain);
-    if nblocks == 0 {
-        return Ok(hashes_json(&[]));
-    }
-    let mined = if matches!(ctx.pool_listing(), PoolListing::Downloading) {
-        chain
-            .generate_to_script_for_rpc_async(nblocks, script, Vec::new(), true)
-            .await
-    } else {
-        chain.generate_pool_for_rpc_async(nblocks, script).await
-    };
-    let hashes = mined.map_err(|e| generate_error(&submit_reject_reason(&e)))?;
-    Ok(hashes_json(&hashes))
-}
-
-pub async fn generate_async(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
-    params.reject_unknown(&["nblocks", "maxtries"])?;
-    if params.get(0, "nblocks").is_none() {
-        return Err(rpc_error(ERR_METHOD_NOT_FOUND, GENERATE_REPLACED));
-    }
-    let _miner = require_regtest_miner(ctx, "generate")?;
-    let nblocks = generate_count(params, "nblocks")?;
-    let _maxtries = params.opt_u64(1, "maxtries")?;
-    let script = ScriptBuf::from_bytes(vec![rbitcoin_primitives::OP_TRUE]);
-    generate_with_mempool_async(ctx, nblocks, script).await
-}
-
-pub async fn generatetoaddress_async(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
-    params.reject_unknown(&["nblocks", "address", "maxtries"])?;
-    let _miner = require_regtest_miner(ctx, "generatetoaddress")?;
-    let nblocks = generate_count(params, "nblocks")?;
-    let addr = params.req_str(1, "address")?;
-    let _maxtries = params.opt_u64(2, "maxtries")?;
-    let script = decode_output_script(ctx, addr)?;
-    generate_with_mempool_async(ctx, nblocks, script).await
-}
-
-pub async fn generatetodescriptor_async(
-    ctx: &RpcContext,
-    params: &RpcParams,
-) -> Result<Value, Value> {
-    params.reject_unknown(&["num_blocks", "descriptor", "maxtries"])?;
-    let _miner = require_regtest_miner(ctx, "generatetodescriptor")?;
-    let nblocks = generate_count(params, "num_blocks")?;
-    let desc = params.req_str(1, "descriptor")?;
-    let _maxtries = params.opt_u64(2, "maxtries")?;
-    let script = parse_output_descriptor(ctx, desc)?;
-    generate_with_mempool_async(ctx, nblocks, script).await
-}
-
-pub async fn generateblock_async(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
-    params.reject_unknown(&["output", "transactions", "submit"])?;
-    let miner_name = "generateblock";
-    let _miner = require_regtest_miner(ctx, miner_name)?;
-    let output = params.req_str(0, "output")?.to_string();
-    let script = parse_generateblock_output(ctx, &output)?;
-    let submit = params.opt_bool(2, "submit")?.unwrap_or(true);
-    let tx_params = params.get(1, "transactions").cloned();
-    let mempool = Arc::clone(&ctx.mempool);
-    let chain = Arc::clone(&ctx.chain);
-    let extra = rbitcoin_net::off_pool(move || -> Result<Vec<Transaction>, Value> {
-        let Some(v) = tx_params else {
-            return Err(rpc_error(ERR_INVALID_PARAMS, "transactions required"));
-        };
-        let Some(arr) = v.as_array() else {
-            return Err(rpc_error(ERR_INVALID_PARAMS, "transactions must be an array"));
-        };
-        let mut extra = Vec::new();
-        for v in arr {
-            let s = v.as_str().ok_or_else(|| {
-                rpc_error(ERR_INVALID_PARAMS, "transactions entries must be hex or txid")
-            })?;
-            // Core: 64-hex → Txid::FromHex first; miss → not in mempool (-5).
-            if s.len() == 64 {
-                if let Ok(tid) = parse_hash32_display(s) {
-                    let txid = Txid::from_byte_array(tid);
-                    if let Some(tx) = mempool.get_tx(&txid) {
-                        extra.push(tx);
-                        continue;
-                    }
-                    return Err(rpc_error(
-                        ERR_INVALID_ADDRESS_OR_KEY,
-                        format!("Transaction {s} not in mempool."),
-                    ));
-                }
-            }
-            match decode_tx_hex(s) {
-                Some(tx) => extra.push(tx),
-                None => {
-                    return Err(rpc_error(
-                        ERR_DESERIALIZATION,
-                        format!(
-                            "Transaction decode failed for {s}. Make sure the tx has at least one input."
-                        ),
-                    ));
-                }
-            }
-        }
-        Ok(extra)
-    })
-    .await?;
-    // Core assembles an empty block (`use_mempool = false`) before it adds
-    // the given transactions. A rejected list returns above and must not
-    // replace the last assembly.
-    chain.note_block_assembled(0, 0);
-    if !submit {
-        let block = rbitcoin_net::off_pool_budgeted(move || {
-            chain
-                .assemble_block_to_script(script, extra)
-                .map_err(|e| generateblock_validity_error(&submit_reject_reason(&e)))
-        })
-        .await?;
-        return Ok(json!({
-            "hash": block.block_hash().to_string(),
-            "hex": serialize_hex(&block),
-        }));
-    }
-    let extra_for_err = extra.clone();
-    let hashes = chain
-        .generate_to_script_for_rpc_async(1, script, extra, false)
-        .await
-        .map_err(|e| {
-            generateblock_missing_input_error(&submit_reject_reason(&e), &extra_for_err)
-        })?;
-    let hash = hashes
-        .first()
-        .ok_or_else(|| rpc_error(ERR_MISC, "generateblock produced no block"))?;
-    Ok(json!({ "hash": hash.to_string() }))
-}
-
-/// Core reads the count with `getInt<int>`, and `generateBlocks` mines
-/// nothing for a count at or below zero.
-fn generate_count(params: &RpcParams, name: &str) -> Result<u32, Value> {
-    Ok(params.req_core_int::<i32>(0, name)?.max(0) as u32)
-}
-
-/// Core `generateblock` after `TestBlockValidity`: `-25 TestBlockValidity failed: <reason>`.
-///
-/// A single submitted transaction whose inputs are not coins names that
-/// transaction. Core's `CheckTxInputs` clause is the functional proxy's,
-/// not this message.
-#[doc(hidden)]
-fn generateblock_missing_input_error(e: &str, extra: &[Transaction]) -> Value {
-    let s = e.strip_prefix("consensus: ").unwrap_or(e);
-    if extra.len() == 1 && s.contains("bad-txns-inputs-missingorspent") {
-        let txid = extra[0].compute_txid();
-        return rpc_error(
-            ERR_VERIFY_ERROR,
-            format!(
-                "TestBlockValidity failed: bad-txns-inputs-missingorspent in transaction {txid}"
-            ),
-        );
-    }
-    generateblock_validity_error(e)
-}
-
 /// Core `CreateNewBlock`'s `TestBlockValidity` refusal of a block time past
 /// the future limit (bitcoin/bitcoin#36192). Every template and generate RPC
 /// returns it as `-1`.
-const CREATE_TIME_TOO_NEW: &str =
+pub(super) const CREATE_TIME_TOO_NEW: &str =
     "TestBlockValidity failed: time-too-new, block timestamp too far in the future";
-
-/// A `generate*` failure: `-1` with the reject reason, or with Core's
-/// `CreateNewBlock` text when the next block's time is past the future limit.
-fn generate_error(reason: &str) -> Value {
-    if reason == "time-too-new" {
-        return rpc_error(ERR_MISC, CREATE_TIME_TOO_NEW);
-    }
-    rpc_error(ERR_MISC, reason)
-}
-
-/// Core `generateblock` after `TestBlockValidity`: `-25 TestBlockValidity failed: <reason>`.
-/// A time past the future limit fails earlier, in `CreateNewBlock`.
-pub fn generateblock_validity_error(e: &str) -> Value {
-    let s = e.strip_prefix("consensus: ").unwrap_or(e);
-    let s = s.strip_prefix("protocol: ").unwrap_or(s);
-    if s.contains("time-too-new") {
-        return generate_error("time-too-new");
-    }
-    for needle in [
-        "bad-txns-inputs-missingorspent",
-        "bad-txns-duplicate",
-        "bad-txns-nonfinal",
-        "bad-txns-in-belowout",
-        "bad-cb-missing",
-        "bad-blk-length",
-        "bad-diffbits",
-        "time-too-old",
-        "bad-txnmrklroot",
-    ] {
-        if s.contains(needle) {
-            return rpc_error(
-                ERR_VERIFY_ERROR,
-                format!("TestBlockValidity failed: {needle}"),
-            );
-        }
-    }
-    rpc_error(ERR_VERIFY_ERROR, format!("TestBlockValidity failed: {s}"))
-}
-
-/// Core `generateblock` output: descriptor first, then address (not bare hex).
-pub fn parse_generateblock_output(ctx: &RpcContext, output: &str) -> Result<ScriptBuf, Value> {
-    let invalid = || {
-        rpc_error(
-            ERR_INVALID_ADDRESS_OR_KEY,
-            "Error: Invalid address or descriptor",
-        )
-    };
-    if output.contains('(') {
-        if output.contains("/*") {
-            return Err(rpc_error(
-                ERR_INVALID_PARAMETER,
-                "Ranged descriptor not accepted. Maybe pass through deriveaddresses first?",
-            ));
-        }
-        if let Some(s) = parse_raw_descriptor(output) {
-            return Ok(s);
-        }
-        if let Some(s) = parse_addr_descriptor(ctx, output) {
-            return Ok(s);
-        }
-        if let Some(s) = parse_combo_descriptor(output) {
-            return Ok(s);
-        }
-        if let Some(s) = parse_wrapped_multi(output) {
-            return Ok(s);
-        }
-        let has_xpub = output.contains("tpub")
-            || output.contains("xpub")
-            || output.contains("tprv")
-            || output.contains("xprv");
-        if has_xpub && (output.contains('\'') || output.contains("h/") || output.contains("h)")) {
-            return Err(rpc_error(
-                ERR_INVALID_ADDRESS_OR_KEY,
-                "Cannot derive script without private keys",
-            ));
-        }
-        return Err(invalid());
-    }
-    parse_address(output, rpc_btc_network(ctx.network)).map_err(|_| invalid())
-}
-
-#[doc(hidden)]
-pub const GENERATE_REPLACED: &str =
-    "generate\n\nhas been replaced by the -generate cli option. Refer to -help for more information.\n";
-
-/// MiniWallet uses `raw(HEX)#checksum`. Not a full descriptor language.
-pub fn parse_raw_descriptor(desc: &str) -> Option<ScriptBuf> {
-    let bare = desc.split('#').next()?.trim();
-    let inner = bare.strip_prefix("raw(")?.strip_suffix(")")?;
-    let bytes = rbitcoin_primitives::hex_decode(inner).ok()?;
-    Some(ScriptBuf::from_bytes(bytes))
-}
-
-/// `addr(bech32)#checksum` — same script as the bare address.
-pub fn parse_addr_descriptor(ctx: &RpcContext, desc: &str) -> Option<ScriptBuf> {
-    let bare = desc.split('#').next()?.trim();
-    let inner = bare.strip_prefix("addr(")?.strip_suffix(")")?;
-    decode_output_script(ctx, inner).ok()
-}
-
-/// Core `combo(pubkey)` for `generateblock`: compressed → P2WPKH, else P2PKH.
-pub fn parse_combo_descriptor(desc: &str) -> Option<ScriptBuf> {
-    let bare = desc.split('#').next()?.trim();
-    let inner = bare.strip_prefix("combo(")?.strip_suffix(")")?;
-    let pk = PublicKey::from_str(inner).ok()?;
-    Some(match pk.wpubkey_hash() {
-        Ok(hash) => ScriptBuf::new_p2wpkh(&hash),
-        Err(_) => ScriptBuf::new_p2pkh(&pk.pubkey_hash()),
-    })
-}
-
-/// `sh(multi(...))` / `wsh(multi(...))` / `sh(wsh(multi(...)))` → scriptPubKey.
-pub fn parse_wrapped_multi(desc: &str) -> Option<ScriptBuf> {
-    let bare = desc.split('#').next()?.trim();
-    let (wrap_sh, wrap_wsh, inner) = if let Some(rest) = bare.strip_prefix("sh(wsh(") {
-        (true, true, rest.strip_suffix("))")?)
-    } else if let Some(rest) = bare.strip_prefix("sh(") {
-        (true, false, rest.strip_suffix(")")?)
-    } else {
-        let rest = bare.strip_prefix("wsh(")?;
-        (false, true, rest.strip_suffix(")")?)
-    };
-    let multi = inner.strip_prefix("multi(")?.strip_suffix(")")?;
-    let mut parts = multi.split(',');
-    let nrequired: usize = parts.next()?.parse().ok()?;
-    let mut pks = Vec::new();
-    for p in parts {
-        pks.push(PublicKey::from_str(p).ok()?);
-    }
-    let mut b = Builder::new().push_int(nrequired as i64);
-    for pk in &pks {
-        b = b.push_key(pk);
-    }
-    let redeem = b
-        .push_int(pks.len() as i64)
-        .push_opcode(bitcoin::opcodes::all::OP_CHECKMULTISIG)
-        .into_script();
-    let spk = if wrap_sh && wrap_wsh {
-        redeem.as_script().to_p2wsh().as_script().to_p2sh()
-    } else if wrap_sh {
-        redeem.as_script().to_p2sh()
-    } else {
-        redeem.as_script().to_p2wsh()
-    };
-    Some(spk)
-}
-
-pub fn parse_output_descriptor(ctx: &RpcContext, desc: &str) -> Result<ScriptBuf, Value> {
-    if let Some(s) = parse_raw_descriptor(desc) {
-        return Ok(s);
-    }
-    if let Some(s) = parse_addr_descriptor(ctx, desc) {
-        return Ok(s);
-    }
-    if let Some(s) = parse_combo_descriptor(desc) {
-        return Ok(s);
-    }
-    if let Some(s) = parse_wrapped_multi(desc) {
-        return Ok(s);
-    }
-    decode_output_script(ctx, desc)
-}
-
-pub fn mockscheduler(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
-    params.reject_unknown(&["delta_seconds"])?;
-    require_regtest(ctx, "mockscheduler")?;
-    let delta = params.req_u64(0, "delta_seconds")?;
-    if delta > 0 {
-        ctx.mempool.rebroadcast_unbroadcast();
-    }
-    Ok(Value::Null)
-}
-
-pub fn setmocktime(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
-    params.reject_unknown(&["timestamp"])?;
-    require_regtest(ctx, "setmocktime")?;
-    let miner = require_regtest_miner(ctx, "setmocktime")?;
-    let raw = params.req(0, "timestamp")?;
-    let ts = mocktime_i64(raw)?;
-    miner
-        .set_mock_time(ts)
-        .map_err(|e| rpc_error(ERR_MISC, e))?;
-    ctx.peers.set_mock_clocks(&ctx.mempool, ts as u64);
-    Ok(Value::Null)
-}
-
-pub fn mocktime_i64(v: &Value) -> Result<i64, Value> {
-    let n = match v {
-        Value::Number(n) => n,
-        _ => {
-            return Err(rpc_error(
-                ERR_INVALID_PARAMETER,
-                "timestamp must be an integer",
-            ));
-        }
-    };
-    let i = n
-        .as_i64()
-        .or_else(|| n.as_u64().and_then(|u| i64::try_from(u).ok()));
-    let Some(i) = i else {
-        return Err(rpc_error(
-            ERR_INVALID_PARAMETER,
-            "timestamp must be an integer",
-        ));
-    };
-    if !(0..=9_223_372_036).contains(&i) {
-        return Err(rpc_error(
-            ERR_INVALID_PARAMETER,
-            format!("Mocktime must be in the range [0, 9223372036], not {i}."),
-        ));
-    }
-    Ok(i)
-}
 
 const SEGWIT_RULE_REQUIRED: &str =
     r#"getblocktemplate must be called with the segwit rule set (call with {"rules": ["segwit"]})"#;
@@ -603,22 +201,6 @@ pub fn gbt_request<'a>(ctx: &RpcContext, params: &'a RpcParams) -> Result<GbtReq
     let rules = gbt_client_rules(req)?;
     if mode != "template" {
         return Err(invalid_mode());
-    }
-    // An HTTP longpoll passed these before its wait. Core does not check
-    // them again after the wait.
-    if matches!(ctx.network, Network::Mainnet) && !super::http_wait_satisfied() {
-        if super::net::connection_count(ctx) == 0 {
-            return Err(rpc_error(
-                ERR_CLIENT_NOT_CONNECTED,
-                "Bitcoin Core is not connected!",
-            ));
-        }
-        if super::chain::in_ibd(ctx) {
-            return Err(rpc_error(
-                ERR_CLIENT_IN_INITIAL_DOWNLOAD,
-                "Bitcoin Core is in initial sync and waiting for blocks...",
-            ));
-        }
     }
     let longpoll = match req.and_then(|o| o.get("longpollid")) {
         None | Some(Value::Null) => None,
@@ -795,11 +377,11 @@ fn next_block_for(
     tip_bits: u32,
 ) -> Result<NextBlock, Value> {
     let now = chain.clock.now_secs();
-    let mintime = rbitcoin_query::next_block_mintime(query, params, Height(tip_h))
+    let mintime = rbitcoin_query::next_block_mintime(query, Height(tip_h))
         .map_err(|e| rpc_error(ERR_MISC, e.to_string()))?;
     let curtime = mintime.max(now as u32);
     let next_h = Height(tip_h.saturating_add(1));
-    let bits = rbitcoin_query::expected_next_bits(query, params, next_h, curtime)
+    let bits = rbitcoin_query::expected_next_bits(query, params, next_h)
         .map(|c| c.to_consensus())
         .unwrap_or(tip_bits);
     Ok(NextBlock {
@@ -963,7 +545,6 @@ fn gbt_template_inner(
     blocksonly: bool,
     warnings: impl Fn() -> Vec<String>,
 ) -> Result<Value, Value> {
-    super::sidechain::refuse_bitcoin_mining()?;
     // Core builds the whole template under `cs_main`. Here a block can connect
     // between the header reads and the selection, so start over when one did.
     // That is rare, and reads its few header rows without a permit.
@@ -982,6 +563,7 @@ fn gbt_template_inner(
 }
 
 pub fn gbt_template(ctx: &RpcContext) -> Result<Value, Value> {
+    super::sidechain::refuse_bitcoin_mining(ctx)?;
     gbt_template_inner(&ctx.query, &ctx.chain, &ctx.mempool, ctx.blocksonly, || {
         rpc_warnings(ctx)
     })
@@ -992,10 +574,9 @@ pub fn gbt_template(ctx: &RpcContext) -> Result<Value, Value> {
 pub fn gbt_template_from_hub(
     chain: &rbitcoin_net::ChainHub,
     mempool: &rbitcoin_net::MempoolHub,
-    network: Network,
     blocksonly: bool,
 ) -> Result<Value, Value> {
-    let warnings = || rbitcoin_net::versionbit_warning_strings(chain.query.as_ref(), network);
+    let warnings = || rbitcoin_net::versionbit_warning_strings(chain.query.as_ref());
     gbt_template_inner(&chain.query, chain, mempool, blocksonly, warnings)
 }
 
@@ -1040,7 +621,6 @@ fn gbt_render(
             "weight": tx.weight().to_wu(),
         }));
     }
-    let subsidy = rbitcoin_consensus::block_subsidy(next_h, &params) as u64;
     let longpollid = format!("{prev_hex}{updates}");
     let target = bitcoin::Target::from_compact(bitcoin::CompactTarget::from_consensus(bits));
     let weight = selected.iter().map(|(tx, _)| tx.weight().to_wu()).sum();
@@ -1062,7 +642,7 @@ fn gbt_render(
         "previousblockhash": prev_hex,
         "transactions": tx_json,
         "coinbaseaux": {},
-        "coinbasevalue": subsidy.saturating_add(fees),
+        "coinbasevalue": fees,
         "longpollid": longpollid,
         "target": format!("{target:064x}"),
         "mintime": mintime,
@@ -1163,7 +743,7 @@ pub fn getmininginfo(ctx: &RpcContext) -> Result<Value, Value> {
     m.insert("pooledtx".into(), json!(pooledtx));
     let min_sat = ctx.chain.block_min_tx_fee_sat_kvb();
     m.insert("blockmintxfee".into(), sat_btc_json(min_sat as i64));
-    m.insert("chain".into(), json!(chain_name(ctx.network)));
+    m.insert("chain".into(), json!(CHAIN_NAME));
     m.insert("bits".into(), json!(bits));
     m.insert("target".into(), json!(target));
     m.insert(
@@ -1225,10 +805,8 @@ pub fn network_hash_ps(ctx: &RpcContext, nblocks: i32, height: i32) -> Result<f6
     if end == 0 {
         return Ok(0.0);
     }
-    let interval = ctx.chain.params.difficulty_adjustment_interval();
-    // The interval is 0 when the block time exceeds the retarget timespan.
-    let since_change = || end.checked_rem(interval).unwrap_or(end) + 1;
-    let start = end.saturating_sub(window.unwrap_or_else(since_change));
+    // Without a window, Core goes back to the last difficulty change. Here that is every block.
+    let start = end.saturating_sub(window.unwrap_or(1));
     let mut min_time = u32::MAX;
     let mut max_time = 0u32;
     for h in start..=end {
@@ -1299,7 +877,7 @@ fn prepare_submit(hub: &rbitcoin_net::ChainHub, mut block: Block) -> SubmitPrep 
     // Read before accept parks a first-time side block. A block we already
     // hold, and that still does not beat the tip, is Core's `duplicate`.
     let already_held = hub.held_body(&hash).is_some();
-    if !rbitcoin_consensus::sidechain::headers_pow_ok(&[block.header]) {
+    if !rbitcoin_consensus::headers_pow_ok(&hub.params, &[block.header]) {
         return SubmitPrep::Done(SubmitBlockOutcome::Rejected("high-hash".into()));
     }
     let prev = block.header.prev_blockhash.to_byte_array();
@@ -1671,7 +1249,6 @@ pub fn tx_to_json(
     tx: &Transaction,
     txid: Option<&[u8; 32]>,
     extra: Option<Value>,
-    network: BtcNetwork,
     hex: TxHex,
 ) -> Value {
     let raw = rbitcoin_consensus::wire::encode_tx(tx);
@@ -1719,7 +1296,7 @@ pub fn tx_to_json(
         vout.push(json!({
             "value": sat_btc_json(out.value.to_sat() as i64),
             "n": i,
-            "scriptPubKey": script_pubkey_json(&out.script_pubkey, network),
+            "scriptPubKey": script_pubkey_json(&out.script_pubkey),
         }));
     }
     let mut obj = json!({

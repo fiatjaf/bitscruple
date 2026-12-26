@@ -3,11 +3,12 @@
 //! Production peers complete a BIP324 handshake first; application `version` /
 //! `verack` and all later messages travel as encrypted packets whose plaintext
 //! is the BIP324 v2 message encoding (1-byte short ID or 13-byte long command +
-//! payload — no network magic, length, or checksum).
+//! payload — no network wire, length, or checksum).
 //!
 //! Peers that only speak v1 are disconnected ([`NetError::V1Peer`]), except on
 //! a `v1@` wallet-sync listener ([`crate::v1`]).
 
+use crate::codec::Wire;
 use crate::codec::{
     command_bytes_ok, encode_is_cpu_heavy, FramedMessage, MAX_HEADERS_RESULTS, MAX_INV_SIZE,
     MAX_LOCATOR_SZ, MAX_PROTOCOL_MESSAGE_LENGTH, MAX_SUBVERSION_LENGTH,
@@ -18,7 +19,6 @@ use bip324::futures::{Protocol, ProtocolReader, ProtocolSessionReader, ProtocolW
 use bip324::io::{Payload, ProtocolError, ProtocolFailureSuggestion};
 use bip324::{Error as Bip324Error, InboundCipher, PacketType, Role};
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -455,7 +455,7 @@ pub fn command_from_12(cmd12: &[u8; 12]) -> Result<String, NetError> {
 }
 
 /// Encode a P2P application message as BIP324 packet contents (short/long type + payload).
-pub fn encode_v2_contents(payload: NetworkMessage) -> Result<Vec<u8>, NetError> {
+pub fn encode_v2_contents(wire: &Wire, payload: NetworkMessage) -> Result<Vec<u8>, NetError> {
     match &payload {
         NetworkMessage::Version(v) if v.user_agent.len() > MAX_SUBVERSION_LENGTH => {
             return Err(NetError::MessageTooLarge(v.user_agent.len()));
@@ -481,7 +481,7 @@ pub fn encode_v2_contents(payload: NetworkMessage) -> Result<Vec<u8>, NetError> 
         NetworkMessage::Unknown { command, .. } => command.to_string(),
         _ => payload.cmd().to_string(),
     };
-    let body = crate::codec::encode_payload(&payload);
+    let body = crate::codec::encode_payload(wire, &payload);
     if body.len() > MAX_PROTOCOL_MESSAGE_LENGTH {
         return Err(NetError::MessageTooLarge(body.len()));
     }
@@ -504,27 +504,27 @@ pub fn encode_v2_contents(payload: NetworkMessage) -> Result<Vec<u8>, NetError> 
 /// Parse BIP324 packet contents into a [`FramedMessage`].
 ///
 /// v2 plaintext is command + payload only (no checksum).
-pub fn parse_v2_contents(magic: Magic, contents: &[u8]) -> Result<FramedMessage, NetError> {
-    parse_v2_contents_vec(magic, contents.to_vec())
+pub fn parse_v2_contents(wire: &Wire, contents: &[u8]) -> Result<FramedMessage, NetError> {
+    parse_v2_contents_vec(wire, contents.to_vec())
 }
 
 /// [`parse_v2_contents`] for a buffer this reader already owns. The command
 /// prefix is slid off in place; the payload `Vec` keeps that allocation.
-fn parse_v2_contents_vec(magic: Magic, mut contents: Vec<u8>) -> Result<FramedMessage, NetError> {
+fn parse_v2_contents_vec(wire: &Wire, mut contents: Vec<u8>) -> Result<FramedMessage, NetError> {
     let (command, prefix) = v2_command(&contents)?;
     slide_off(&mut contents, prefix);
-    framed_payload(magic, command, contents)
+    framed_payload(wire, command, contents)
 }
 
 /// Packet plaintext still has the ignore byte. One slide drops that byte
 /// and the command, so a block body is moved once.
-fn parse_v2_packet(magic: Magic, mut plaintext: Vec<u8>) -> Result<FramedMessage, NetError> {
+fn parse_v2_packet(wire: &Wire, mut plaintext: Vec<u8>) -> Result<FramedMessage, NetError> {
     if plaintext.is_empty() {
         return Err(NetError::Protocol("empty v2 packet plaintext"));
     }
     let (command, prefix) = v2_command(&plaintext[1..])?;
     slide_off(&mut plaintext, 1 + prefix);
-    framed_payload(magic, command, plaintext)
+    framed_payload(wire, command, plaintext)
 }
 
 pub(crate) fn v2_command(contents: &[u8]) -> Result<([u8; 12], usize), NetError> {
@@ -554,7 +554,7 @@ pub(crate) fn v2_command(contents: &[u8]) -> Result<([u8; 12], usize), NetError>
 }
 
 fn framed_payload(
-    magic: Magic,
+    wire: &Wire,
     command: [u8; 12],
     payload: Vec<u8>,
 ) -> Result<FramedMessage, NetError> {
@@ -562,19 +562,21 @@ fn framed_payload(
         return Err(NetError::MessageTooLarge(payload.len()));
     }
     Ok(FramedMessage {
-        magic,
+        wire: wire.clone(),
         command,
         payload,
     })
 }
 
-/// Parse BIP324 application contents with regtest magic, then try-decode.
+/// Parse BIP324 application contents of a chain on a fake scruple, then try-decode.
+#[cfg(feature = "testutil")]
 pub fn parse_v2_regtest(contents: &[u8]) -> Result<(), NetError> {
-    let frame = parse_v2_contents(Magic::from(bitcoin::Network::Regtest), contents)?;
+    let frame = parse_v2_contents(&Wire::fake(), contents)?;
     frame.try_decode().map(|_| ())
 }
 
 /// Long-form v2 contents for `command` then `payload`. Must not panic.
+#[cfg(feature = "testutil")]
 pub fn parse_v2_regtest_named(command: &str, payload: &[u8]) -> Result<(), NetError> {
     let mut contents = Vec::with_capacity(1 + 12 + payload.len());
     contents.push(0);
@@ -668,18 +670,18 @@ fn handshake_garbage() -> Vec<u8> {
 /// `select!` without a dedicated task.
 pub async fn open_v2(
     stream: TcpStream,
-    magic: Magic,
+    wire: &Wire,
     inbound: bool,
     counters_handle: CountersHandle,
 ) -> Result<(V2Reader, V2Writer, Arc<SocketCounters>, std::net::TcpStream), NetError> {
     let counters = counters_handle.counters();
     let (mut reader, writer, tcp_shutdown) = counted_halves(stream, counters_handle)?;
     let prefix = if inbound {
-        wait_v1_prefix_mismatch(&mut reader, magic.to_bytes()).await?
+        wait_v1_prefix_mismatch(&mut reader, wire.magic.to_bytes()).await?
     } else {
         Vec::new()
     };
-    let (r, w) = bip324_halves(reader, writer, prefix, magic, inbound).await?;
+    let (r, w) = bip324_halves(reader, writer, prefix, wire, inbound).await?;
     Ok((r, w, counters, tcp_shutdown))
 }
 
@@ -712,7 +714,7 @@ pub(crate) async fn bip324_halves(
     reader: BufReader<CountRead<OwnedReadHalf>>,
     writer: CountWrite<OwnedWriteHalf>,
     prefix: Vec<u8>,
-    magic: Magic,
+    wire: &Wire,
     inbound: bool,
 ) -> Result<(V2Reader, V2Writer), NetError> {
     let role = if inbound {
@@ -720,7 +722,7 @@ pub(crate) async fn bip324_halves(
     } else {
         Role::Initiator
     };
-    let magic_bytes = magic.to_bytes();
+    let magic_bytes = wire.magic.to_bytes();
     let reader = PrefixedRead {
         prefix,
         pos: 0,
@@ -759,18 +761,24 @@ where
 }
 
 /// Encrypt and send one application message.
-pub async fn write_v2_msg(writer: &mut V2Writer, payload: NetworkMessage) -> Result<(), NetError> {
-    let contents = encode_v2_contents(payload)?;
+pub async fn write_v2_msg(
+    wire: &Wire,
+    writer: &mut V2Writer,
+    payload: NetworkMessage,
+) -> Result<(), NetError> {
+    let contents = encode_v2_contents(wire, payload)?;
     write_v2_contents(writer, contents).await
 }
 
 /// Encode one v2 payload. Heavy messages hop to `rbtc-scripts-*`.
 #[doc(hidden)]
-pub async fn encode_v2_payload(payload: NetworkMessage) -> Result<Vec<u8>, NetError> {
+pub async fn encode_v2_payload(wire: &Wire, payload: NetworkMessage) -> Result<Vec<u8>, NetError> {
     if !encode_is_cpu_heavy(&payload) {
-        return encode_v2_contents(payload);
+        return encode_v2_contents(wire, payload);
     }
-    match rbitcoin_consensus::script_pool::run_cpu(move || encode_v2_contents(payload)).await {
+    let wire = wire.clone();
+    match rbitcoin_consensus::script_pool::run_cpu(move || encode_v2_contents(&wire, payload)).await
+    {
         Some(contents) => contents,
         None => Err(NetError::Protocol("encode task join failed")),
     }
@@ -789,19 +797,19 @@ where
 /// Cancellation-safe (length/body state lives on [`V2SessionReader`]).
 pub async fn read_v2_frame<R>(
     reader: &mut V2SessionReader<R>,
-    magic: Magic,
+    wire: &Wire,
 ) -> Result<FramedMessage, NetError>
 where
     R: AsyncRead + Unpin + Send,
 {
-    read_v2_frame_with_progress(reader, magic, |_, _| {}, |_| Ok(())).await
+    read_v2_frame_with_progress(reader, wire, |_, _| {}, |_| Ok(())).await
 }
 
 /// Read the next genuine frame. `on_progress` gets ciphertext bytes read and
 /// the contents length, then once more with the decrypted contents length.
 pub async fn read_v2_frame_with_progress<R, F, D>(
     reader: &mut V2SessionReader<R>,
-    magic: Magic,
+    wire: &Wire,
     mut on_progress: F,
     on_decoy: D,
 ) -> Result<FramedMessage, NetError>
@@ -815,5 +823,5 @@ where
         .await?;
     let n = plaintext.len() - 1;
     on_progress(n, n);
-    parse_v2_packet(magic, plaintext)
+    parse_v2_packet(wire, plaintext)
 }

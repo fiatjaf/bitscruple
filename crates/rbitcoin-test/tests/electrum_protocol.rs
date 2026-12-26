@@ -121,7 +121,7 @@ async fn pin_silentpayments_1_6(stream: &mut TcpStream) {
         sp["result"]["address"]
             .as_str()
             .unwrap()
-            .starts_with("tsp1q"),
+            .starts_with("sp1q"),
         "{sp}"
     );
     let note = read_notify(stream, "silentpayments history").await;
@@ -454,24 +454,23 @@ async fn mempool_status_matches_history_row_order(
 #[tokio::test]
 async fn electrum_server_version_history_balance() {
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
-    let (q, chain) = open_mature_regtest_with_spend(dir.path().join("store"), &params);
+    let params = ChainParams::fake();
+    let (q, chain) = open_mature_regtest_with_spend(dir.path().join("store"));
     let _ = Milestone::NONE;
 
     let q = Arc::new(q);
     let hub = rbitcoin_net::MempoolHub::open(dir.path().join("mempool"), q.clone()).expect("hub");
     hub.set_relay_enabled(true);
-    let (handle, tip_tx, mut stream) =
-        start_electrum(q.clone(), &params, Some(hub.clone()), |cfg| {
-            cfg.limits.max_request_bytes = 2048;
-            cfg.onion_tcp
-                .set((
-                    "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion".into(),
-                    50001,
-                ))
-                .unwrap();
-        })
-        .await;
+    let (handle, tip_tx, mut stream) = start_electrum(q.clone(), Some(hub.clone()), |cfg| {
+        cfg.limits.max_request_bytes = 2048;
+        cfg.onion_tcp
+            .set((
+                "pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion".into(),
+                50001,
+            ))
+            .unwrap();
+    })
+    .await;
 
     let v = rpc(&mut stream, 1, "server.version", json!(["test", "1.4"])).await;
     assert!(v.get("result").is_some(), "{v}");
@@ -954,7 +953,7 @@ fn block_touch_sees_spend_only_heights() {
     use rbitcoin_store::script_hash;
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (q, tip, tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let spend = rbitcoin_consensus::testutil::tx_v2(
         vec![rbitcoin_consensus::testutil::tx_in_max(
@@ -1037,13 +1036,12 @@ async fn electrum_mempool_notify_follows_funding_and_rbf_on() {
     use rbitcoin_net::MempoolHub;
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
     let (q, _tip, _tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let q = Arc::new(q);
     let mp = Arc::new(MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q)).unwrap());
     mp.set_relay_enabled(true);
     let (handle, _tip_tx, mut stream) =
-        start_electrum(Arc::clone(&q), &params, Some(Arc::clone(&mp)), |_| {}).await;
+        start_electrum(Arc::clone(&q), Some(Arc::clone(&mp)), |_| {}).await;
 
     let watched = ScriptBuf::from_bytes(vec![0x52]);
     let sh = electrum_scripthash_hex(watched.as_bytes());
@@ -1275,13 +1273,12 @@ async fn electrum_mempool_lag_reconciles_scripthash_and_outpoint_subs_on() {
     use rbitcoin_net::{MempoolAnnounce, MempoolHub};
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
     let (q, _tip, _tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let q = Arc::new(q);
     let mp = Arc::new(MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q)).unwrap());
     mp.set_relay_enabled(true);
     let (handle, _tip_tx, mut stream) =
-        start_electrum(Arc::clone(&q), &params, Some(Arc::clone(&mp)), |_| {}).await;
+        start_electrum(Arc::clone(&q), Some(Arc::clone(&mp)), |_| {}).await;
 
     let watched_spk = ScriptBuf::from_bytes(vec![0x52]);
     let untouched_spk = ScriptBuf::from_bytes(vec![0x54]);
@@ -1425,7 +1422,7 @@ async fn electrum_tip_restatuses_spent_and_freed_outpoints_on() {
     use rbitcoin_net::MempoolHub;
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (q, tip, tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let q = Arc::new(q);
     let spend = |op: OutPoint, outs: usize| {
@@ -1471,7 +1468,7 @@ async fn electrum_tip_restatuses_spent_and_freed_outpoints_on() {
     let mp = Arc::new(MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q)).unwrap());
     mp.set_relay_enabled(true);
     let (handle, tip_tx, mut stream) =
-        start_electrum(Arc::clone(&q), &params, Some(Arc::clone(&mp)), |_| {}).await;
+        start_electrum(Arc::clone(&q), Some(Arc::clone(&mp)), |_| {}).await;
     let hex = split.compute_txid().to_string();
     let subscribe = |vout: u32| json!([hex.clone(), vout]);
     for vout in [0u32, 1, 4] {
@@ -1614,8 +1611,7 @@ async fn untouched_block_keeps_spend_height(
 async fn electrum_default_sub_cap_admits_a_large_wallet() {
     let dir = TempDir::new().unwrap();
     let q = Arc::new(Query::open_or_create_tiny(dir.path().join("store")).unwrap());
-    let params = ChainParams::regtest();
-    let (handle, _tip_tx, mut stream) = start_electrum(q, &params, None, |cfg| {
+    let (handle, _tip_tx, mut stream) = start_electrum(q, None, |cfg| {
         assert_eq!(
             cfg.max_scripthash_subs,
             rbitcoin_electrum::DEFAULT_MAX_SCRIPTHASH_SUBS
@@ -1641,9 +1637,8 @@ async fn electrum_default_sub_cap_admits_a_large_wallet() {
 async fn electrum_scripthash_sub_cap_unsubscribe_frees_slot() {
     let dir = TempDir::new().unwrap();
     let q = Query::open_or_create_tiny(dir.path().join("store")).unwrap();
-    let params = ChainParams::regtest();
     let q = Arc::new(q);
-    let (handle, _tip_tx, mut stream) = start_electrum(q, &params, None, |cfg| {
+    let (handle, _tip_tx, mut stream) = start_electrum(q, None, |cfg| {
         cfg.max_scripthash_subs = 2;
     })
     .await;
@@ -1774,7 +1769,7 @@ async fn electrum_leftover_mempool_does_not_double_count() {
     use rbitcoin_query::accept_and_connect_block;
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (q, tip, tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let q_arc = Arc::new(q);
     let mp = MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q_arc)).unwrap();
@@ -1807,7 +1802,7 @@ async fn electrum_leftover_mempool_does_not_double_count() {
 
     let sh = electrum_scripthash_hex(spk.as_bytes());
     let (handle, _tip_tx, mut stream) =
-        start_electrum(Arc::clone(&q_arc), &params, Some(Arc::clone(&mp)), |_| {}).await;
+        start_electrum(Arc::clone(&q_arc), Some(Arc::clone(&mp)), |_| {}).await;
     let want = parent.compute_txid().to_string();
     let bal = rpc(
         &mut stream,
@@ -2143,7 +2138,6 @@ async fn electrum_testmempoolaccept_rows() {
     use rbitcoin_net::MempoolHub;
 
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
     let (q, _tip, _tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let q_arc = Arc::new(q);
     let mp = MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q_arc)).unwrap();
@@ -2184,7 +2178,7 @@ async fn electrum_testmempoolaccept_rows() {
     };
 
     let (handle, _tip_tx, mut stream) =
-        start_electrum(Arc::clone(&q_arc), &params, Some(Arc::clone(&mp)), |_| {}).await;
+        start_electrum(Arc::clone(&q_arc), Some(Arc::clone(&mp)), |_| {}).await;
     let method = "blockchain.transaction.testmempoolaccept";
 
     let (txid, wtxid) = ids(&parent);
@@ -2437,7 +2431,7 @@ async fn electrum_and_esplora_asof_hides_later_spend() {
 
     const ASOF: &str = "1.4.2-asof";
     let dir = TempDir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (q, tip, tip_time, coinbase_txids) = open_electrum_maturity(&dir);
     let create_spk = ScriptBuf::from_bytes(vec![0x52]);
     let p2wpkh_sats = 50_000u64;
@@ -2506,14 +2500,11 @@ async fn electrum_and_esplora_asof_hides_later_spend() {
     let spend_hex = spend.compute_txid().to_string();
 
     let q = Arc::new(q);
-    let esplora_cfg = rbitcoin_esplora::EsploraConfig::with_network(
-        "127.0.0.1:0".parse().unwrap(),
-        bitcoin::Network::Regtest,
-    );
+    let esplora_cfg = rbitcoin_esplora::EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let esplora = rbitcoin_esplora::run_esplora(esplora_cfg, Arc::clone(&q), None)
         .await
         .expect("esplora listen");
-    let (handle, tip_tx, mut plain) = start_electrum(Arc::clone(&q), &params, None, |_| {}).await;
+    let (handle, tip_tx, mut plain) = start_electrum(Arc::clone(&q), None, |_| {}).await;
     // The trailing tag is the opt-in: a standard 1.6 connection gets the
     // as-of answer and keeps its 1.6 `headers` array.
     let ver = rpc(&mut plain, 1, "server.version", json!(["test", "1.6"])).await;
@@ -3079,9 +3070,8 @@ async fn electrum_and_esplora_asof_hides_later_spend() {
 async fn electrum_empty_chain_headers_subscribe_and_empty_scripthash() {
     let dir = TempDir::new().unwrap();
     let q = Query::open_or_create_tiny(dir.path().join("store")).unwrap();
-    let params = ChainParams::regtest();
     let q = Arc::new(q);
-    let (handle, _tip_tx, mut stream) = start_electrum(q, &params, None, |_| {}).await;
+    let (handle, _tip_tx, mut stream) = start_electrum(q, None, |_| {}).await;
 
     let sub = rpc(&mut stream, 1, "blockchain.headers.subscribe", json!([])).await;
     let sub_msg = sub["error"]["message"].as_str().unwrap_or("");
@@ -3147,7 +3137,7 @@ async fn electrum_tweaks_subscribe_streams_then_done() {
 
     let dir = TempDir::new().unwrap();
     let q = Query::open_or_create_tiny(dir.path().join("store")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, Milestone::NONE).unwrap();
     let (fk0, rec0) = q.header_at_height(Height::GENESIS).unwrap().unwrap();
@@ -3288,7 +3278,7 @@ async fn electrum_tweaks_subscribe_streams_then_done() {
     let tweak_hex = rbitcoin_primitives::hex_encode(expect.tweak);
 
     let q = Arc::new(q);
-    let (handle, _tip_tx, mut stream) = start_electrum(q, &params, None, |_| {}).await;
+    let (handle, _tip_tx, mut stream) = start_electrum(q, None, |_| {}).await;
 
     let result = rpc(
         &mut stream,
@@ -3376,8 +3366,7 @@ async fn electrum_max_connections_rejects_extra_client() {
     use tokio::io::AsyncReadExt;
     let dir = TempDir::new().unwrap();
     let q = Arc::new(Query::open_or_create_tiny(dir.path().join("store")).unwrap());
-    let params = ChainParams::regtest();
-    let (handle, _tip_tx, held) = start_electrum(q, &params, None, |cfg| {
+    let (handle, _tip_tx, held) = start_electrum(q, None, |cfg| {
         cfg.limits.max_connections = 1;
         cfg.limits.idle_timeout = Duration::from_secs(30);
     })
@@ -3446,7 +3435,7 @@ fn pin_tip_follow_after_materialize(
     use rbitcoin_query::accept_and_connect_block;
     use rbitcoin_test::mine::mine_regtest_block;
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let sh = rbitcoin_store::script_hash(&[0x51]);
     let b6 = mine_regtest_block(tip, time + 600, 6, vec![]);
     accept_and_connect_block(q, &params, Height(6), &b6, Milestone::NONE).unwrap();
@@ -3490,7 +3479,7 @@ fn direct_indexes_then_sh_bulk_at_tip() {
 
     let dir = TempDir::new().unwrap();
     let q = Query::open_or_create_tiny(dir.path().join("store")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
     // Direct IBD: live heads + spend annotations on confirm.
     q.enter_direct_index_mode().unwrap();

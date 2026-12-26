@@ -15,6 +15,11 @@ name = "bitscruple-miner"
 path = "src/bin/miner.rs"
 test = false
 
+[features]
+mutants = []
+# The fake scruple node.
+testutil = []
+
 [dependencies]
 rbitcoin-primitives = { workspace = true }
 rbitcoin-log = { workspace = true }
@@ -28,6 +33,10 @@ getrandom = "0.4"
 redb = "2"
 scruple = { path = "../../../scruple" }
 ureq = { version = "2", features = ["json"] }
+
+[dev-dependencies]
+rbitcoin-consensus = { workspace = true, features = ["testutil"] }
+rbitcoin-net = { workspace = true, features = ["testutil"] }
 
 [lints]
 workspace = true

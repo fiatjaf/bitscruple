@@ -10,9 +10,10 @@ format an IBD peer stores — without validating scripts.
 Install cryptography so ChaCha20-Poly1305 is not the bottleneck:
 
   python3 -m pip install --user cryptography
-  python3 scripts/ibd-serve-bench.py 127.0.0.1:8333
-  python3 scripts/ibd-serve-bench.py --network regtest 127.0.0.1:18444
-  python3 scripts/ibd-serve-bench.py --bytes 2G --window 16 127.0.0.1:8333
+  python3 scripts/ibd-serve-bench.py --magic 711d5074 127.0.0.1:8333
+  python3 scripts/ibd-serve-bench.py --magic 711d5074 --bytes 2G --window 16 127.0.0.1:8333
+
+The magic is in the `network` file of the datadir.
 
 Ctrl-C prints the totals so far.
 """
@@ -45,18 +46,7 @@ def _internal(display_hex: str) -> bytes:
     return bytes.fromhex(display_hex)[::-1]
 
 
-NETWORKS = {
-    "mainnet": {
-        "magic": bytes.fromhex("f9beb4d9"),
-        "port": 8333,
-        "genesis": _internal("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"),
-    },
-    "regtest": {
-        "magic": bytes.fromhex("fabfb5da"),
-        "port": 18444,
-        "genesis": _internal("0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"),
-    },
-}
+GENESIS = _internal("000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f")
 
 SERVICE_NETWORK = 1
 SERVICE_WITNESS = 8
@@ -743,8 +733,7 @@ def fmt_bytes(n: int) -> str:
 
 
 def run(args: argparse.Namespace) -> int:
-    net = NETWORKS[args.network]
-    host, port_s = args.peer.rsplit(":", 1) if ":" in args.peer else (args.peer, str(net["port"]))
+    host, port_s = args.peer.rsplit(":", 1) if ":" in args.peer else (args.peer, "8333")
     port = int(port_s)
     max_bytes = parse_size(args.bytes) if args.bytes else 0
     max_blocks = args.blocks
@@ -771,7 +760,7 @@ def run(args: argparse.Namespace) -> int:
     sock.settimeout(args.timeout)
 
     t0 = time.perf_counter()
-    sess = V2(sock, net["magic"])
+    sess = V2(sock, args.magic)
     sess.handshake()
     nonce = int.from_bytes(os.urandom(8), "little")
     sess.send_msg("version", encode_version(0, nonce, host, port))
@@ -800,7 +789,7 @@ def run(args: argparse.Namespace) -> int:
         flush=True,
     )
 
-    locator = [bytes.fromhex(args.from_hash)[::-1]] if args.from_hash else [net["genesis"]]
+    locator = [bytes.fromhex(args.from_hash)[::-1]] if args.from_hash else [GENESIS]
     want: deque[bytes] = deque()
     inflight: dict[bytes, float] = {}
     seen_headers: set[bytes] = set()
@@ -960,7 +949,7 @@ def run(args: argparse.Namespace) -> int:
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("peer", nargs="?", default="127.0.0.1:8333", help="host:port (default 127.0.0.1:8333)")
-    p.add_argument("--network", default="mainnet", choices=sorted(NETWORKS))
+    p.add_argument("--magic", required=True, type=bytes.fromhex, help="P2P magic, from the datadir's `network` file")
     p.add_argument("--bytes", default="512M", help="stop after this much block payload (0 = no cap)")
     p.add_argument("--blocks", type=int, default=0, help="stop after N blocks (0 = no cap)")
     p.add_argument("--window", type=int, default=MAX_SERVE_BLOCKS, help="getdata inflight (rbitcoin max 16)")

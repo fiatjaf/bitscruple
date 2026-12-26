@@ -1,6 +1,5 @@
 use rbitcoin_node::cli::*;
-use rbitcoin_node::config::{ConfApply, NodeConfig, NodeEnv};
-use rbitcoin_primitives::Network;
+use rbitcoin_node::config::{NodeConfig, NodeEnv};
 use rbitcoin_store::testutil::TempDir;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -131,10 +130,10 @@ fn blocking_pool_and_cli_listener_external_ip_overrides() {
         &["--listen=[::1]:28334=onion"],
     );
     assert_eq!(
-        cfg.listen.start_p2p_bind(cfg.network),
+        cfg.listen.start_p2p_bind(),
         Some("[::1]:28334".parse().unwrap())
     );
-    assert!(cfg.listen.p2p_bind_addr(cfg.network).is_none() && cfg.listen.p2p_extra.is_empty());
+    assert!(cfg.listen.p2p_bind_addr().is_none() && cfg.listen.p2p_extra.is_empty());
 
     let cfg = ready_conf(
         dir.path(),
@@ -182,16 +181,11 @@ fn operator_conf_and_argv() {
         "--mempool-expiry",
         "--external-ip",
         "--seed-node",
-        "--mock-time",
-        "--block-version",
         "--block-min-tx-fee",
         "--bytes-per-sigop",
         "--block-reserved-sigops",
         "--alert-notify",
         "--startup-notify",
-        "--regtest-pow-bits",
-        "--regtest-block-time",
-        "--regtest-retarget-interval",
         "--rpc-work-queue",
         "--rpc-client-version",
         "--peer-timeout",
@@ -268,9 +262,6 @@ fn operator_conf_and_argv() {
         "--alertnotify",
         "--startupnotify",
         "--testactivationheight",
-        "--regtestpowbits",
-        "--regtestblocktime",
-        "--regtestretargetinterval",
         "--rpcworkqueue",
         "--checkblocks",
         "--blocksdir",
@@ -286,18 +277,21 @@ fn operator_conf_and_argv() {
     ] {
         assert!(!h.contains(concat), "help must not advertise {concat}");
     }
-    assert!(h.contains("Networks: mainnet|regtest."));
-    for gone in ["signet", "testnet", "activation-height", "version-bits"] {
+    for gone in [
+        "regtest",
+        "signet",
+        "testnet",
+        "--network",
+        "no-seeds",
+        "mock-time",
+    ] {
         assert!(!h.contains(gone), "help must not mention {gone}");
     }
     for argv in [
-        &["--network=testnet"][..],
-        &["--network=testnet4"],
-        &["--network=signet"],
-        &["--network=regtest", "--signet-challenge=51"],
-        &["--network=regtest", "--test-activation-height=csv@102"],
-        &["--network=regtest", "--version-bits-params=testdummy:0:1"],
-        &["--network=regtest", "--test=bip94"],
+        &["--network=regtest"][..],
+        &["--network", "mainnet"],
+        &["--no-seeds"],
+        &["--mock-time=1"],
     ] {
         assert_cli_exit2(argv);
     }
@@ -314,7 +308,6 @@ fn operator_conf_and_argv() {
     ));
 
     let omitted = ready(&[]);
-    assert_eq!(omitted.network, Network::Mainnet);
     assert_eq!(omitted.milestone(), Milestone::NONE);
     assert!(!omitted.milestone().skips_scripts_at(1));
     assert_eq!(omitted.minimum_chain_work, None);
@@ -327,8 +320,8 @@ fn operator_conf_and_argv() {
     assert!(omitted.listen.discover);
     assert_eq!(omitted.listen.p2p, P2pListen::Auto);
     assert_eq!(
-        omitted.listen.p2p_bind_addr(Network::Regtest),
-        Some("127.0.0.1:18444".parse().unwrap())
+        omitted.listen.p2p_bind_addr(),
+        Some("127.0.0.1:8333".parse().unwrap())
     );
 
     let dir = TempDir::labeled("node-cli").unwrap();
@@ -336,7 +329,6 @@ fn operator_conf_and_argv() {
         dir.path(),
         "rbitcoin.conf",
         "# a private chain\n\
-         network=regtest\n\
          max_inbound=40\n\
          max_outbound=8\n\
          mempool_size_mb=50\n\
@@ -348,7 +340,6 @@ fn operator_conf_and_argv() {
          datadir-cold=/mnt/hdd/rbtc-cold\n",
         &[],
     );
-    assert_eq!(cfg.network, Network::Regtest);
     assert_eq!(cfg.listen.max_inbound, 40);
     assert!(cfg.listen.max_inbound_explicit);
     assert_eq!(cfg.listen.max_outbound, 8);
@@ -367,24 +358,11 @@ fn operator_conf_and_argv() {
         Some(Path::new("/mnt/hdd/rbtc-cold"))
     );
 
-    // A bare network line, and explicit milestone 0 from conf and argv.
-    {
-        let (bare, net) = ("regtest", Network::Regtest);
-        let conf = dir.path().join(format!("{bare}.conf"));
-        std::fs::write(&conf, format!("{bare}\n; also a comment\n\nno_seeds=1\n")).unwrap();
-        let eq = format!("--conf={}", conf.to_str().unwrap());
-        let cfg = ready(&[eq.as_str()]);
-        assert_eq!(cfg.network, net);
-        assert!(!cfg.listen.use_seeds);
-        let mut keyed = NodeConfig::default();
-        assert_eq!(keyed.apply_kv(bare, "1").unwrap(), ConfApply::Applied);
-        assert_eq!(keyed.network, net);
-    }
+    // Explicit milestone 0 from conf and argv.
     for cfg in [
         ready_conf(dir.path(), "milestone.conf", "milestone=0\n", &[]),
         ready(&["--milestone", "0"]),
     ] {
-        assert_eq!(cfg.network, Network::Mainnet);
         assert_eq!(cfg.milestone(), Milestone::NONE);
     }
 
@@ -413,7 +391,7 @@ fn operator_conf_and_argv() {
     let explicit = ready(&["--milestone", "840000"]);
     assert!(explicit.milestone().anchor.is_none());
     assert!(explicit.milestone().skips_scripts_at(1));
-    assert!(ready(&["--network=regtest", "--milestone", "2000000"])
+    assert!(ready(&["--milestone", "2000000"])
         .milestone()
         .skips_scripts_at(1));
     assert_eq!(
@@ -430,8 +408,6 @@ fn operator_conf_and_argv() {
 
     // Kebab flags set the knob the conf key of the same name sets.
     let cfg = ready(&[
-        "--network",
-        "regtest",
         "--sh-index",
         "--sp-tweaks",
         "--sp-tweaks-dust=546",
@@ -454,7 +430,7 @@ fn operator_conf_and_argv() {
     assert!(cfg.listen.max_inbound_explicit);
     assert_eq!(cfg.listen.seednodes, vec!["127.0.0.1:8333".to_string()]);
     assert_eq!(cfg.mempool.min_relay_fee_btc.as_deref(), Some("0.00001000"));
-    assert_eq!(cfg.rpc.listen, Some("127.0.0.1:18443".parse().unwrap()));
+    assert_eq!(cfg.rpc.listen, Some("127.0.0.1:8332".parse().unwrap()));
     assert_eq!(cfg.listen.electrum.unwrap().port(), 50001);
     assert_eq!(cfg.listen.health, Some("127.0.0.1:9332".parse().unwrap()));
     match cfg.listen.esplora.unwrap() {
@@ -538,13 +514,13 @@ fn operator_conf_and_argv() {
     for off in ["--no-listen", "--listen=0"] {
         let cfg = ready(&[off]);
         assert_eq!(cfg.listen.p2p, P2pListen::Off, "{off}");
-        assert!(cfg.listen.p2p_bind_addr(Network::Regtest).is_none());
+        assert!(cfg.listen.p2p_bind_addr().is_none());
     }
     assert_eq!(
-        ready(&["--listen", "127.0.0.1:18445"])
+        ready(&["--listen", "127.0.0.1:8334"])
             .listen
-            .p2p_bind_addr(Network::Regtest),
-        Some("127.0.0.1:18445".parse().unwrap())
+            .p2p_bind_addr(),
+        Some("127.0.0.1:8334".parse().unwrap())
     );
 
     assert_eq!(omitted.mempool.bytes_per_sigop, None);
@@ -580,11 +556,11 @@ fn operator_conf_and_argv() {
 
     // Electrum, Esplora, and `--sh-index` validate independently or together.
     for argv in [
-        &["--network", "regtest", "--electrum-listen"][..],
-        &["--network", "regtest", "--esplora-listen"],
-        &["--network", "regtest", "--sh-index"],
-        &["--network", "regtest", "--sh-index", "--electrum-listen"],
-        &["--network", "regtest", "--sh-index", "--esplora-listen"],
+        &["--electrum-listen"][..],
+        &["--esplora-listen"],
+        &["--sh-index"],
+        &["--sh-index", "--electrum-listen"],
+        &["--sh-index", "--esplora-listen"],
     ] {
         ready(argv)
             .validate()
@@ -621,9 +597,9 @@ fn operator_conf_and_argv() {
 
     // Conf connect/seed/listen survive unrelated CLI flags and are replaced when overridden.
     let replace_dir = TempDir::labeled("node-cli-replace").unwrap();
-    let replace_body = "connect=127.0.0.1:18445\n\
+    let replace_body = "connect=127.0.0.1:8334\n\
                         seed_node=127.0.0.1:8333\n\
-                        listen=127.0.0.1:18444\n";
+                        listen=127.0.0.1:8333\n";
     let kept = ready_conf(
         replace_dir.path(),
         "replace.conf",
@@ -638,7 +614,7 @@ fn operator_conf_and_argv() {
         "replace.conf",
         replace_body,
         &[
-            "--connect=127.0.0.1:18446",
+            "--connect=127.0.0.1:8336",
             "--connect=127.0.0.1:18447",
             "--seed-node=127.0.0.1:8334",
             "--seed-node=127.0.0.1:8335",
@@ -651,7 +627,7 @@ fn operator_conf_and_argv() {
         .listen
         .connect
         .iter()
-        .any(|a| a.to_string() == "127.0.0.1:18445"));
+        .any(|a| a.to_string() == "127.0.0.1:8334"));
     assert_eq!(
         replaced.listen.seednodes,
         vec!["127.0.0.1:8334".to_string(), "127.0.0.1:8335".to_string()]
@@ -1113,7 +1089,7 @@ fn restart_seals_a_pruned_tweak_gap_before_the_prune_height_advances() {
 
     let q = rbitcoin_query::Query::open_or_create_tiny(dir.path()).unwrap();
     assert_eq!(q.tip_height(), Some(Height(289)));
-    let cfg = ready(&["--network", "regtest", "--sp-tweaks", "--prune-seqsigwit"]);
+    let cfg = ready(&["--sp-tweaks", "--prune-seqsigwit"]);
     rbitcoin_node::run::apply_startup_index_mode(&q, &cfg, 0).unwrap();
     let next = q.sptweaks_next_height().unwrap().0;
     let ph = q.pruneheight().expect("tip 289 drops height 1").0;
@@ -1131,13 +1107,7 @@ fn startup_keep_depth_is_applied_before_the_prune_advance() {
     use rbitcoin_primitives::Height;
 
     let (dir, q) = copy_unpruned_288("node-keep-before-prune");
-    let cfg = ready(&[
-        "--network",
-        "regtest",
-        "--prune-seqsigwit",
-        "--prune-seqsigwit-keep-heights",
-        "576",
-    ]);
+    let cfg = ready(&["--prune-seqsigwit", "--prune-seqsigwit-keep-heights", "576"]);
     rbitcoin_node::run::apply_startup_index_mode(&q, &cfg, 0).unwrap();
     assert_eq!(q.seqsigwit_keep_heights(), 576);
     assert_eq!(q.pruneheight(), None);
@@ -1152,13 +1122,7 @@ fn startup_keep_depth_is_applied_before_the_prune_advance() {
         "genesis is inside the wider window"
     );
 
-    let lower = ready(&[
-        "--network",
-        "regtest",
-        "--prune-seqsigwit",
-        "--prune-seqsigwit-keep-heights",
-        "288",
-    ]);
+    let lower = ready(&["--prune-seqsigwit", "--prune-seqsigwit-keep-heights", "288"]);
     rbitcoin_node::run::apply_startup_index_mode(&q, &lower, 0).unwrap();
     assert_eq!(q.seqsigwit_keep_heights(), 288);
     assert_eq!(q.pruneheight(), Some(Height(0)));
@@ -1193,9 +1157,7 @@ fn startup_without_prune_does_not_cut_an_unfinished_wider_window() {
         .unwrap()
         .len();
     assert!(before > rbitcoin_store::file::FILE_HEADER_LEN as u64);
-    let err =
-        rbitcoin_node::run::apply_startup_index_mode(&q, &ready(&["--network", "regtest"]), 0)
-            .unwrap_err();
+    let err = rbitcoin_node::run::apply_startup_index_mode(&q, &ready(&[]), 0).unwrap_err();
     assert!(
         err.to_string().contains("restart with --prune-seqsigwit"),
         "{err}"
@@ -1207,13 +1169,7 @@ fn startup_without_prune_does_not_cut_an_unfinished_wider_window() {
     drop(q);
 
     let q = rbitcoin_query::Query::open_or_create_tiny(dir.path()).unwrap();
-    let cfg = ready(&[
-        "--network",
-        "regtest",
-        "--prune-seqsigwit",
-        "--prune-seqsigwit-keep-heights",
-        "576",
-    ]);
+    let cfg = ready(&["--prune-seqsigwit", "--prune-seqsigwit-keep-heights", "576"]);
     rbitcoin_node::run::apply_startup_index_mode(&q, &cfg, 0).unwrap();
     assert_eq!(q.pruneheight(), None);
     let genesis = q.block_tx_fks(Height(0)).unwrap()[0];
@@ -1233,12 +1189,7 @@ fn startup_without_prune_does_not_cut_an_unfinished_wider_window() {
 fn startup_warns_about_keep_disk_only_when_prune_is_on() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("node-keep-warn");
     let high = (rbitcoin_query::Query::SEQSIGWIT_KEEP_HEIGHTS_WARN + 1).to_string();
-    let off = ready(&[
-        "--network",
-        "regtest",
-        "--prune-seqsigwit-keep-heights",
-        high.as_str(),
-    ]);
+    let off = ready(&["--prune-seqsigwit-keep-heights", high.as_str()]);
     rbitcoin_log::capture_logs(true);
     rbitcoin_node::run::apply_startup_index_mode(&q, &off, 0).unwrap();
     let logs = rbitcoin_log::take_logs();
@@ -1250,8 +1201,6 @@ fn startup_warns_about_keep_disk_only_when_prune_is_on() {
         "prune is off, so the keep is not using disk: {logs:?}"
     );
     let on = ready(&[
-        "--network",
-        "regtest",
         "--prune-seqsigwit",
         "--prune-seqsigwit-keep-heights",
         high.as_str(),
@@ -1290,8 +1239,6 @@ fn startup_refuses_a_lower_keep_before_cutting_an_uncut_stem() {
         .unwrap()
         .len();
     let cfg = ready(&[
-        "--network",
-        "regtest",
         "--prune-seqsigwit",
         "--sp-tweaks",
         "--prune-seqsigwit-keep-heights",
@@ -1313,13 +1260,7 @@ fn startup_refuses_a_lower_keep_before_cutting_an_uncut_stem() {
     drop(q);
 
     let q = rbitcoin_query::Query::open_or_create_tiny(dir.path()).unwrap();
-    let omitted = ready(&[
-        "--network",
-        "regtest",
-        "--prune-seqsigwit",
-        "--prune-seqsigwit-keep-heights",
-        "288",
-    ]);
+    let omitted = ready(&["--prune-seqsigwit", "--prune-seqsigwit-keep-heights", "288"]);
     let err = rbitcoin_node::run::apply_startup_index_mode(&q, &omitted, 0).unwrap_err();
     assert!(err.to_string().contains("does not cover"), "{err}");
     assert_eq!(
@@ -1338,8 +1279,6 @@ fn startup_refuses_a_lower_keep_before_cutting_an_uncut_stem() {
 
     let q = rbitcoin_query::Query::open_or_create_tiny(dir.path()).unwrap();
     let wider = ready(&[
-        "--network",
-        "regtest",
         "--prune-seqsigwit",
         "--sp-tweaks",
         "--prune-seqsigwit-keep-heights",
@@ -1366,13 +1305,10 @@ fn cli_rejects_bad_rpc_cookie_at_launch() {
         let mut args = vec![
             "rbitcoin-node",
             "--smoke",
-            "--network",
-            "regtest",
             "--datadir",
             dir.path().to_str().unwrap(),
             "--log-level",
             "error",
-            "--no-seeds",
             "--milestone",
             "0",
             "--rpc-cookie-file",
@@ -1602,7 +1538,7 @@ fn malformed_env_names_the_var() {
 }
 
 /// `--trust-peer` accepts a single IP or hostname (matching `--connect`),
-/// disables competing listeners/seeds, and rejects clashing flags before
+/// disables competing listeners, and rejects clashing flags before
 /// creating the datadir or after sealing.
 #[test]
 fn trust_peer_config_and_clashes() {
@@ -1632,7 +1568,7 @@ fn check_trust_peer_parsing(root: &Path, absent: &Path, addr: &str) {
     assert_eq!(cfg.listen.connect.len(), 1);
     assert_eq!(cfg.listen.connect[0].to_string(), addr);
     assert!(cfg.listen.connect_dns.is_empty());
-    assert!(!cfg.listen.use_seeds && !cfg.listen.listen_onion && cfg.listen.p2p_extra.is_empty());
+    assert!(!cfg.listen.listen_onion && cfg.listen.p2p_extra.is_empty());
     assert!(matches!(cfg.listen.p2p, P2pListen::Off));
     assert!(cfg.listen.seednodes.is_empty() && cfg.listen.max_inbound == 0);
     assert!(!absent.exists(), "parser must not create the datadir");
@@ -1643,7 +1579,7 @@ fn check_trust_peer_variants(root: &Path, absent: &Path, addr: &str) {
     use rbitcoin_node::config::{P2pListen, DEFAULT_MAX_INBOUND};
     let plain = ready(&["--datadir", absent.to_str().unwrap()]);
     assert!(plain.trust_peer.is_none() && plain.trust_peer_host.is_none());
-    assert!(plain.listen.connect.is_empty() && plain.listen.use_seeds);
+    assert!(plain.listen.connect.is_empty());
     assert!(matches!(plain.listen.p2p, P2pListen::Auto));
     assert_eq!(plain.listen.max_inbound, DEFAULT_MAX_INBOUND);
 
@@ -1674,7 +1610,7 @@ fn check_trust_peer_variants(root: &Path, absent: &Path, addr: &str) {
         dns.listen.connect_dns,
         vec!["seed.example:8333".to_string()]
     );
-    assert!(!dns.listen.use_seeds && matches!(dns.listen.p2p, P2pListen::Off));
+    assert!(matches!(dns.listen.p2p, P2pListen::Off));
 
     let from_conf = ready_conf(
         root,
@@ -1755,7 +1691,6 @@ fn check_trust_peer_clashes(absent: &Path, addr: &str) {
         ),
         (|c| c.listen.listen_onion = true, "--listen"),
         (|c| c.listen.max_inbound = 1, "--max-inbound"),
-        (|c| c.listen.use_seeds = true, "--seed-node"),
         (
             |c| c.listen.seednodes.push("seed.example".into()),
             "--seed-node",
@@ -1771,161 +1706,6 @@ fn check_trust_peer_clashes(absent: &Path, addr: &str) {
             "onion after a seal is the trust-peer listen clash: {err}"
         );
     }
-}
-
-/// Regtest-only overrides: `--regtest-pow-bits`, `--regtest-block-time`,
-/// `--regtest-retarget-interval`, `--test=bip94`, and `--block-version`.
-#[test]
-fn regtest_pow_retarget_bip94_and_block_version_overrides() {
-    let dir = TempDir::labeled("node-cli-regtest").unwrap();
-    check_regtest_pow_bip94_and_version(dir.path());
-    check_regtest_retarget_bounds(dir.path());
-}
-
-fn check_regtest_pow_bip94_and_version(dir: &Path) {
-    // pow bits.
-    let bits = |cfg: &NodeConfig| cfg.chain_params().map(|p| p.regtest_pow_bits_overlay);
-    assert_eq!(bits(&ready(&["--network=regtest"])).unwrap(), None);
-    for (arg, want) in [
-        ("--regtest-pow-bits=0x200fffff", 0x200f_ffff),
-        ("--regtest-pow-bits=200fffff", 0x200f_ffff),
-    ] {
-        let cfg = ready(&["--network=regtest", arg]);
-        assert_eq!(cfg.regtest_pow_bits, Some(want));
-        assert_eq!(bits(&cfg).unwrap().map(|b| b.to_consensus()), Some(want));
-    }
-    let cfg = ready_conf(
-        dir,
-        "pow.conf",
-        "regtest\nregtest_pow_bits=0x1f7fffff\n",
-        &[],
-    );
-    assert_eq!(cfg.regtest_pow_bits, Some(0x1f7f_ffff));
-    assert!(cfg.chain_params().is_ok());
-    assert!(
-        ready(&["--network=mainnet", "--regtest-pow-bits=0x200fffff"])
-            .chain_params()
-            .unwrap_err()
-            .to_string()
-            .contains("regtest only")
-    );
-    assert!(
-        ready(&["--network=regtest", "--regtest-pow-bits=0x2100ffff"])
-            .chain_params()
-            .is_err()
-    );
-    assert_cli_exit2(&["--regtest-pow-bits=nothex"]);
-
-    let regtest = ready(&["--network=regtest", "--block-version=1337"]);
-    regtest.validate().unwrap();
-    assert_eq!(regtest.block_version, Some(1337));
-    // A fixed clock stops peer timers and drops a ban that has not expired
-    // on wall time, and `setmocktime` cannot move it off regtest.
-    let regtest = ready(&["--network=regtest", "--mock-time=1700000000"]);
-    regtest.validate().unwrap();
-    assert_eq!(regtest.mock_time, Some(1_700_000_000));
-    {
-        let network = "--network=mainnet";
-        for (flag, err) in [
-            ("--block-version=1337", "block-version is regtest only"),
-            ("--mock-time=1700000000", "mock-time is regtest only"),
-        ] {
-            let got = ready(&[network, flag]).validate().unwrap_err().to_string();
-            assert!(got.contains(err), "{network} {flag}: {got}");
-        }
-        ready(&[network]).validate().unwrap();
-    }
-}
-
-fn check_regtest_retarget_bounds(dir: &Path) {
-    // Retarget intervals and bounds.
-    let retarget = |cfg: &NodeConfig| cfg.chain_params().map(|p| p.regtest_retarget);
-    let rt_def = ready(&["--network=regtest"]);
-    assert_eq!(retarget(&rt_def).unwrap(), None);
-    assert!(rt_def.chain_params().unwrap().no_pow_retargeting());
-    for (args, spacing, interval) in [
-        (&["--regtest-block-time=10"][..], 10, 2016),
-        (&["--regtest-retarget-interval=60"], 600, 60),
-        (
-            &["--regtest-block-time=10", "--regtest-retarget-interval=60"],
-            10,
-            60,
-        ),
-    ] {
-        let mut argv = vec!["--network=regtest"];
-        argv.extend_from_slice(args);
-        let params = ready(&argv).chain_params().unwrap();
-        assert!(params.regtest_retarget.is_some());
-        assert!(!params.no_pow_retargeting());
-        assert!(!params.allow_min_difficulty_blocks());
-        assert_eq!(params.btc.pow_target_spacing, spacing);
-        assert_eq!(params.difficulty_adjustment_interval(), interval);
-    }
-    let cfg = ready_conf(
-        dir,
-        "retarget.conf",
-        "regtest\nregtest_pow_bits=0x1e07a120\nregtest_block_time=10\nregtest_retarget_interval=60\n",
-        &[],
-    );
-    assert_eq!(
-        (cfg.regtest_block_time, cfg.regtest_retarget_interval),
-        (Some(10), Some(60))
-    );
-    assert_eq!(
-        retarget(&cfg).unwrap().unwrap().start_bits.to_consensus(),
-        0x1e07_a120
-    );
-    for (args, want) in [
-        (
-            &["--network=mainnet", "--regtest-block-time=10"][..],
-            "regtest only",
-        ),
-        (
-            &["--network=regtest", "--regtest-block-time=0"],
-            "greater than zero",
-        ),
-        (
-            &["--network=regtest", "--regtest-retarget-interval=1"],
-            "at least 2",
-        ),
-        (
-            &[
-                "--network=regtest",
-                "--regtest-block-time=1",
-                "--regtest-retarget-interval=3",
-            ],
-            "at least 4 seconds",
-        ),
-        (
-            &[
-                "--network=regtest",
-                "--regtest-block-time=4294967295",
-                "--regtest-retarget-interval=2",
-            ],
-            "too long",
-        ),
-        (
-            &[
-                "--network=regtest",
-                "--regtest-pow-bits=0x01010000",
-                "--regtest-block-time=1",
-                "--regtest-retarget-interval=4",
-            ],
-            "harder than",
-        ),
-        (
-            &[
-                "--network=regtest",
-                "--regtest-pow-bits=0x2000ffff",
-                "--regtest-block-time=10",
-            ],
-            "ceiling",
-        ),
-    ] {
-        let err = ready(args).chain_params().unwrap_err().to_string();
-        assert!(err.contains(want), "{args:?}: {err}");
-    }
-    assert_cli_exit2(&["--regtest-block-time=soon"]);
 }
 
 /// Help and version print to stdout with exit 0, name the IBD download
@@ -1971,41 +1751,15 @@ fn help_and_version_stdout_defaults_and_closed_pipe() {
     }
 }
 
-/// Neighborhood of `print_run_err`. A network marker that is too long is an
-/// init failure, and a held datadir lock is a lock failure. Each names itself
-/// as one plain stderr line.
+/// A held datadir lock is a lock failure, which names itself as one plain
+/// stderr line.
 #[test]
-fn print_run_err_names_startup_failures_on_stderr() {
-    let dir = TempDir::labeled("node-cli-err-marker").unwrap();
-    let marker = dir.path().join(rbitcoin_node::run::NETWORK_MARKER);
-    std::fs::write(&marker, vec![b'x'; 65]).unwrap();
-    let init = std::process::Command::new(env!("CARGO_BIN_EXE_rbitcoin-node"))
-        .args([
-            "--smoke",
-            "--network",
-            "regtest",
-            "--datadir",
-            dir.path().to_str().unwrap(),
-            "--log-level",
-            "error",
-        ])
-        .output()
-        .unwrap();
-    let init_err = String::from_utf8(init.stderr).unwrap();
-    let init_line = format!(
-        "Error: Wrong datadir for network? {} is longer than 64 bytes and is not a network marker",
-        marker.display()
-    );
-    assert!(init_err.lines().any(|line| line == init_line), "{init_err}");
-    assert!(!init.status.success(), "{init_err}");
-
+fn a_held_datadir_lock_is_named_on_stderr() {
     let locked_dir = TempDir::labeled("node-cli-err-lock").unwrap();
     let _hold = rbitcoin_node::lock::lock_dir(locked_dir.path()).unwrap();
     let locked = std::process::Command::new(env!("CARGO_BIN_EXE_rbitcoin-node"))
         .args([
             "--smoke",
-            "--network",
-            "regtest",
             "--datadir",
             locked_dir.path().to_str().unwrap(),
             "--log-level",

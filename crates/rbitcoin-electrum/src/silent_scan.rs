@@ -2,7 +2,6 @@
 
 use bitcoin::bech32::{Bech32m, ByteIterExt, Fe32, Fe32IterExt, Hrp};
 use bitcoin::secp256k1::{PublicKey, SecretKey};
-use bitcoin::Network;
 use rbitcoin_consensus::silent_payments::labeled_spend_key;
 use rbitcoin_consensus::taproot_matches_scan;
 use rbitcoin_primitives::Height;
@@ -40,7 +39,6 @@ pub struct SpSub {
 /// confirmed height, read only when the start is a timestamp.
 pub fn parse_sub(
     params: &Value,
-    network: Network,
     tip: Option<u32>,
     block_time: &dyn Fn(u32) -> Result<u32, String>,
 ) -> Result<SpSub, String> {
@@ -98,7 +96,7 @@ pub fn parse_sub(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("invalid silent payment label key: {e}"))?;
     spend_keys.insert(0, spend);
-    let address = encode_sp_address(network, &scan, &spend);
+    let address = encode_sp_address(&scan, &spend);
     Ok(SpSub {
         scan,
         start,
@@ -196,13 +194,9 @@ pub fn tx_matches(sub: &SpSub, tw: &rbitcoin_consensus::TxTweak) -> bool {
 }
 
 #[doc(hidden)]
-pub fn encode_sp_address(network: Network, scan_sk: &SecretKey, spend: &PublicKey) -> String {
+pub fn encode_sp_address(scan_sk: &SecretKey, spend: &PublicKey) -> String {
     let secp = bitcoin::secp256k1::Secp256k1::new();
     let scan_pk = PublicKey::from_secret_key(&secp, scan_sk);
-    let hrp = match network {
-        Network::Bitcoin => "sp",
-        _ => "tsp",
-    };
     let mut data = Vec::with_capacity(66);
     data.extend_from_slice(&scan_pk.serialize());
     data.extend_from_slice(&spend.serialize());
@@ -210,7 +204,7 @@ pub fn encode_sp_address(network: Network, scan_sk: &SecretKey, spend: &PublicKe
     data.iter()
         .copied()
         .bytes_to_fes()
-        .with_checksum::<Bech32m>(&Hrp::parse_unchecked(hrp))
+        .with_checksum::<Bech32m>(&Hrp::parse_unchecked("sp"))
         .with_witness_version(Fe32::Q)
         .chars()
         .collect()

@@ -25,7 +25,6 @@ use super::ORDERED_HEADERS_SOFT_CAP;
 use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
 use bitcoin::BlockHash;
-use bitcoin::CompactTarget;
 use bitcoin::Work;
 use rbitcoin_net::chain::ChainHub;
 use rbitcoin_net::most_work::saturating_add_work;
@@ -47,19 +46,6 @@ pub const UNPROVEN_LEAD_BLOCKS: u32 = 65_536;
 /// [`UNPROVEN_LEAD_BLOCKS`].
 pub const UNPROVEN_LEAD_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// Difficulty state after a header, so a fork or rewind can retarget without
-/// the abandoned tip's period.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[doc(hidden)]
-pub struct DiffSnap {
-    /// Header that opened the current difficulty period.
-    pub period_header: Option<Header>,
-    pub period_height: u32,
-    /// Last header in this period whose `nBits` are not the min-difficulty limit.
-    pub full_diff_bits: Option<CompactTarget>,
-    pub full_diff_height: u32,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checkpoint {
     pub hash: BlockHash,
@@ -70,11 +56,9 @@ pub struct Checkpoint {
     /// Last header of this reply. Lets the next batch check `nBits` and time
     /// without a row in `header.body`.
     pub header: Option<Header>,
-    /// Up to 11 timestamps ending at `header`, oldest first.
+    /// Up to 11 timestamps ending at `header`, oldest first. The next header's
+    /// difficulty comes from `header` and the one before the last.
     pub times: Vec<u32>,
-    /// Difficulty after this reply. A later fork from this hash retargets
-    /// from here, not from the walk tip.
-    pub diff: DiffSnap,
     /// Address that supplied this reply. A reconnect keeps the address and
     /// must not count as a second peer. Not written to `header.adopt`.
     pub supplied_by: Option<rbitcoin_net::NetAddr>,
@@ -173,8 +157,6 @@ pub struct HeaderWalk {
     /// message has no request id, so each one from that peer answers the
     /// oldest. Not written to `header.adopt`.
     pub asked_tips: HashMap<usize, std::collections::VecDeque<AskedKind>>,
-    /// Difficulty at `base_hash`, restored when every checkpoint is rewound.
-    pub base_diff: DiffSnap,
     /// Heavier-so-far alternate that has not yet passed the candidate.
     pub challenger: Option<Challenger>,
     /// Confirmed chain already proved the anchor; stop stat'ing the sidecar.
@@ -469,14 +451,6 @@ pub fn install_origin(st: &mut IbdWorkState, hub: &ChainHub, loaded: OriginLoade
     st.header_walk.report_epoch = report_epoch;
     if let Some(h) = tip_header {
         seed_tip_times(st, hub, h);
-        note_period_snap(&mut st.header_walk.tip.diff, hub, h, height);
-        note_full_diff_snap(&mut st.header_walk.tip.diff, hub, &h, height);
-    }
-    if let Some(base_hash) = base_hash {
-        if let Some(hdr) = hub.header_of(&base_hash) {
-            note_period_snap(&mut st.header_walk.base_diff, hub, hdr, base_height);
-            note_full_diff_snap(&mut st.header_walk.base_diff, hub, &hdr, base_height);
-        }
     }
     if !arm_walk_bounds(st, hub) {
         // Keep the loaded base. Wiping the walk would look proved and lift
@@ -1059,7 +1033,7 @@ pub fn suppress_competing_chain(
     peer: usize,
     headers: &[Header],
 ) -> bool {
-    if headers.is_empty() || !pow_linked(headers) {
+    if headers.is_empty() || !pow_linked(&hub.params, headers) {
         return false;
     }
     let below = below_floor(hub, &st.header_walk.tip_work());
@@ -1140,8 +1114,13 @@ fn note_invalid_tip(st: &mut IbdWorkState, hash: BlockHash) {
 /// Refuse a linked batch that holds or builds on a rejected block, and
 /// retire `peer` from the walk. The batch's last header is remembered, so
 /// the next batch of that chain is refused too.
-pub fn refuse_invalid_batch(st: &mut IbdWorkState, peer: usize, headers: &[Header]) -> bool {
-    let linked = !headers.is_empty() && pow_linked(headers);
+pub fn refuse_invalid_batch(
+    st: &mut IbdWorkState,
+    hub: &ChainHub,
+    peer: usize,
+    headers: &[Header],
+) -> bool {
+    let linked = !headers.is_empty() && pow_linked(&hub.params, headers);
     refuse_invalid_linked(st, peer, headers, linked)
 }
 
@@ -1350,7 +1329,6 @@ fn cut_walk_to_parent(st: &mut IbdWorkState, hub: &ChainHub, hash: BlockHash, he
         st.header_walk.base_hash = tip.hash;
         st.header_walk.base_height = parent_h;
         st.header_walk.base_work = tip.work.to_be_bytes();
-        st.header_walk.base_diff = tip.diff;
     }
     st.header_walk.tip = tip;
     st.header_walk.report_epoch = Some(report_epoch);
@@ -1399,7 +1377,6 @@ fn cut_back_to(st: &mut IbdWorkState, hub: &ChainHub, hash: BlockHash, height: u
         work: work_at(st, hub, hash).unwrap_or(Work::from_be_bytes([0; 32])),
         header: parent_header(st, hub, hash),
         times: times_ending_at(st, hub, hash),
-        diff: diff_at(st, hub, hash),
         milestone_hash: st.header_walk.tip.milestone_hash,
         ..WalkTip::default()
     };
@@ -1545,7 +1522,7 @@ pub fn offer_alternate(
     // Callers reject an empty batch. An unlinked batch is not a chain we can
     // compare: judging its first header would open a challenger for a reply
     // that does not connect.
-    if !pow_linked(headers) {
+    if !pow_linked(&hub.params, headers) {
         return None;
     }
     // A chain through an abandoned header, at its start or later, is not
@@ -1567,8 +1544,7 @@ pub fn offer_alternate(
         st.header_walk.length_exceeded = true;
         return Some(true);
     }
-    let diff = diff_at(st, hub, prev);
-    if !batch_context_ok(st, hub, headers, &diff) {
+    if !batch_context_ok(st, hub, headers) {
         if let Some(peer) = peer {
             punish_header_peer(st, peer);
         }
@@ -1666,7 +1642,6 @@ pub struct WalkTip {
     pub work: Work,
     pub header: Option<Header>,
     pub times: Vec<u32>,
-    pub diff: DiffSnap,
     pub milestone_hash: Option<BlockHash>,
 }
 
@@ -1679,7 +1654,6 @@ impl Default for WalkTip {
             work: Work::from_be_bytes([0; 32]),
             header: None,
             times: Vec::new(),
-            diff: DiffSnap::default(),
             milestone_hash: None,
         }
     }
@@ -1692,7 +1666,7 @@ fn wide_height(wide: u64, height: u32) -> u64 {
 
 /// One header onto the tip. Milestone latch and the query note stay with the caller.
 #[doc(hidden)]
-pub fn push_header(tip: &mut WalkTip, hub: &ChainHub, hdr: &Header) -> bool {
+pub fn push_header(tip: &mut WalkTip, hdr: &Header) -> bool {
     let Some(cur) = tip.hash else {
         return false;
     };
@@ -1705,8 +1679,6 @@ pub fn push_header(tip: &mut WalkTip, hub: &ChainHub, hdr: &Header) -> bool {
     tip.height = u32::try_from(next).unwrap_or(u32::MAX);
     tip.hash = Some(hdr.block_hash());
     push_times(&mut tip.times, *hdr);
-    note_period_snap(&mut tip.diff, hub, *hdr, tip.height);
-    note_full_diff_snap(&mut tip.diff, hub, hdr, tip.height);
     tip.header = Some(*hdr);
     true
 }
@@ -1716,7 +1688,7 @@ fn advance_tip(tip: &mut WalkTip, hub: &ChainHub, headers: &[Header]) {
         if tip.hash.is_none() {
             break;
         }
-        if !push_header(tip, hub, hdr) {
+        if !push_header(tip, hdr) {
             break;
         }
         if hub.milestone.height > 0 && tip.height == hub.milestone.height {
@@ -1757,7 +1729,6 @@ pub fn checkpoint_at(tip: &WalkTip) -> Checkpoint {
         work: tip.work.to_be_bytes(),
         header: tip.header,
         times: tip.times.clone(),
-        diff: tip.diff,
         supplied_by: None,
     }
 }
@@ -1807,7 +1778,6 @@ pub fn note_challenger(
         height: fork_height,
         work: parent_work,
         times: times_ending_at(st, hub, fork_hash),
-        diff: diff_at(st, hub, fork_hash),
         header: parent_header(st, hub, fork_hash),
         ..WalkTip::default()
     };
@@ -1843,11 +1813,10 @@ pub fn extend_challenger(
     peer: Option<usize>,
     headers: &[Header],
 ) -> bool {
-    let Some(ch) = st.header_walk.challenger.as_ref() else {
+    if st.header_walk.challenger.is_none() {
         return false;
-    };
-    let diff = ch.tip.diff;
-    if !batch_context_ok(st, hub, headers, &diff) {
+    }
+    if !batch_context_ok(st, hub, headers) {
         if let Some(peer) = peer {
             punish_header_peer(st, peer);
         }
@@ -1952,7 +1921,6 @@ pub struct Known {
     pub height: Option<u32>,
     pub work: Option<Work>,
     pub header: Option<Header>,
-    pub diff: Option<DiffSnap>,
     pub times: Option<Vec<u32>>,
 }
 
@@ -1966,9 +1934,6 @@ pub fn consider_tip(found: &mut Known, tip: &WalkTip, hash: BlockHash) {
     if found.header.is_none() {
         found.header = tip.header;
     }
-    if found.diff.is_none() {
-        found.diff = Some(tip.diff);
-    }
     if found.times.is_none() && !tip.times.is_empty() {
         found.times = Some(tip.times.clone());
     }
@@ -1981,9 +1946,6 @@ pub fn consider_checkpoint(found: &mut Known, c: &Checkpoint) {
     if found.header.is_none() {
         found.header = c.header;
     }
-    if found.diff.is_none() {
-        found.diff = Some(c.diff);
-    }
     if found.times.is_none() && !c.times.is_empty() {
         found.times = Some(c.times.clone());
     }
@@ -1995,7 +1957,6 @@ fn known(st: &IbdWorkState, hash: BlockHash) -> Known {
         height: None,
         work: None,
         header: None,
-        diff: None,
         times: None,
     };
     consider_tip(&mut found, &st.header_walk.tip, hash);
@@ -2022,42 +1983,8 @@ fn known(st: &IbdWorkState, hash: BlockHash) -> Known {
         found
             .work
             .get_or_insert(Work::from_be_bytes(st.header_walk.base_work));
-        if found.diff.is_none() {
-            found.diff = Some(st.header_walk.base_diff);
-        }
     }
     found
-}
-
-/// Difficulty to use for a batch that builds on `hash`.
-///
-/// The walk tip's latch is only for the tip. A fork from an earlier checkpoint
-/// retargets from that checkpoint's period, never from the chain being left.
-#[doc(hidden)]
-pub fn diff_at(st: &IbdWorkState, hub: &ChainHub, hash: BlockHash) -> DiffSnap {
-    known(st, hash).diff.unwrap_or_else(|| {
-        stored_path_state(st, hub, hash)
-            .map(|(_, diff)| diff)
-            .unwrap_or_default()
-    })
-}
-
-#[doc(hidden)]
-pub fn note_period_snap(diff: &mut DiffSnap, hub: &ChainHub, header: Header, height: u32) {
-    let interval = hub.params.difficulty_adjustment_interval();
-    if interval > 0 && height.is_multiple_of(interval) {
-        diff.period_header = Some(header);
-        diff.period_height = height;
-    }
-}
-
-#[doc(hidden)]
-pub fn note_full_diff_snap(diff: &mut DiffSnap, hub: &ChainHub, header: &Header, height: u32) {
-    let limit = hub.params.pow_limit.to_compact_lossy();
-    if header.bits != limit {
-        diff.full_diff_bits = Some(header.bits);
-        diff.full_diff_height = height;
-    }
 }
 
 #[doc(hidden)]
@@ -2105,8 +2032,8 @@ pub fn work_at(st: &IbdWorkState, hub: &ChainHub, hash: BlockHash) -> Option<Wor
     if hub.tip_hash() == Some(hash) {
         return hub.chain_work().ok();
     }
-    if let Some(found) = stored_path_state(st, hub, hash) {
-        return Some(found.0);
+    if let Some(found) = stored_path_work(st, hub, hash) {
+        return Some(found);
     }
     // Not the tip, and not on the download path. A confirmed ancestor still
     // has work, so a heavier chain can fork below the tip.
@@ -2123,17 +2050,13 @@ pub fn confirmed_ancestor_work(hub: &ChainHub, hash: BlockHash) -> Option<Work> 
     hub.work_through_height(height.0).ok()
 }
 
-/// Work and difficulty at a header the download path has stored.
+/// Work at a header the download path has stored.
 ///
-/// A checkpoint knows both. A header between checkpoints does not, so a
+/// A checkpoint knows it. A header between checkpoints does not, so a
 /// heavier chain that forks there cannot be compared. Replay from the
 /// nearest earlier checkpoint, the walk base, or the confirmed tip.
 #[doc(hidden)]
-pub fn stored_path_state(
-    st: &IbdWorkState,
-    hub: &ChainHub,
-    hash: BlockHash,
-) -> Option<(Work, DiffSnap)> {
+pub fn stored_path_work(st: &IbdWorkState, hub: &ChainHub, hash: BlockHash) -> Option<Work> {
     let height = *st.hash_height.get(&hash)?;
     if st.height_to_hash.get(&height) != Some(&hash) {
         return None;
@@ -2146,7 +2069,6 @@ pub fn stored_path_state(
                 height: c.height,
                 hash: c.hash,
                 work: Work::from_be_bytes(c.work),
-                diff: c.diff,
             },
             height,
             hash,
@@ -2162,7 +2084,6 @@ pub fn stored_path_state(
                 height: st.header_walk.base_height,
                 hash: base,
                 work: Work::from_be_bytes(st.header_walk.base_work),
-                diff: st.header_walk.base_diff,
             },
             height,
             hash,
@@ -2180,7 +2101,6 @@ pub fn stored_path_state(
             height: tip_h,
             hash: tip,
             work: hub.chain_work().ok()?,
-            diff: DiffSnap::default(),
         },
         height,
         hash,
@@ -2192,7 +2112,6 @@ pub struct StoredAnchor {
     pub height: u32,
     pub hash: BlockHash,
     pub work: Work,
-    pub diff: DiffSnap,
 }
 
 #[doc(hidden)]
@@ -2202,12 +2121,11 @@ pub fn fold_stored_anchor(
     anchor: StoredAnchor,
     height: u32,
     hash: BlockHash,
-) -> Option<(Work, DiffSnap)> {
+) -> Option<Work> {
     let StoredAnchor {
         height: anchor_h,
         hash: anchor_hash,
         mut work,
-        mut diff,
     } = anchor;
     let mut prev = anchor_hash;
     for h in anchor_h.saturating_add(1)..=height {
@@ -2217,11 +2135,9 @@ pub fn fold_stored_anchor(
             return None;
         }
         work = saturating_add_work(work, hdr.work());
-        note_period_snap(&mut diff, hub, hdr, h);
-        note_full_diff_snap(&mut diff, hub, &hdr, h);
         prev = next;
     }
-    (prev == hash).then_some((work, diff))
+    (prev == hash).then_some(work)
 }
 
 #[doc(hidden)]
@@ -2248,7 +2164,7 @@ pub fn adopt_heavier(
     recompute_witness(st);
     let mut link = prev;
     for hdr in headers {
-        if !push_header(&mut tip, hub, hdr) {
+        if !push_header(&mut tip, hdr) {
             break;
         }
         remember_milestone(&mut tip, hub);
@@ -2349,7 +2265,7 @@ pub fn classify(
     ask: HeaderAsk,
     headers: &[Header],
 ) -> HeaderClass {
-    let linked = !headers.is_empty() && pow_linked(headers);
+    let linked = !headers.is_empty() && pow_linked(&hub.params, headers);
     classify_linked(st, hub, ask, headers, linked)
 }
 
@@ -2437,7 +2353,7 @@ pub fn absorb_lookahead(
     if ask == HeaderAsk::Unsolicited {
         return true;
     }
-    if !batch_context_ok(st, hub, headers, &st.header_walk.tip.diff) {
+    if !batch_context_ok(st, hub, headers) {
         punish_header_peer(st, peer);
         clear_peer_ask(st, peer);
         return true;
@@ -2895,7 +2811,7 @@ pub fn note_stored_candidate(
     headers: &[Header],
     reply_len: usize,
 ) {
-    if !st.header_walk.origin || headers.is_empty() || !pow_linked(headers) {
+    if !st.header_walk.origin || headers.is_empty() || !pow_linked(&hub.params, headers) {
         return;
     }
     let Some(tip) = st.header_walk.tip_hash() else {
@@ -2920,7 +2836,7 @@ pub fn short_below_floor(st: &IbdWorkState, hub: &ChainHub, headers: &[Header]) 
     if !st.header_walk.origin
         || headers.is_empty()
         || headers.len() >= rbitcoin_net::codec::MAX_HEADERS_RESULTS
-        || !pow_linked(headers)
+        || !pow_linked(&hub.params, headers)
     {
         return false;
     }
@@ -2959,7 +2875,7 @@ pub fn extend_tip(
     headers: &[Header],
     peer: Option<usize>,
 ) -> bool {
-    if headers.is_empty() || !pow_linked(headers) {
+    if headers.is_empty() || !pow_linked(&hub.params, headers) {
         return false;
     }
     if short_below_floor(st, hub, headers) {
@@ -2996,7 +2912,7 @@ fn extend_connected(
         return false;
     };
     for hdr in headers {
-        if !push_header(&mut st.header_walk.tip, hub, hdr) {
+        if !push_header(&mut st.header_walk.tip, hdr) {
             break;
         }
         remember_milestone(&mut st.header_walk.tip, hub);
@@ -3932,7 +3848,6 @@ pub fn seed_tip_times(st: &mut IbdWorkState, hub: &ChainHub, header: Header) {
 pub fn restore_tip_header(st: &mut IbdWorkState, hub: &ChainHub) {
     let saved = st.header_walk.checkpoints.last().cloned();
     if let Some(c) = saved {
-        st.header_walk.tip.diff = c.diff;
         if let Some(header) = c.header {
             st.header_walk.tip.header = Some(header);
             st.header_walk.tip.times = c.times;
@@ -3943,7 +3858,6 @@ pub fn restore_tip_header(st: &mut IbdWorkState, hub: &ChainHub) {
             return;
         }
     } else {
-        st.header_walk.tip.diff = st.header_walk.base_diff;
         if let Some(header) = st.header_walk.base_hash.and_then(|h| hub.header_of(&h)) {
             seed_tip_times(st, hub, header);
             return;
@@ -3959,12 +3873,7 @@ fn warn_hash_at_height(y: u32, hh: u32) -> bool {
 }
 
 #[doc(hidden)]
-pub fn batch_context_ok(
-    st: &IbdWorkState,
-    hub: &ChainHub,
-    headers: &[Header],
-    diff: &DiffSnap,
-) -> bool {
+pub fn batch_context_ok(st: &IbdWorkState, hub: &ChainHub, headers: &[Header]) -> bool {
     if headers.is_empty() {
         return false;
     }
@@ -3972,7 +3881,7 @@ pub fn batch_context_ok(
     // The recursive call already holds the cell, so it does not opt in again.
     if hub.query.trust_peer() && !rbitcoin_query::confirm_run::confirm_waive(hub.query.as_ref()) {
         return rbitcoin_query::confirm_run::waive_batch(true, || {
-            batch_context_ok(st, hub, headers, diff)
+            batch_context_ok(st, hub, headers)
         });
     }
     let Some(mut parent) = parent_header(st, hub, headers[0].prev_blockhash) else {
@@ -3981,15 +3890,8 @@ pub fn batch_context_ok(
     let Some(mut height) = height_of(st, hub, parent.block_hash()) else {
         return false;
     };
-    // A sidechain retargets from the grandparent, which a snapshot of the
-    // period's first header doesn't have.
-    let per_block = hub.params.sidechain.is_some();
-    let mut grandparent = parent_header(st, hub, parent.prev_blockhash).filter(|_| per_block);
     let mut times = times_ending_at(st, hub, parent.block_hash());
     let mut parent_hash = parent.block_hash();
-    // The min-difficulty walk-back can land on a header earlier in this
-    // reply, so the snapshot advances with the batch.
-    let mut diff = *diff;
     let own_guard = rbitcoin_query::confirm_run::confirm_waive(hub.query.as_ref())
         && !rbitcoin_consensus::collecting();
     let guard = own_guard.then(rbitcoin_consensus::TrustCollect::enter);
@@ -4021,19 +3923,18 @@ pub fn batch_context_ok(
             None => 0,
         };
         parent_hash = hash;
-        let first = if per_block {
-            grandparent
-                .as_ref()
-                .map(rbitcoin_consensus::PeriodFirst::of)
-        } else {
-            period_first(hub, height, st, &diff)
-        };
-        let Some(bits) = expected_lookahead_bits(hub, height, &parent, hdr.time, first, st, &diff)
-        else {
+        let grandparent_time = times.iter().nth_back(1).copied();
+        let Some(bits) = rbitcoin_consensus::next_work_bits(
+            &hub.params,
+            height,
+            parent.bits,
+            parent.time,
+            grandparent_time,
+        ) else {
             stopped = Some((
                 height,
                 hash.to_byte_array(),
-                rbitcoin_consensus::ConsensusError::BadHeader("missing retarget first header"),
+                rbitcoin_consensus::ConsensusError::BadHeader("missing grandparent header"),
             ));
             accepted = false;
             break;
@@ -4043,8 +3944,6 @@ pub fn batch_context_ok(
             rbitcoin_primitives::Height(height),
             hdr,
             mtp,
-            parent.time,
-            first,
             bits,
             hash.to_byte_array(),
         ) {
@@ -4056,9 +3955,6 @@ pub fn batch_context_ok(
             times.remove(0);
         }
         times.push(hdr.time);
-        note_period_snap(&mut diff, hub, *hdr, height);
-        note_full_diff_snap(&mut diff, hub, hdr, height);
-        grandparent = per_block.then_some(parent);
         parent = *hdr;
     }
     let warns = if own_guard {
@@ -4082,76 +3978,6 @@ pub fn batch_context_ok(
         }
     }
     accepted
-}
-
-#[doc(hidden)]
-pub fn expected_lookahead_bits(
-    hub: &ChainHub,
-    height: u32,
-    parent: &Header,
-    header_time: u32,
-    first: Option<rbitcoin_consensus::PeriodFirst>,
-    st: &IbdWorkState,
-    diff: &DiffSnap,
-) -> Option<CompactTarget> {
-    rbitcoin_consensus::next_work_bits(
-        &hub.params,
-        height,
-        parent.bits,
-        parent.time,
-        header_time,
-        first,
-        |h| lookahead_bits_at(diff, st, hub, h),
-    )
-}
-
-#[doc(hidden)]
-pub fn period_first(
-    hub: &ChainHub,
-    height: u32,
-    st: &IbdWorkState,
-    diff: &DiffSnap,
-) -> Option<rbitcoin_consensus::PeriodFirst> {
-    let start_h = hub.params.period_first_height(height)?;
-    let first = if diff.period_height == start_h {
-        diff.period_header
-    } else {
-        None
-    };
-    first
-        .or_else(|| header_on_store(st, hub, start_h))
-        .map(|h| rbitcoin_consensus::PeriodFirst::of(&h))
-}
-
-#[doc(hidden)]
-pub fn lookahead_bits_at(
-    diff: &DiffSnap,
-    st: &IbdWorkState,
-    hub: &ChainHub,
-    height: u32,
-) -> Option<CompactTarget> {
-    let limit = hub.params.pow_limit.to_compact_lossy();
-    if let Some(bits) = diff.full_diff_bits {
-        if height == diff.full_diff_height {
-            return Some(bits);
-        }
-        // Equality already returned the sampled bits. A later height with
-        // harder bits uses the limit.
-        if height
-            .checked_sub(diff.full_diff_height)
-            .is_some_and(|gap| gap != 0)
-            && bits != limit
-        {
-            return Some(limit);
-        }
-    }
-    if let Some(hdr) = header_on_store(st, hub, height) {
-        return Some(hdr.bits);
-    }
-    if hub.params.allow_min_difficulty_blocks() && diff.full_diff_bits.is_none() {
-        return Some(limit);
-    }
-    None
 }
 
 #[doc(hidden)]
@@ -4184,9 +4010,9 @@ pub fn header_on_store(st: &IbdWorkState, hub: &ChainHub, height: u32) -> Option
 }
 
 #[doc(hidden)]
-pub fn pow_linked(headers: &[Header]) -> bool {
+pub fn pow_linked(params: &rbitcoin_consensus::ChainParams, headers: &[Header]) -> bool {
     let mut prev_hash = None;
-    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
+    if !rbitcoin_consensus::headers_pow_ok(params, headers) {
         return false;
     }
     for hdr in headers {
@@ -4200,10 +4026,7 @@ pub fn pow_linked(headers: &[Header]) -> bool {
 }
 
 #[doc(hidden)]
-pub const ADOPT_MAGIC: &[u8; 8] = b"rbtchdr1";
-/// period height u32 ‖ period header 80 ‖ full-diff height u32 ‖ full-diff bits u32.
-#[doc(hidden)]
-pub const DIFF_SNAP_LEN: usize = 4 + 80 + 4 + 4;
+pub const ADOPT_MAGIC: &[u8; 8] = b"rbtchdr2";
 
 /// A missing adopt file is already gone. Any other remove or read error
 /// only changes the log line. Both paths resume from the store.
@@ -4250,37 +4073,10 @@ pub fn read_header(raw: &[u8]) -> Option<Header> {
     bitcoin::consensus::deserialize(raw).ok()
 }
 
-#[doc(hidden)]
-pub fn write_diff(buf: &mut Vec<u8>, diff: &DiffSnap) {
-    buf.extend_from_slice(&diff.period_height.to_le_bytes());
-    write_header(buf, diff.period_header);
-    buf.extend_from_slice(&diff.full_diff_height.to_le_bytes());
-    let bits = diff.full_diff_bits.map(|b| b.to_consensus()).unwrap_or(0);
-    buf.extend_from_slice(&bits.to_le_bytes());
-}
-
 fn le_u32_exact(bytes: &[u8], off: usize) -> u32 {
     let mut word = [0u8; 4];
     word.copy_from_slice(&bytes[off..off + 4]);
     u32::from_le_bytes(word)
-}
-
-#[doc(hidden)]
-pub fn read_diff(bytes: &[u8]) -> Option<DiffSnap> {
-    if bytes.len() < DIFF_SNAP_LEN {
-        return None;
-    }
-    let period_height = le_u32_exact(bytes, 0);
-    let period_header = read_header(&bytes[4..84]);
-    let full_diff_height = le_u32_exact(bytes, 84);
-    let full_bits = le_u32_exact(bytes, 88);
-    let full_diff_bits = (full_bits != 0).then_some(CompactTarget::from_consensus(full_bits));
-    Some(DiffSnap {
-        period_header,
-        period_height,
-        full_diff_bits,
-        full_diff_height,
-    })
 }
 
 #[doc(hidden)]
@@ -4388,7 +4184,6 @@ pub fn save_adopt(st: &mut IbdWorkState, hub: &ChainHub) {
         buf.extend_from_slice(&c.work);
         write_header(&mut buf, c.header);
         write_times(&mut buf, &c.times);
-        write_diff(&mut buf, &c.diff);
     }
     let milestone = st
         .header_walk
@@ -4406,18 +4201,6 @@ pub fn save_adopt(st: &mut IbdWorkState, hub: &ChainHub) {
     buf.extend_from_slice(&st.header_walk.base_height.to_le_bytes());
     buf.extend_from_slice(&st.header_walk.base_work);
     write_header(&mut buf, st.header_walk.tip.header);
-    buf.extend_from_slice(&st.header_walk.tip.diff.period_height.to_le_bytes());
-    write_header(&mut buf, st.header_walk.tip.diff.period_header);
-    buf.extend_from_slice(&st.header_walk.tip.diff.full_diff_height.to_le_bytes());
-    let full_bits = st
-        .header_walk
-        .tip
-        .diff
-        .full_diff_bits
-        .map(|b| b.to_consensus())
-        .unwrap_or(0);
-    buf.extend_from_slice(&full_bits.to_le_bytes());
-    write_diff(&mut buf, &st.header_walk.base_diff);
     let path = adopt_path(hub);
     let tmp = path.with_extension("tmp");
     if std::fs::write(&tmp, &buf).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
@@ -4591,9 +4374,9 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
         return None;
     }
     let n = le_u32_exact(bytes, 8) as usize;
-    const CKPT: usize = 32 + 4 + 32 + 80 + 1 + 11 * 4 + DIFF_SNAP_LEN;
+    const CKPT: usize = 32 + 4 + 32 + 80 + 1 + 11 * 4;
     let body = 12 + n * CKPT;
-    const TAIL: usize = 32 + 32 + 4 + 32 + 80 + 4 + 80 + 4 + 4 + DIFF_SNAP_LEN;
+    const TAIL: usize = 32 + 32 + 4 + 32 + 80;
     if bytes.len() != body + TAIL {
         return None;
     }
@@ -4612,8 +4395,6 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
         off += 80;
         let times = read_times(&bytes[off..off + 1 + 11 * 4])?;
         off += 1 + 11 * 4;
-        let diff = read_diff(&bytes[off..off + DIFF_SNAP_LEN])?;
-        off += DIFF_SNAP_LEN;
         checkpoints.push(Checkpoint {
             hash: BlockHash::from_byte_array(hash),
             height,
@@ -4621,7 +4402,6 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
             work,
             header,
             times,
-            diff,
             supplied_by: None,
         });
     }
@@ -4638,17 +4418,6 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
     base_work.copy_from_slice(&bytes[off..off + 32]);
     off += 32;
     let tip_header = read_header(&bytes[off..off + 80]);
-    off += 80;
-    let period_height = le_u32_exact(bytes, off);
-    off += 4;
-    let period_header = read_header(&bytes[off..off + 80]);
-    off += 80;
-    let full_diff_height = le_u32_exact(bytes, off);
-    off += 4;
-    let full_bits = le_u32_exact(bytes, off);
-    off += 4;
-    let full_diff_bits = (full_bits != 0).then_some(CompactTarget::from_consensus(full_bits));
-    let base_diff = read_diff(&bytes[off..off + DIFF_SNAP_LEN])?;
     let (hash, height, work) = match checkpoints.last() {
         Some(c) => (Some(c.hash), c.height, c.work),
         None => (None, 0, [0u8; 32]),
@@ -4664,12 +4433,6 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
             height,
             work: Work::from_be_bytes(work),
             header: tip_header,
-            diff: DiffSnap {
-                period_header,
-                period_height,
-                full_diff_bits,
-                full_diff_height,
-            },
             milestone_hash,
             ..WalkTip::default()
         },
@@ -4696,7 +4459,6 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
         walk: Lane::default(),
         header_misses: HashMap::new(),
         asked_tips: HashMap::new(),
-        base_diff,
         challenger: None,
         adopt_retired: false,
         max_headers: None,
@@ -4731,10 +4493,6 @@ fn rebase_unproved_base(st: &mut IbdWorkState, hub: &ChainHub) {
     st.header_walk.base_hash = hash;
     st.header_walk.base_work = work.to_be_bytes();
     st.header_walk.witness_height = None;
-    if let Some(hdr) = hash.and_then(|h| hub.header_of(&h)) {
-        note_period_snap(&mut st.header_walk.base_diff, hub, hdr, tip_h);
-        note_full_diff_snap(&mut st.header_walk.base_diff, hub, &hdr, tip_h);
-    }
 }
 
 /// Class A bytes still charged against the lead: only heights above the
@@ -4977,7 +4735,7 @@ pub fn answer_witness_ask(
     if st.header_walk.witness_lead.open != Some(peer) {
         return false;
     }
-    if !rbitcoin_consensus::sidechain::headers_pow_ok(headers) {
+    if !rbitcoin_consensus::headers_pow_ok(&hub.params, headers) {
         return false;
     }
     let _ = take_asked_tip(st, peer);
@@ -4990,7 +4748,7 @@ pub fn answer_witness_ask(
         .first()
         .is_some_and(|hdr| hdr.prev_blockhash == locator);
     if starts_at_locator {
-        let linked = pow_linked(headers);
+        let linked = pow_linked(&hub.params, headers);
         note_header_witness(st, hub, peer, HeaderAsk::InWindow, headers, linked);
     }
     let reached = st

@@ -764,7 +764,7 @@ pub fn structural_validate_spends(
         mtp_cache,
     )?;
     let bip68_ns = t_bip68.elapsed().as_nanos() as u64;
-    rbitcoin_consensus::block::check_coinbase_subsidy(block, ctx, fees)?;
+    rbitcoin_consensus::block::check_coinbase_value(block, ctx, fees)?;
     Ok(StructuralPhaseNs {
         spent_ns,
         spent_abs_ns,

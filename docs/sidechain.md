@@ -5,13 +5,9 @@ coins are scruple coins, 1 grain = 1 sat. They enter and leave through one of sc
 drivechain slots, and the chain is merge-mined with scruple. Transactions, scripts, addresses,
 blocks and the node's interfaces are Bitcoin's.
 
-| `--network` | pegged to scruple's | addresses |
-| ---         | ---                 | ---       |
-| `mainnet`   | mainnet             | `bs1…`    |
-| `regtest`   | devnet              | `bsrt1…`  |
-
-There are no other networks. Without `--slot` the binary is a plain Bitcoin regtest node, for the
-tests it came with. It refuses mainnet then.
+The scruple node that it runs next to and `--slot` say which chain it is: there is one for every slot
+of every scruple network, and the node asks scruple for its network. Everything else is the same on all
+of them, down to the addresses (`bs1…`).
 
 > P2PKH and P2SH addresses (`1…`, `3…`) are the same as on Bitcoin, so nothing stops you from giving
 > somebody one of the wrong chain. The same key can spend on both. There is no replay protection
@@ -22,7 +18,7 @@ tests it came with. It refuses mainnet then.
 It needs a scruple node, whose RPC it reads the drivechain from:
 
 ```
-rbitcoin-node --slot 1 --network mainnet --datadir ./datadir \
+rbitcoin-node --slot 1 --datadir ./datadir \
   --scruple-rpc <scruple RPC> --scruple-dir ~/scruple-data \
   --connect some.peer:8333 \
   --rpc-listen --sh-index --electrum-listen 127.0.0.1:50001
@@ -32,6 +28,16 @@ rbitcoin-node --slot 1 --network mainnet --datadir ./datadir \
 `--connect` or `--seed-node` name the first peer. Ports default to Bitcoin's. The node waits for
 the scruple node when it starts. If that goes away later, blocks that refer to newer scruple
 blocks wait until it is back.
+
+A datadir remembers its chain, and the node refuses to start with that of another one.
+
+### Block time
+
+Blocks should come every 10 minutes. `--block-time 30s` or `--block-time 2m` makes a chain with another
+target, for example for tests. That is another chain, with a chain id and P2P magic of its own, so all of
+its nodes need the same `--block-time`. Don't use a short one where strangers can mine: a block's time may
+be two hours ahead, which is many blocks then, so false times make the next block much easier.
+Fee estimates assume 10 minutes whatever the block time is.
 
 ### Wallets
 
@@ -92,7 +98,7 @@ Miners of this chain vote for that bundle by themselves.
 `bitscruple-miner` mines for a node, and votes on scruple for the peg-outs that this chain wants:
 
 ```
-bitscruple-miner --network mainnet --address <gets the fees> --rpc-token-file datadir/rpc.token \
+bitscruple-miner --address <gets the fees> --rpc-token-file datadir/rpc.token \
   --pool https://pool.example --pool-token-file token
 ```
 
@@ -109,15 +115,16 @@ off for the same reason.
 Everything is as in Bitcoin with all soft forks up to taproot. They are part of the rules from block 1:
 nothing activates later, and there is nothing to signal for. The exceptions:
 
-- **Genesis** is Bitcoin's genesis block of the same network, because wallets tell networks apart
-  by its hash. The P2P magic is specific to the scruple network and slot.
+- **Genesis** is Bitcoin's genesis block, because wallets tell networks apart by its hash. The P2P
+  magic is specific to the scruple network, slot and block time.
 - **Proof of work** is a scruple `AuxProof` that commits to the block hash, for the chain id
-  `blake3("bitscruple-chain-id-v1", "<scruple network>/<slot>")` in scruple's domain-separated form. Its
+  `blake3("bitscruple-chain-id-v1", "<scruple network>/<slot>")` in scruple's domain-separated form. With another
+  block time than 10 minutes, its seconds follow, like `"devnet/1/30s"`. The
   RandomX hash has to meet `nBits`. The proof isn't part of the block. In P2P messages, each header
   in `headers` is followed by the length and bytes of its proof instead of the transaction count,
   and a `cmpctblock` or `block` by those of its own. A proof has at most 1,900 bytes.
-- **Difficulty** changes at every block: `target *= 2^((t - 600) / 21600)`, where `t` is the
-  time between the block's parent and grandparent. The initial and the easiest target are scruple's.
+- **Difficulty** changes at every block: `target *= 2^((t - b) / 36b)`, where `b` is the block time, 600 seconds unless
+  `--block-time` says otherwise, and `t` the time between the block's parent and grandparent. The initial and the easiest target are scruple's.
 - **Reference to scruple:** after BIP34's height push, the coinbase script has a 36-byte push of a scruple
   block's height (little endian) and hash. The block must be in scruple's best chain, and not be below the
   one that the parent refers to.

@@ -1,15 +1,13 @@
 //! A merge-mining proof rides in the `block` P2P message on a sidechain.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::p2p::message::NetworkMessage;
-use bitcoin::p2p::Magic;
-use bitcoin::{Block, BlockHash, CompactTarget, Network};
-use rbitcoin_consensus::sidechain::{self, Sidechain, MAX_PROOF_BYTES};
-use rbitcoin_consensus::ConsensusError;
-use rbitcoin_net::codec::MAX_PROTOCOL_MESSAGE_LENGTH;
+use bitcoin::{Block, Network};
+use rbitcoin_consensus::fake_scruple::FakeScruple;
+use rbitcoin_consensus::sidechain::MAX_PROOF_BYTES;
+use rbitcoin_net::codec::{Wire, MAX_PROTOCOL_MESSAGE_LENGTH};
 use rbitcoin_net::peers::outbound_msg_bytes;
 use rbitcoin_net::v2::{encode_v2_contents, parse_v2_contents};
 
@@ -17,49 +15,6 @@ use rbitcoin_net::v2::{encode_v2_contents, parse_v2_contents};
 /// length prefix is 3 bytes at `MAX_PROOF_BYTES` (0xfd + u16).
 const MAX_BLOCK_WIRE: usize = 4_000_000;
 const MAX_PROOF_PREFIX: usize = 3;
-
-#[derive(Default)]
-struct FakeSidechain {
-    stored: Mutex<HashMap<BlockHash, Vec<u8>>>,
-    offered: Mutex<Vec<(BlockHash, Vec<u8>)>>,
-}
-
-impl Sidechain for FakeSidechain {
-    fn offer_proof(&self, hash: BlockHash, proof: &[u8]) {
-        self.offered.lock().unwrap().push((hash, proof.to_vec()));
-    }
-
-    fn proof(&self, hash: BlockHash) -> Option<Vec<u8>> {
-        self.stored.lock().unwrap().get(&hash).cloned()
-    }
-
-    fn check_pow(&self, _headers: &[(BlockHash, CompactTarget)]) -> bool {
-        true
-    }
-
-    fn withdrawal_ok(&self, _version: u8, _sat: u64) -> bool {
-        true
-    }
-
-    fn check_block(&self, _block: &Block, _fees: i64) -> Result<(), ConsensusError> {
-        Ok(())
-    }
-}
-
-fn fake() -> Arc<FakeSidechain> {
-    static FAKE: OnceLock<Arc<FakeSidechain>> = OnceLock::new();
-    FAKE.get_or_init(|| {
-        let fake = Arc::new(FakeSidechain::default());
-        let installed: Arc<dyn Sidechain> = fake.clone();
-        assert!(sidechain::install(installed));
-        fake
-    })
-    .clone()
-}
-
-fn magic() -> Magic {
-    Magic::from(Network::Regtest)
-}
 
 fn block_with_wire_len(n: usize) -> Block {
     let mut block = genesis_block(Network::Regtest);
@@ -81,18 +36,22 @@ fn block_with_wire_len(n: usize) -> Block {
 
 /// Encode a `block` message with `proof` attached to `block`, decode it again,
 /// and check the block and the proof offered to the sidechain.
-fn round_trip(fake: &FakeSidechain, block: Block, proof: Vec<u8>) -> usize {
+fn round_trip(fake: &Arc<FakeScruple>, block: Block, proof: Vec<u8>) -> usize {
     let hash = block.block_hash();
-    fake.stored.lock().unwrap().insert(hash, proof.clone());
-    fake.offered.lock().unwrap().clear();
+    let wire = Wire {
+        sidechain: fake.clone(),
+        ..Wire::fake()
+    };
+    fake.set_proof(hash, proof.clone());
+    fake.take_offered();
 
-    let contents = encode_v2_contents(NetworkMessage::Block(block.clone())).unwrap();
+    let contents = encode_v2_contents(&wire, NetworkMessage::Block(block.clone())).unwrap();
     let prefix = bitcoin::consensus::encode::VarInt(proof.len() as u64).size();
     let payload_len = block.total_size() + prefix + proof.len();
     // One short-id byte, then the payload.
     assert_eq!(contents.len(), 1 + payload_len);
 
-    let frame = parse_v2_contents(magic(), &contents).unwrap();
+    let frame = parse_v2_contents(&wire, &contents).unwrap();
     assert_eq!(frame.payload_len(), payload_len);
     let decoded = frame.decode();
     assert!(
@@ -100,7 +59,7 @@ fn round_trip(fake: &FakeSidechain, block: Block, proof: Vec<u8>) -> usize {
         "decoded block differs"
     );
 
-    let offered = fake.offered.lock().unwrap().clone();
+    let offered = fake.take_offered();
     if proof.is_empty() {
         assert!(offered.is_empty(), "empty proof must not be offered");
     } else {
@@ -111,7 +70,7 @@ fn round_trip(fake: &FakeSidechain, block: Block, proof: Vec<u8>) -> usize {
 
 #[test]
 fn block_message_carries_its_proof() {
-    let fake = fake();
+    let fake = Arc::new(FakeScruple::default());
     let genesis = genesis_block(Network::Regtest);
 
     // A proof travels after the block.
@@ -136,7 +95,6 @@ fn block_message_carries_its_proof() {
 
 #[test]
 fn outbound_size_includes_the_proof() {
-    let _fake = fake();
     let genesis = genesis_block(Network::Regtest);
     assert_eq!(
         outbound_msg_bytes(&NetworkMessage::Block(genesis.clone())),

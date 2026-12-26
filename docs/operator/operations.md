@@ -1,31 +1,25 @@
 # Node operations
 
-## First hour (regtest)
+## First hour
 
-One loop: mine a block, one Electrum RPC, one Esplora GET. This is **regtest**.
-The default mainnet milestone skips historical scripts on the anchored header
-path. Mainnet: [`mainnet.md`](mainnet.md).
-
-Electrum and Esplora **start without `--sh-index`**. Address/scripthash history
-needs it (fail closed otherwise). JSON-RPC is only there so `rbitcoin-cli` can
-mine.
+The node needs a scruple node ([`sidechain.md`](../sidechain.md)). One on scruple's devnet
+(`scruple node --network devnet`) lets you mine at once.
 
 ```bash
 ./target/release/rbitcoin-node \
   --datadir /tmp/rb-hour \
-  --network regtest \
-  --no-seeds \
+  --slot 1 --block-time 10s \
+  --scruple-rpc 127.0.0.1:18332 --scruple-dir <scruple's data directory> \
   --sh-index \
-  --rpc \
+  --rpc-listen \
   --electrum-listen \
   --esplora-listen
 ```
 
-In another terminal:
+In another terminal, mine with [`bitscruple-miner`](../sidechain.md#mining), then look at the chain:
 
 ```bash
-./target/release/rbitcoin-cli --datadir /tmp/rb-hour --network regtest \
-  generatetodescriptor 1 'raw(51)'
+./target/release/rbitcoin-cli --datadir /tmp/rb-hour getblockcount
 
 python3 - <<'PY'
 import json, socket
@@ -38,9 +32,8 @@ PY
 curl -s http://127.0.0.1:3000/blocks/tip/height
 ```
 
-Expect: a generated block hash list, an Electrum `server.version` result, and
-`1` from Esplora (tip height after the generate). More Electrum/Esplora surface:
-sections below and [`COMPAT.md`](../../COMPAT.md).
+More Electrum/Esplora surface: sections below and [`COMPAT.md`](../../COMPAT.md). Electrum and Esplora
+**start without `--sh-index`**. Address/scripthash history needs it (fail closed otherwise).
 
 ## CLI (operator-first)
 
@@ -58,14 +51,17 @@ Core names (`-maxconnections`, `-whitelist`, `-blocksonly`, `-minimumchainwork`,
 Clean smoke:
 
 ```bash
-./target/release/rbitcoin-node --smoke --datadir /tmp/rb-smoke --network regtest
+./target/release/rbitcoin-node --smoke --datadir /tmp/rb-smoke
 ```
 
 | Flag | Conf | Default |
 |------|------|---------|
 | `--datadir PATH` | `datadir=` | cwd `datadir` (`./datadir` Unix, `.\datadir` Windows) |
 | `--datadir-cold PATH` | `datadir_cold=` | unset — append-only IBD files under `{PATH}/store`: `seqsigwit.*`, `txstat.*`, `input.*`, and (once created) `blockfilter.*` and `sp_tweaks.*`. The pin set stays in `--datadir` |
-| `--network NET` | `network=` | `mainnet` |
+| `--slot N` | `slot=` | required — the drivechain slot on scruple of the sidechain to run |
+| `--block-time TIME` | `block_time=` | `10m` — how often blocks should come (`30s`, `10m`), up to a day. Another value is another chain ([`sidechain.md`](../sidechain.md#block-time)) |
+| `--scruple-rpc HOST:PORT` | `scruple_rpc=` | `127.0.0.1:18332` — the scruple node's RPC server |
+| `--scruple-dir PATH` | `scruple_dir=` | scruple's own default — its data directory, for the RPC cookie |
 | `--listen ADDR:PORT[=onion]` | `listen=` | repeatable P2P bind. One bind with a specific IP and nonzero port can be marked `=onion` |
 | `--no-listen` / `--listen=0` | `listen=0` / `no_listen=` | bind a loopback default; **off** = no clearnet P2P socket |
 | `--listen-onion` | `listen_onion=` | **off** — publish a Tor P2P service via `ADD_ONION` (`{datadir}/onion/p2p.priv`); needs `--tor-control` and `--max-inbound` > 0 |
@@ -91,7 +87,6 @@ Clean smoke:
 | `--log-level LEVEL` | `log_level=` | `info` |
 | `--api-log PATH` | `api_log=` | off — JSONL of Electrum / Esplora / RPC calls |
 | `--asmap PATH` | `asmap=` | unset — try `{datadir}/ip_asn.dat` if present; else prefix groups |
-| `--no-seeds` | `no_seeds=` | seeds on |
 | `--sh-index` | `sh_index=` | **off** — Class B scripthash (address/history; Electrum/Esplora start without it) |
 | `--block-filter-index` | `block_filter_index=` | **off** — BIP158 basic filters. Independent of `--sh-index`. IBD seals them when the flag is on from the start. A later enable still materializes after catch-up: the `rbtc-idx-wb` builder fills the gap from Class A in the background (`index: build from=… to=…`, progress every 10 s with `read=` `build=` `commit=` ms for that interval, `index: build done`). A caught-up chain seals new blocks on the confirm write thread. Follow, relay, and Electrum do not wait for it. With `--sp-tweaks` the same pass builds both indexes. Works with `--prune-seqsigwit`. `tip: accept` shows `bf_ns` and `bf_lag`. `NODE_COMPACT_FILTERS` is advertised once filters first reach the tip (`blockfilter: caught up …`). Peers that connected earlier do not learn the bit. RPC `getblockfilter` serves a sealed height, one block whose parent filter is already sealed, and a stale branch back to that sealed fork point. An unsealed best-chain gap is refused. `/rest/blockfilter/` and P2P serve heights the watermark covers. A stop past the watermark is silence |
 | `--prune-seqsigwit` | `prune_seqsigwit=` | **off** — unpruned reads `seqsigwit.body`. On: witness for the last `--prune-seqsigwit-keep-heights` heights (default and floor 288) lives only in `store/seqsigwit.keep/{height}.ssw` plus a RAM cache. `seqsigwit.body` / `seqsigwit.loc` stay header-sized. Enabling the flag on an archive copies that window out of the stem and cuts the stem. Wire reconstruct below the watermark is refused unless that height is pinned. A pin stays until `unpinseqsigwit`, or until a reorg disconnects that block. Under `--prune-seqsigwit`, `getblockfrompeer` pins a height: an in-window height pins its keep file, and a below-window best-chain height is fetched and its witness restored and pinned. A pinned height whose `store/seqsigwit.keep/{height}.ssw` is missing or torn fails open: restore that file, or remove the height from `store/seqsigwit.pins`, before starting. A torn `seqsigwit.pins` fails open. A missing `seqsigwit.pins` means there are no pins, and open then deletes keep files at or below the prune height. `listseqsigwitpins` lists those hashes, and `getblockchaininfo` reports `seqsigwit_pins`. A pin does not fill a silent-payment index: every unsealed height through the drop has to be pinned. Advertises `NETWORK_LIMITED`. `txout`, `input`, `txstat`, and block filters are not pruned. `--sp-tweaks` is allowed before taproot, and later once every height from that origin through the dropped range is sealed or still inside the keep window (`--prune-seqsigwit-keep-heights`, default 288). A restart whose watermark is still above the prune height, or whose chain has not dropped anything yet, repairs tweaks from the keep window. Enabling tweaks is refused when the index does not already cover every height that has been dropped or will be dropped. Turning this flag on after the tweak index is built is allowed when that index covers every height the cut will drop, and sealed rows keep being served from the index and txout. Startup reseals a tweak gap from the keep window before it advances the prune height |
@@ -147,17 +142,12 @@ Clean smoke:
 | `--peer-timeout SECS` | `peer_timeout=` | unset — net default; `0` is InitError |
 | `--external-ip ENDPOINT` | `external_ip=` | empty — an IP or Tor v3 onion with an optional port. Use `[IPv6]:PORT` to specify an IPv6 port. CLI entries replace config-file entries for the same host in place and append entries for other hosts |
 | `--seed-node HOST` | `seed_node=` | extra seeds (repeatable) |
-| `--mock-time UNIX` | `mock_time=` | unset — wall clock; `0` allowed. Regtest only: sets the chain, peer, and mempool clocks as `setmocktime` does. Other networks refuse to start with it |
 | `--max-tip-age SECS` | `max_tip_age=` | unset — hub relay-inhibited age (default 24h) |
-| `--block-version N` | `block_version=` | unset — regtest only: the version of `generate*` blocks and templates in place of Core `ComputeBlockVersion`. Other networks refuse to start with it (Core ignores `-blockversion` there) |
 | `--block-min-tx-fee BTC` | `block_min_tx_fee=` | unset — template min tx fee; garbage/negatives fail start |
 | `--bytes-per-sigop N` | `bytes_per_sigop=` | 20 — policy size is `max(weight, sigops*N)/4` for feerate; `0` disables |
 | `--block-reserved-sigops N` | `block_reserved_sigops=` | 400 — sigop budget held for coinbase/template overhead; admission and template selection allow a running cost of exactly 80_000 and reject one that would pass it; range 0–80000 |
 | `--alert-notify CMD` | `alert_notify=` | unset — `%s` = warning; fires once |
 | `--startup-notify CMD` | `startup_notify=` | unset |
-| `--regtest-pow-bits BITS` | `regtest_pow_bits=` | unset — regtest only. Compact bits in hex (`0x1f7fffff`, `0x` optional). Without retargeting, a block at height >= 1 must carry them in place of `0x207fffff`, except a retarget height (a multiple of 144, as in Core), which keeps the parent's bits (including the pow limit), and a block more than 2 × spacing after its parent (block 1 on a real clock), which may still use the pow-limit bits. That sets the difficulty of a chain still at the pow limit: a chain already carrying harder bits keeps them, with or without the flag and whatever its value, so a new value needs a fresh chain. With `--regtest-block-time` or `--regtest-retarget-interval`, heights 1 through the first retarget height must carry them, on a new chain or an existing one, and later heights retarget. None of those exceptions applies. `generatetoaddress` returns an error when the target does not fit one nonce span. Refused on other networks, and for zero, negative or overflowing bits and bits not harder than the limit |
-| `--regtest-block-time SECS` | `regtest_block_time=` | unset — regtest only. Turns on mainnet retargeting toward one block per SECS (600 when only the interval is set). Clears regtest's no-retarget and min-difficulty rules. Heights 1 through the first retarget height carry `--regtest-pow-bits`, or the ceiling bits when unset. A retarget holds the measured timespan between a quarter of SECS × interval, rounded down, and four times it (Core's arithmetic; a timespan that is not a multiple of 4 can rise more than 4x, 7x at 7 seconds). It stays between the floor, the smallest target whose hardest step stays above zero, and the ceiling, the largest target whose product with four timespans fits 256 bits. Refused for 0, on other networks, for SECS × interval under 4 seconds or past `u32::MAX`, and with `--regtest-pow-bits` easier than the ceiling or harder than the floor. Turned on over an existing chain, it applies to new blocks. Stored blocks are not checked again. Heights through the first retarget height expect the start bits, whatever bits the chain carries. Above it, a block keeps its parent's bits until the next retarget height, which brings them between the floor and the ceiling |
-| `--regtest-retarget-interval N` | `regtest_retarget_interval=` | unset — regtest only. Blocks per retarget period (2016 when only the block time is set); at least 2. Also turns retargeting on |
 | `--min-chain-work HEX` | `min_chain_work=` | unset. This is the densify, relay, and wallet-listener work floor: Electrum and Esplora stay unbound until tip work reaches it (then bind automatically during tip-follow once any `--sh-index` readiness is also met). During initial block download, a `headers` message shorter than 2,000 that ends an outbound full-relay or block-relay peer's chain under the floor disconnects that peer (`outbound_insufficient_work_disconnect`). A full 2,000-header page does not. A later shorter fork does not drop a peer whose stored best-known header already meets the floor. Inbound peers, `--connect`, and `--trust-peer` stay. An `inv`, `block`, or `cmpctblock` does not replace that best-known header with less work or with unknown work. The work measured for the header is kept after it leaves the pending map (`best_known_moves_forward`) |
 | `--check-blocks N` | `check_blocks=` | 6; `0` / negative = whole chain |
 | `--ua-comment STR` | `ua_comment=` | empty — BIP14 subversion |
@@ -167,13 +157,11 @@ Clean smoke:
 Conf file: simple `key=value` lines (`#` comments). CLI overrides conf. Example:
 
 ```
-network=regtest
+slot=1
 max_inbound=64
 mempool_size_mb=100
 ```
 
-
-The message start is `2dae4e98`.
 
 ### P2P via system Tor SOCKS
 
@@ -261,7 +249,7 @@ picks a free Tor port. To choose both ports, supply both the ordinary bind and
 `--listen ADDR:PORT=onion`. An explicit `=onion` bind by itself serves Tor only.
 With `--no-listen`, the OS picks a free port for the implicit Tor listener.
 
-Tor's `ADD_ONION` exposes the network default P2P port (8333, regtest 18444). The key is saved at `{datadir}/onion/p2p.priv` (0600). This needs
+Tor's `ADD_ONION` exposes the default P2P port (8333). The key is saved at `{datadir}/onion/p2p.priv` (0600). This needs
 `--tor-control` and `--max-inbound` > 0. `--no-discover` still gossips that
 onion via `addrv2` and lists it in `getnetworkinfo.localaddresses`; it does not
 gossip `--external-ip`. `--max-inbound 0` refuses inbound slots and cannot be
@@ -478,14 +466,13 @@ in-process and no TUN in CI. NixOS: `cjdns.reachable`; `After`/`Wants`
 `cjdns.service`. Do not start a cjdns router from this module.
 
 `--datadir` holds the node root (`store/`, `mempool/`, `peers`, `network`,
-`rpc.token`, `rpc.sock`). Use one `--datadir` per network: the node never adds a
-per-network subdirectory. `network` is one line, the network name and its P2P
-message start (`regtest fabfb5da`), written on the first start. Every
-`--slot` has its own message start.
+`rpc.token`, `rpc.sock`). Use one `--datadir` per chain: the node never adds a
+subdirectory. `network` is one line, the P2P message start of the chain, written
+on the first start. Every `--slot`, `--block-time` and scruple network has its own.
 
-Once the file exists, a start on another network or slot refuses with `Wrong datadir for network?` before the store opens,
+Once the file exists, a start on another chain refuses with `Wrong datadir for network?` before the store opens,
 before any peer, and before RPC serves. A datadir with no `network` file, or an
-empty one, adopts the network of the next start that passes the stored-genesis
+empty one, adopts the chain of the next start that passes the stored-genesis
 check, and logs `datadir: no network marker in …; adopting …`. A fresh datadir
 logs the same line on its first start.
 
@@ -554,7 +541,7 @@ mv /mnt/nvme/rbtc/store/blockfilter.idx /mnt/nvme/rbtc/store/blockfilter.body \
 Operational logs go to **stderr** with UTC timestamps:
 
 ```
-2026-07-15T03:04:26.725Z INFO  rbitcoin-node starting version=… network=mainnet …
+2026-07-15T03:04:26.725Z INFO  rbitcoin-node starting version=… …
 ```
 
 | Control | Values |
@@ -864,7 +851,7 @@ unbroadcast count, and one short lock on the progress registry. NixOS:
 
 | Metric | Type | Equals |
 |--------|------|--------|
-| `rbitcoin_build_info{version,network}` | gauge | `1`; version and `network=` from the startup line |
+| `rbitcoin_build_info{version}` | gauge | `1`; version from the startup line |
 | `rbitcoin_phase{phase}` | gauge | `1` for the current `/readyz` phase, `0` for the others |
 | `rbitcoin_ready` | gauge | `1` when `/readyz` is 200 |
 | `rbitcoin_blocks` | gauge | `getblockchaininfo.blocks` |

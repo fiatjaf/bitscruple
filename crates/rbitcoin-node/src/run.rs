@@ -14,14 +14,13 @@ use rbitcoin_log::{debug, info, log_enabled, warn, Category, Level};
 use rbitcoin_net::netaddr::ExternalEndpoint;
 use rbitcoin_net::peers::OutboundSlots;
 use rbitcoin_net::{
-    default_port, netgroup_net, sample_reset_serve_perf, socks_dns_seed_dests, AddrMan, AsMap,
-    BlockingRegion, ChainHub, Dialer, MempoolHub, NetAddr, OutboundPass, P2PNode, PeerConnType,
-    TipEvent,
+    netgroup_net, sample_reset_serve_perf, AddrMan, AsMap, BlockingRegion, ChainHub, Dialer,
+    MempoolHub, NetAddr, OutboundPass, P2PNode, PeerConnType, TipEvent,
 };
-use rbitcoin_primitives::Network;
+use rbitcoin_primitives::P2P_PORT;
 use rbitcoin_query::connect::ShWritebehind;
 use rbitcoin_query::{spawn_sh_writebehind, Query, SpendSync};
-use rbitcoin_rpc::{gbt_template_from_hub, run_rpc, HubRegtest, RpcConfig, RpcHandle, RpcRegtest};
+use rbitcoin_rpc::{gbt_template_from_hub, run_rpc, RpcConfig, RpcHandle};
 use rbitcoin_store::durability::Durable as _;
 use rbitcoin_store::StoreError;
 use rbitcoin_sv2::{run_sv2_tp, Sv2TpConfig, Sv2TpHandle};
@@ -45,16 +44,11 @@ impl std::fmt::Debug for NodeHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("NodeHandle")
             .field("config", &self.config)
-            .field("network", &self.config.network)
             .finish()
     }
 }
 
 impl NodeHandle {
-    pub fn network_name(&self) -> &'static str {
-        self.config.network.as_str()
-    }
-
     pub fn shutdown(self) -> Result<(), NodeError> {
         self.query.flush()?;
         Ok(())
@@ -240,6 +234,7 @@ pub async fn start_rpc_listener(
     node: &P2PNode,
     mempool: &Arc<MempoolHub>,
     shared_peers: &Arc<std::sync::Mutex<AddrMan>>,
+    scruple: Option<Arc<rbitcoin_scruple::Node>>,
 ) -> Result<Option<RpcHandle>, NodeError> {
     if !(config.rpc.socket || config.rpc.listen.is_some()) {
         return Ok(None);
@@ -253,7 +248,6 @@ pub async fn start_rpc_listener(
         },
         socket_shared: config.rpc.socket_path.is_some(),
         datadir: config.datadir.path.clone(),
-        network: config.network,
         token_path: Some(config.rpc_token_path()),
         cookie_path: config.rpc_cookie_path(),
         cookie_perms: config.rpc.cookie_perms,
@@ -268,15 +262,10 @@ pub async fn start_rpc_listener(
         package_dialect: config.rpc.package_dialect,
         client_version: config.rpc.client_version,
     };
-    let miner: Option<Arc<dyn RpcRegtest>> = if config.network == Network::Regtest {
-        Some(Arc::new(HubRegtest(Arc::clone(&node.hub))))
-    } else {
-        None
-    };
     let h = run_rpc(
         rcfg,
         Arc::clone(mempool),
-        miner,
+        scruple,
         Arc::clone(&node.peers),
         Arc::clone(&node.hub),
         Arc::clone(shared_peers),
@@ -376,28 +365,42 @@ pub async fn mempool_blocking<T: Send + 'static>(
     .map_err(|e| NodeError::Config(format!("mempool task: {e}")))
 }
 
-/// Datadir file that records the network the datadir was created for.
+/// Datadir file that records the chain the datadir was created for.
 #[doc(hidden)]
 pub const NETWORK_MARKER: &str = "network";
 
-/// Longest [`NETWORK_MARKER`] read. The line is a network name and eight hex
-/// digits; a longer file is not one this node wrote.
+/// Longest [`NETWORK_MARKER`] read. A longer file is not one this node wrote.
 const NETWORK_MARKER_MAX: u64 = 64;
 
-/// Start the node: ensure datadir, exclusive-lock, refuse another network's
-/// datadir, open store.
+/// Open the store without running a chain, except in tests.
 pub fn run_node(config: NodeConfig) -> Result<NodeHandle, NodeError> {
+    let magic = config.test_chain.as_ref().map(|chain| chain.0.magic);
+    open_node(config, magic)
+}
+
+/// Start the node: ensure datadir, exclusive-lock, refuse another chain's
+/// datadir, open store.
+fn open_node(config: NodeConfig, magic: Option<[u8; 4]>) -> Result<NodeHandle, NodeError> {
     config.ensure_datadir()?;
     let dir_locks = crate::lock::lock_node_dirs(&config)?;
-    let params = config.chain_params()?;
-    let marker = DatadirNetwork::check(config.datadir.path(), config.network, &params)?;
+    let marker = magic
+        .map(|magic| DatadirNetwork::check(config.datadir.path(), magic))
+        .transpose()?;
     request_forced_sh_rebuild(&config)?;
     let query = Query::open_or_create_layout_checkblocks(
         config.store_layout(),
         config.check_blocks_window(),
     )?;
-    refuse_foreign_genesis(&query, &params)?;
-    marker.record()?;
+    let genesis = config.test_chain.as_ref().map(|chain| chain.0.genesis_hash);
+    refuse_foreign_genesis(
+        &query,
+        genesis.unwrap_or_else(|| {
+            bitcoin::constants::genesis_block(bitcoin::Network::Bitcoin).block_hash()
+        }),
+    )?;
+    if let Some(marker) = marker {
+        marker.record()?;
+    }
     rbitcoin_query::replay_spend_annotations(&query)
         .map_err(|e| NodeError::Init(format!("spend annotation replay: {e}")))?;
     Ok(NodeHandle {
@@ -422,10 +425,9 @@ fn request_forced_sh_rebuild(config: &NodeConfig) -> Result<(), NodeError> {
     rbitcoin_store::scripthash::mark_sh_rebuild(&store).map_err(NodeError::Store)
 }
 
-/// The network a datadir was created for: its name and P2P message start,
-/// one line in [`NETWORK_MARKER`]. Every sidechain has Bitcoin's genesis
-/// block, so [`refuse_foreign_genesis`] cannot tell them apart. The message
-/// start can.
+/// The chain a datadir was created for: its P2P message start, in
+/// [`NETWORK_MARKER`]. Every sidechain has Bitcoin's genesis block, so
+/// [`refuse_foreign_genesis`] cannot tell them apart.
 #[doc(hidden)]
 #[must_use = "record the marker once the store has opened"]
 pub struct DatadirNetwork {
@@ -437,23 +439,16 @@ pub struct DatadirNetwork {
 impl DatadirNetwork {
     /// Refuse a datadir whose marker names another network. Runs before the
     /// store opens, before any peer, and before RPC serves.
-    pub fn check(
-        datadir: &Path,
-        network: rbitcoin_primitives::Network,
-        params: &rbitcoin_consensus::ChainParams,
-    ) -> Result<Self, NodeError> {
+    pub fn check(datadir: &Path, magic: [u8; 4]) -> Result<Self, NodeError> {
         let path = datadir.join(NETWORK_MARKER);
-        let started = format!(
-            "{} {}",
-            network.as_str(),
-            rbitcoin_net::service::magic_for_params(params)
-        );
+        let started = rbitcoin_primitives::hex_encode(magic);
         let stored = read_network_marker(&path)?;
-        let stored = stored.trim();
+        // Older versions put the network's name before it.
+        let stored = stored.split_whitespace().last().unwrap_or_default();
         let missing = stored.is_empty();
         if !missing && stored != started {
             return Err(NodeError::Init(format!(
-                "Wrong datadir for network? stored network {stored} does not match started network {started}. Use a separate --datadir for each network."
+                "Wrong datadir for network? stored network {stored} does not match started network {started}. Use a separate --datadir for each slot, block time and scruple network."
             )));
         }
         Ok(Self {
@@ -537,22 +532,18 @@ fn read_network_marker(path: &Path) -> Result<String, NodeError> {
 /// empty store and still opens. A different genesis is the wrong network.
 /// This does not write the network into `store/meta`.
 #[doc(hidden)]
-pub fn refuse_foreign_genesis(
-    query: &Query,
-    params: &rbitcoin_consensus::ChainParams,
-) -> Result<(), NodeError> {
+pub fn refuse_foreign_genesis(query: &Query, genesis: bitcoin::BlockHash) -> Result<(), NodeError> {
     let stored = match query.header_at_height(rbitcoin_primitives::Height::GENESIS) {
         Ok(Some((_, rec))) => rec.hash,
         Ok(None) => return Ok(()),
         Err(e) => return Err(NodeError::Init(format!("genesis header: {e}"))),
     };
-    if stored == bitcoin::hashes::Hash::to_byte_array(params.genesis_hash) {
+    if stored == bitcoin::hashes::Hash::to_byte_array(genesis) {
         return Ok(());
     }
     let stored_hash = <bitcoin::BlockHash as bitcoin::hashes::Hash>::from_byte_array(stored);
     Err(NodeError::Init(format!(
-        "Incorrect or no genesis block found. Wrong datadir for network? stored genesis {stored_hash} does not match started genesis {}",
-        params.genesis_hash
+        "Incorrect or no genesis block found. Wrong datadir for network? stored genesis {stored_hash} does not match started genesis {genesis}"
     )))
 }
 
@@ -587,6 +578,18 @@ fn os_error_text(e: &std::io::Error) -> String {
     }
 }
 
+/// Run something that blocks and can be told to give up, which SIGTERM and SIGINT do.
+async fn while_not_stopped<T: Send + 'static>(
+    work: impl FnOnce(&dyn Fn() -> bool) -> Result<T, String> + Send + 'static,
+) -> Result<T, NodeError> {
+    let stop = Shutdown::new();
+    spawn_signal_handler(Arc::clone(&stop));
+    tokio::task::spawn_blocking(move || work(&|| stop.requested()))
+        .await
+        .map_err(|e| NodeError::Init(e.to_string()))?
+        .map_err(NodeError::Init)
+}
+
 /// Long-running P2P (+ optional Electrum): seed resolve, catch-up, persistent follow, progress logs.
 ///
 /// Cleanly exits on **SIGTERM** / **SIGINT** (`kill <pid>` or Ctrl+C): flushes the store
@@ -594,7 +597,7 @@ fn os_error_text(e: &std::io::Error) -> String {
 /// hold the process).
 #[allow(clippy::cognitive_complexity)] // node bring-up / P2P follow loop
 pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
-    let status = NodeStatus::new(config.network, config.shindex);
+    let status = NodeStatus::new(config.shindex);
     let _health = match config.listen.health {
         Some(addr) => {
             let health = run_health(addr, Arc::clone(&status), config.metrics)
@@ -605,9 +608,22 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         }
         None => None,
     };
-    let handle = run_node(config.clone())?;
+    // The scruple node says which chain this is, so nothing starts without it.
+    let scruple = match (&config.test_chain, config.slot) {
+        (Some(_), _) => None,
+        (None, Some(slot)) => {
+            let (node, block_time) = (config.scruple_node(), config.block_time);
+            let connect = while_not_stopped(move |stop| {
+                rbitcoin_scruple::Config::connect(node, slot, block_time, stop)
+            });
+            Some(connect.await?)
+        }
+        (None, None) => return Err(NodeError::Config("slot is required".into())),
+    };
+    let magic = scruple.as_ref().map(rbitcoin_scruple::Config::magic);
+    let magic = magic.or(config.test_chain.as_ref().map(|chain| chain.0.magic));
+    let handle = open_node(config.clone(), magic)?;
     status.enter(Phase::Starting);
-    let params = config.chain_params()?;
     let milestone = config.milestone();
     if let Some(anchor) = milestone.anchor {
         info!(
@@ -623,30 +639,31 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     apply_startup_index_mode(&handle.query, &config, SP_TWEAKS_ORIGIN)?;
     rbitcoin_query::prepare_live_indexes(&handle.query)
         .map_err(|e| crate::error::NodeError::Init(format!("index startup repair failed: {e}")))?;
-    let clearnet_listen = config.listen.p2p_bind_addr(config.network).is_some();
-    let bind = config.listen.start_p2p_bind(config.network);
+    let clearnet_listen = config.listen.p2p_bind_addr().is_some();
+    let bind = config.listen.start_p2p_bind();
     let p2p_inbound = bind.is_some() && config.listen.max_inbound > 0;
 
-    let sidechain = match config.scruple()? {
+    let sidechain = match scruple {
         Some(scruple) => {
-            let (params, datadir) = (params.clone(), config.datadir.path().to_path_buf());
-            let stop = Shutdown::new();
-            spawn_signal_handler(Arc::clone(&stop));
-            let started = tokio::task::spawn_blocking(move || {
-                rbitcoin_scruple::Node::start(scruple, params, &datadir, || stop.requested())
+            let datadir = config.datadir.path().to_path_buf();
+            let start = while_not_stopped(move |stop| {
+                rbitcoin_scruple::Node::start(scruple, &datadir, stop)
             });
-            let started = started.await.map_err(|e| NodeError::Init(e.to_string()))?;
-            Some(started.map_err(NodeError::Init)?)
+            Some(start.await?)
         }
         None => None,
+    };
+    let params = match (&sidechain, &config.test_chain) {
+        (Some(sidechain), _) => sidechain.params().clone(),
+        (None, Some(chain)) => rbitcoin_consensus::ChainParams::clone(&chain.0),
+        (None, None) => return Err(NodeError::Config("slot is required".into())),
     };
 
     let start_tip = handle.query.tip_height().map(|h| h.0).unwrap_or(0);
     let run_started = Instant::now();
     info!(
-        "rbitcoin-node starting version={} network={} datadir={}{} tip={start_tip} io={}",
+        "rbitcoin-node starting version={} datadir={}{} tip={start_tip} io={}",
         env!("CARGO_PKG_VERSION"),
-        config.network.as_str(),
         config.datadir.path().display(),
         config
             .datadir
@@ -713,7 +730,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     }
     let spend_sync = SpendSync::spawn(std::sync::Arc::clone(&node.hub.query));
     status.attach_p2p(&node.hub, &node.peers);
-    let implicit_onion_bind = config.listen.implicit_onion_bind(config.network);
+    let implicit_onion_bind = config.listen.implicit_onion_bind();
     let requested_onion_bind = config.listen.onion_bind.or(implicit_onion_bind);
     let onion_is_primary = !clearnet_listen;
     let mut onion_bind = requested_onion_bind
@@ -724,11 +741,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             .add_listen(*extra)
             .await
             .map_err(|e| p2p_start_err(&format!("p2p extra listen {extra}"), e))?;
-        info!(
-            "rbitcoin-node listening on {} ({})",
-            bound,
-            config.network.as_str()
-        );
+        info!("rbitcoin-node listening on {}", bound,);
     }
     if let Some(addr) = requested_onion_bind.filter(|_| !onion_is_primary) {
         let bound = node.add_listen(addr).await.map_err(|e| {
@@ -764,9 +777,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     } else {
         node.hub.set_rpc_wait_tip_idle(config.rpc.wait_tip_idle);
     }
-    if let Some(t) = config.mock_time {
-        node.hub.clock.set_mock(t);
-    }
     if let Some(h) = node.hub.query.tip_height() {
         if let Ok(Some((_, rec))) = node.hub.query.header_at_height(h) {
             if crate::error::tip_too_far_in_future(rec.timestamp, node.hub.clock.now_secs()) {
@@ -774,9 +784,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                 return Err(NodeError::FutureTip);
             }
         }
-    }
-    if let Some(v) = config.block_version {
-        node.hub.set_block_version(v);
     }
     if let Some(s) = config.block_min_tx_fee_btc.as_deref() {
         match parse_btc_to_sat(s) {
@@ -847,11 +854,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     }
     mempool.start_recheck_loaded();
     node.peers.attach_mempool(&mempool);
-    // Before inbound opens at `publish_local_endpoints`, so no session is
-    // stamped on the wall clock.
-    if let Some(t) = config.mock_time {
-        node.peers.set_mock_clocks(&mempool, t.max(0) as u64);
-    }
     status.attach_mempool(&mempool);
     // Proxy and onion are how the one trusted peer is reached. This node's
     // own txs stay on that session. Isolated broadcast dials other nodes.
@@ -871,7 +873,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     }
     node.peers.set_discover_from_peers(from_peers);
     node.peers.set_clearnet_listen(clearnet_listen);
-    let onion_public_port = config.network.default_p2p_port();
+    let onion_public_port = P2P_PORT;
     if !clearnet_listen && (config.listen.listen_onion || onion_bind.is_some()) {
         node.peers.set_tor_only_public_port(onion_public_port);
     }
@@ -914,16 +916,9 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     );
 
     if node.local_addr.port() == 0 {
-        info!(
-            "rbitcoin-node P2P outbound-only ({})",
-            config.network.as_str()
-        );
+        info!("rbitcoin-node P2P outbound-only",);
     } else {
-        info!(
-            "rbitcoin-node listening on {} ({})",
-            node.local_addr,
-            config.network.as_str()
-        );
+        info!("rbitcoin-node listening on {}", node.local_addr,);
     }
 
     let shutdown = node_shutdown(&node.hub.query);
@@ -1053,14 +1048,12 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         dialer: config.listen.dialer(),
         i2p_sam: config.listen.i2p_sam,
     });
-    node.peers.set_connect_hosts(
-        config.listen.connect_dns.clone(),
-        config.network.default_p2p_port(),
-    );
+    node.peers
+        .set_connect_hosts(config.listen.connect_dns.clone(), P2P_PORT);
     let dns_resolved = if shutdown.requested() {
         Vec::new()
     } else if config.listen.proxy.is_some() {
-        proxied_connect_names(&config.listen.connect_dns, config.network)
+        proxied_connect_names(&config.listen.connect_dns)
     } else {
         resolve_connect_dns(&config, &node.peers).await
     };
@@ -1070,83 +1063,21 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     for c in &dns_resolved {
         addrman.add_addr(*c);
     }
-    let mut proxy_seeds_queued = false;
     let replies_before_seeds = node.peers.addrfetch_replies();
-    // A known book tries its own peers first. The DNS seeds wait on
-    // `dns_seeds_when_needed` in the background once the book is shared.
-    let known_book = addrman.len();
-    let dns_seeds_deferred = should_resolve_dns_seeds(&config) && known_book > 0;
-    if should_resolve_default_seeds(&config) {
-        if !shutdown.requested() {
-            info!(
-                "ibd: resolving DNS/fixed seeds for {}…",
-                config.network.as_str()
-            );
-            let n_before = addrman.len();
-            if should_resolve_dns_seeds(&config) && !dns_seeds_deferred {
-                let network = config.network;
-                let resolve = move || rbitcoin_net::resolve_dns_seeds(network);
-                if let Some(addrs) = dns_seeds_when_needed(0, || 0, &shutdown, resolve).await {
-                    addrman.inject(addrs);
-                }
-            }
-            let fixed = addrman.add_fixed_seeds(config.network);
-            info!(
-                "ibd: seeds resolved (+{} new, {fixed} fixed, book={})",
-                addrman.len().saturating_sub(n_before),
-                addrman.len()
-            );
-        }
-    } else if should_queue_proxy_seeds(&config) {
-        if !shutdown.requested() {
-            proxy_seeds_queued = true;
-            let n = queue_proxy_seed_addrfetch(&node.peers, config.network);
-            info!("ibd: SOCKS proxy set — queued {n} seed hostnames via SOCKS addrfetch");
-        }
-    } else if should_add_fixed_seeds_behind_proxy(&config) {
-        if !shutdown.requested() {
-            let fixed = addrman.add_fixed_seeds(config.network);
-            info!("ibd: no clearnet reachable behind the proxy; +{fixed} fixed seeds");
-        }
-    } else if config.slot.is_some()
-        && !config.listen.has_pinned_connect()
+    if !config.listen.has_pinned_connect()
         && config.listen.seednodes.is_empty()
+        && !config.trust_peer_set()
         && addrman.is_empty()
     {
-        warn!("no seeds are known for this network; use --connect ADDR or reuse a datadir with known peers");
+        warn!("no known peers; use --connect ADDR or --seed-node HOST, or wait for one to connect");
     }
     let shared_peers = std::sync::Arc::new(std::sync::Mutex::new(addrman.clone()));
     node.peers.set_addrman(std::sync::Arc::clone(&shared_peers));
     let mut seed_nodes = Vec::new();
     if addrman.is_empty() && seednodes_allowed(&config.listen) && !shutdown.requested() {
         let listen = &config.listen;
-        seed_nodes = dial_seednodes(
-            &node.peers,
-            &listen.seednodes,
-            config.network,
-            listen.proxy.is_some(),
-            true,
-        )
-        .await;
-    }
-    if dns_seeds_deferred && !shutdown.requested() {
-        let peers = Arc::clone(&node.peers);
-        let book = Arc::clone(&shared_peers);
-        let sd = Arc::clone(&shutdown);
-        let network = config.network;
-        tokio::spawn(async move {
-            let outbound = || peers.full_outbound_count();
-            let resolve = move || rbitcoin_net::resolve_dns_seeds(network);
-            if let Some(addrs) = dns_seeds_when_needed(known_book, outbound, &sd, resolve).await {
-                let found = addrs.len();
-                let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
-                book.inject(addrs);
-                info!(
-                    "ibd: {found} address(es) found from DNS seeds (book={})",
-                    book.len()
-                );
-            }
-        });
+        seed_nodes =
+            dial_seednodes(&node.peers, &listen.seednodes, listen.proxy.is_some(), true).await;
     }
     if proxy_or_onion_without_trust(&config) {
         let _iso = rbitcoin_net::spawn_isolated_broadcast_loop(
@@ -1154,35 +1085,10 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             config.listen.isolated_proxies(),
             Arc::clone(&node.peers),
             std::sync::Arc::clone(&shared_peers),
-            node.magic(),
+            node.wire.clone(),
             rbitcoin_net::ephemeral::ISOLATED_RESEND_SWEEP,
         );
     }
-    if proxy_seeds_queued && addrman.is_empty() {
-        info!("ibd: waiting for a SOCKS seed addrfetch answer…");
-        let answered = || seed_book_answered(&node.peers, &seed_nodes, replies_before_seeds);
-        let requeue = || {
-            requeue_proxy_seeds(&node.peers, config.network)
-                + redial_seed_nodes(&node.peers, &seed_nodes)
-        };
-        if let Some(book) = await_seed_book(
-            &shared_peers,
-            &shutdown,
-            answered,
-            SEED_ANSWER_RETRY,
-            SEED_ANSWER_WAIT,
-            requeue,
-        )
-        .await
-        {
-            addrman = book;
-            info!(
-                "ibd: seed addrfetch filled the book (book={})",
-                addrman.len()
-            );
-        }
-    }
-
     let mut rpc_handle: Option<RpcHandle> = None;
     status.enter(Phase::CatchUp);
     let peerless = main_catch_up_peerless(
@@ -1194,8 +1100,9 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         config.max_run_secs,
     );
     if !shutdown.requested() {
-        rpc_handle =
-            shutdown.or_fail(start_rpc_listener(&config, &node, &mempool, &shared_peers).await);
+        rpc_handle = shutdown.or_fail(
+            start_rpc_listener(&config, &node, &mempool, &shared_peers, sidechain.clone()).await,
+        );
         if let Some(h) = &rpc_handle {
             let stop = Arc::clone(&h.stop);
             let sd = Arc::clone(&shutdown);
@@ -1207,10 +1114,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             });
         }
     }
-    if addrman.is_empty()
-        && seed_nodes_wait(&seed_nodes, peerless, proxy_seeds_queued)
-        && !shutdown.requested()
-    {
+    if addrman.is_empty() && seed_nodes_wait(&seed_nodes, peerless) && !shutdown.requested() {
         let redial = || redial_seed_nodes(&node.peers, &seed_nodes);
         if let Some(book) = await_seed_book(
             &shared_peers,
@@ -1245,7 +1149,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     let pinned = pinned_only.then_some(pins.as_slice());
     let follow_type = follow_dial_type(pinned);
     let ibd_targets = follow_dial_targets(pinned, &addrman, candidate_n, &occupied);
-    let awaiting_dialable = addrman.is_empty() && (reachability_removed_rows || proxy_seeds_queued);
+    let awaiting_dialable = addrman.is_empty() && reachability_removed_rows;
     let catch_up = run_ibd_or_skip(
         &node,
         &ibd_targets,
@@ -1257,8 +1161,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         awaiting_dialable,
         peerless,
         pinned,
-        proxy_seeds_queued,
-        config.network,
         config.bq_assign_stop_bytes,
     )
     .await;
@@ -1392,7 +1294,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         if !addrman.is_empty() && seednodes_allowed(&config.listen) {
             arm_seednode_follow_wait(&node.hub.clock, follow_n);
             let seeds = config.listen.seednodes.clone();
-            let network = config.network;
             let proxied = config.listen.proxy.is_some();
             let peers = Arc::clone(&node.peers);
             let clock = Arc::clone(&node.hub.clock);
@@ -1422,7 +1323,7 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                 if peers.outbound_full_relay_ids().len() >= 2 {
                     return;
                 }
-                dial_seednodes(&peers, &seeds, network, proxied, false).await;
+                dial_seednodes(&peers, &seeds, proxied, false).await;
             });
         }
         if pinned_only {
@@ -1488,7 +1389,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
             config.wallet_trusted_proxies.clone(),
             &shutdown,
             &node.hub,
-            &params,
             &mempool,
             &status.electrum_listen,
         )
@@ -1514,7 +1414,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         start_esplora_if_ready(
             sh_tip_ready,
             config.listen.esplora.clone(),
-            config.network,
             config
                 .esplora_block_template
                 .then_some(config.mempool.blocksonly),
@@ -1663,7 +1562,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                             config.wallet_trusted_proxies.clone(),
                             &shutdown,
                             &node.hub,
-                            &params,
                             &mempool,
                             &status.electrum_listen,
                         )
@@ -1681,7 +1579,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                         start_esplora_if_ready(
                             true,
                             config.listen.esplora.clone(),
-                            config.network,
                             config
                                 .esplora_block_template
                                 .then_some(config.mempool.blocksonly),
@@ -1926,10 +1823,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                 node.peers.note_outbound_pass(OutboundPass::SkippedPinned);
                 continue;
             }
-            if !config.listen.use_seeds {
-                node.peers.note_outbound_pass(OutboundPass::SkippedSeedsOff);
-                continue;
-            }
             if shutdown.requested() {
                 continue;
             }
@@ -2122,40 +2015,6 @@ pub fn tip_meets_min_work(config: &NodeConfig, hub: &rbitcoin_net::ChainHub) -> 
     }
 }
 
-#[doc(hidden)]
-pub fn should_resolve_default_seeds(config: &NodeConfig) -> bool {
-    seeds_allowed(config) && config.listen.proxy.is_none()
-}
-
-#[doc(hidden)]
-pub fn should_queue_proxy_seeds(config: &NodeConfig) -> bool {
-    seeds_allowed(config)
-        && config.listen.proxy.is_some()
-        && config.listen.clearnet_reachable()
-        && !socks_dns_seed_dests(config.network).is_empty()
-}
-
-/// Behind `--proxy` with no clearnet reachable, no seed hostname is asked,
-/// so the fixed onion, I2P, and CJDNS seeds are the only first peers.
-#[doc(hidden)]
-pub fn should_add_fixed_seeds_behind_proxy(config: &NodeConfig) -> bool {
-    seeds_allowed(config) && config.listen.proxy.is_some() && !config.listen.clearnet_reachable()
-}
-
-fn seeds_allowed(config: &NodeConfig) -> bool {
-    config.listen.use_seeds
-        && !config.trust_peer_set()
-        && !config.listen.has_pinned_connect()
-        && config.slot.is_none()
-}
-
-/// DNS seed hostnames are looked up only when this node can dial IPv4 or
-/// IPv6. Under `--only-net onion` the fixed onion seeds still apply.
-#[doc(hidden)]
-pub fn should_resolve_dns_seeds(config: &NodeConfig) -> bool {
-    should_resolve_default_seeds(config) && config.listen.clearnet_reachable()
-}
-
 /// Isolated broadcast dials peers other than the pinned session.
 /// A proxy or onion path to that one peer does not turn it on.
 pub fn proxy_or_onion_without_trust(config: &NodeConfig) -> bool {
@@ -2186,12 +2045,11 @@ pub fn relay_while_following(meets_min_work: bool, blocks_only: bool, in_ibd: bo
 }
 
 /// `--connect` names under `--proxy`: pinned by name, so the proxy resolves them.
-pub fn proxied_connect_names(hosts: &[String], network: Network) -> Vec<rbitcoin_net::NetAddr> {
-    let port = network.default_p2p_port();
+pub fn proxied_connect_names(hosts: &[String]) -> Vec<rbitcoin_net::NetAddr> {
     hosts
         .iter()
         .filter_map(|h| {
-            let with_port = rbitcoin_net::ensure_host_port(h, Some(port)).ok()?;
+            let with_port = rbitcoin_net::ensure_host_port(h, Some(P2P_PORT)).ok()?;
             if let Ok(net) = rbitcoin_net::parse_peer_net(&with_port) {
                 return Some(net);
             }
@@ -2223,11 +2081,10 @@ pub async fn resolve_connect_dns(
     if hosts.is_empty() {
         return Vec::new();
     }
-    let port = config.network.default_p2p_port();
     let found: Vec<NetAddr> = tokio::task::spawn_blocking(move || {
         hosts
             .iter()
-            .filter_map(|h| match lookup_peer_host(h, port) {
+            .filter_map(|h| match lookup_peer_host(h, P2P_PORT) {
                 Ok(addr) => Some(addr),
                 Err(e) => {
                     warn!("connect {h}: {e}");
@@ -2289,7 +2146,6 @@ where
 async fn dial_seednodes(
     peers: &rbitcoin_net::PeerHub,
     raws: &[String],
-    network: Network,
     proxied: bool,
     empty_book: bool,
 ) -> Vec<NetAddr> {
@@ -2297,7 +2153,7 @@ async fn dial_seednodes(
     let resolved = tokio::task::spawn_blocking(move || {
         raws.into_iter()
             .map(|raw| {
-                let addr = resolve_seednode(&raw, network, proxied);
+                let addr = resolve_seednode(&raw, proxied);
                 (raw, addr)
             })
             .collect::<Vec<_>>()
@@ -2342,97 +2198,15 @@ pub fn redial_seed_nodes(peers: &rbitcoin_net::PeerHub, seed_nodes: &[NetAddr]) 
 /// its peers once, so under [`Peerless::Redial`] it waits for a seed's
 /// `getaddr` answer rather than starting with no target. A catch-up that
 /// gives up without peers does not wait; tip follow dials what the seeds
-/// answer. A `--proxy` seed wait already asked the seed nodes too, so this
-/// one does not follow it.
+/// answer.
 #[doc(hidden)]
-pub fn seed_nodes_wait(seed_nodes: &[NetAddr], peerless: Peerless, proxy_waited: bool) -> bool {
-    !seed_nodes.is_empty() && !proxy_waited && matches!(peerless, Peerless::Redial { .. })
-}
-
-#[doc(hidden)]
-pub fn queue_proxy_seed_addrfetch(peers: &Arc<rbitcoin_net::PeerHub>, network: Network) -> usize {
-    let mut n = 0usize;
-    for (host, port) in socks_dns_seed_dests(network) {
-        match peers.dial_domain(host.clone(), port, PeerConnType::AddrFetch) {
-            Ok(()) => n += 1,
-            Err(e) => warn!("seednode dial {host}:{port}: {e}"),
-        }
-    }
-    n
-}
-
-/// Re-queue the `--proxy` DNS seeds when no addr-fetch session is live.
-/// A seed domain has no dial claim, so a live session is what keeps a
-/// second dial of it from stacking.
-#[doc(hidden)]
-pub fn requeue_proxy_seeds(peers: &Arc<rbitcoin_net::PeerHub>, network: Network) -> usize {
-    let answering = peers
-        .snapshot()
-        .iter()
-        .any(|p| p.conn_type == PeerConnType::AddrFetch);
-    if answering {
-        return 0;
-    }
-    queue_proxy_seed_addrfetch(peers, network)
-}
-
-/// Core `DNSSEEDS_DELAY_FEW_PEERS`: a known book tries its own peers this
-/// long before the DNS seeds are asked.
-pub const DNSSEEDS_DELAY_FEW_PEERS: Duration = Duration::from_secs(11);
-/// Core `DNSSEEDS_DELAY_MANY_PEERS`: the wait for a book of at least
-/// [`DNSSEEDS_DELAY_PEER_THRESHOLD`] rows, checked every
-/// [`DNSSEEDS_DELAY_FEW_PEERS`].
-pub const DNSSEEDS_DELAY_MANY_PEERS: Duration = Duration::from_secs(5 * 60);
-/// Core `DNSSEEDS_DELAY_PEER_THRESHOLD`.
-pub const DNSSEEDS_DELAY_PEER_THRESHOLD: usize = 1000;
-/// Core `SEED_OUTBOUND_CONNECTION_THRESHOLD`: this many outbound full-relay
-/// peers make the DNS seeds unnecessary.
-pub const SEED_OUTBOUND_CONNECTION_THRESHOLD: usize = 2;
-
-/// Core `ThreadDNSAddressSeed`. An empty book (`book_len == 0`) asks the
-/// DNS seeds at once. A known book waits [`DNSSEEDS_DELAY_FEW_PEERS`], or
-/// [`DNSSEEDS_DELAY_MANY_PEERS`] past the threshold, and returns `None` at
-/// the first check with [`SEED_OUTBOUND_CONNECTION_THRESHOLD`] outbound
-/// peers up. Shutdown returns `None`. Otherwise `resolve` runs on the
-/// blocking pool and its addresses are returned.
-#[doc(hidden)]
-pub async fn dns_seeds_when_needed(
-    book_len: usize,
-    full_outbound: impl Fn() -> usize,
-    shutdown: &Shutdown,
-    resolve: impl FnOnce() -> Vec<SocketAddr> + Send + 'static,
-) -> Option<Vec<SocketAddr>> {
-    if book_len > 0 {
-        let mut left = if book_len >= DNSSEEDS_DELAY_PEER_THRESHOLD {
-            DNSSEEDS_DELAY_MANY_PEERS
-        } else {
-            DNSSEEDS_DELAY_FEW_PEERS
-        };
-        info!("ibd: waiting {}s before querying DNS seeds", left.as_secs());
-        while !left.is_zero() {
-            let step = left.min(DNSSEEDS_DELAY_FEW_PEERS);
-            tokio::select! {
-                biased;
-                () = shutdown.cancelled() => return None,
-                () = tokio::time::sleep(step) => {}
-            }
-            left -= step;
-            if full_outbound() >= SEED_OUTBOUND_CONNECTION_THRESHOLD {
-                info!("ibd: P2P peers available. Skipped DNS seeding.");
-                return None;
-            }
-        }
-    }
-    if shutdown.requested() {
-        return None;
-    }
-    tokio::task::spawn_blocking(resolve).await.ok()
+pub fn seed_nodes_wait(seed_nodes: &[NetAddr], peerless: Peerless) -> bool {
+    !seed_nodes.is_empty() && matches!(peerless, Peerless::Redial { .. })
 }
 
 /// Whether a seed has answered: a `getaddr` reply of more than one address
 /// since `replies_before`, or any row from a `--seed-node`'s own addr-fetch
-/// session. A row from an inbound peer, or a DNS seed's one-row
-/// self-announce, is in the book but is not an answer.
+/// session. A row from an inbound peer is in the book but is not an answer.
 #[doc(hidden)]
 pub fn seed_book_answered(
     peers: &rbitcoin_net::PeerHub,
@@ -2448,18 +2222,12 @@ pub fn seed_book_answered(
 const SEED_ANSWER_RETRY: Duration = Duration::from_secs(60);
 
 /// How long catch-up waits for a seed's addr-fetch answer on an empty book.
-/// Past it a `--proxy` book falls through to the `awaiting_dialable` path,
-/// and a `--seed-node` book to the serve-only path.
+/// Past it the node only serves.
 const SEED_ANSWER_WAIT: Duration = Duration::from_secs(180);
 
 /// The shared book once `answered` holds and the book has a row, or `None`
 /// on shutdown or after `wait`. Calls `requeue` every `retry`; it returns
 /// how many seeds it queued, and skips a seed already live or in flight.
-///
-/// A `--proxy` DNS seed answers with many rows, and a one-row `addr` from it
-/// may be a self-announce, so that wait counts `getaddr` replies. Any row a
-/// `--seed-node` gives is a peer of its network, and a seed of a small
-/// network has only one to give. [`seed_book_answered`] holds both rules.
 #[doc(hidden)]
 pub async fn await_seed_book(
     shared_peers: &Arc<std::sync::Mutex<AddrMan>>,
@@ -2535,8 +2303,7 @@ impl CatchUp {
 
 /// No outbound targets.
 ///
-/// An empty book that this process just swept, or that is still waiting on
-/// proxy seed fetch, is not a finished catch-up. A book that was already
+/// An empty book that this process just swept is not a finished catch-up. A book that was already
 /// empty, with nothing in flight, keeps the serve-only path.
 pub fn catch_up_without_targets(awaiting_dialable: bool) -> CatchUp {
     if awaiting_dialable {
@@ -2549,10 +2316,8 @@ pub fn catch_up_without_targets(awaiting_dialable: bool) -> CatchUp {
 /// Wait in catch-up until the shared book yields a dial target or shutdown.
 ///
 /// Used when the process has no target but discovery is still in flight (a
-/// proxy seed fetch or reachability sweep). Re-queues proxy seed hostnames on
-/// the normal retry period and re-reads the shared book; it does not enter
-/// tip mode with a partial chain.
-#[allow(clippy::too_many_arguments)] // IO/discovery args stay unbundled
+/// reachability sweep). Re-reads the shared book; it does not enter tip mode
+/// with a partial chain.
 pub async fn wait_for_dialable_targets(
     peers: &std::sync::Arc<rbitcoin_net::PeerHub>,
     shared_peers: &std::sync::Arc<std::sync::Mutex<AddrMan>>,
@@ -2560,29 +2325,8 @@ pub async fn wait_for_dialable_targets(
     max_out: usize,
     occupied: &[rbitcoin_net::NetAddr],
     shutdown: &Shutdown,
-    proxy_seeds: bool,
-    network: Network,
 ) -> Option<Vec<rbitcoin_net::NetAddr>> {
     let candidate_n = max_out.saturating_mul(2).clamp(16, 48);
-    let queue_seeds = || {
-        if !proxy_seeds {
-            return;
-        }
-        let answering = peers
-            .snapshot()
-            .iter()
-            .any(|p| p.conn_type == PeerConnType::AddrFetch);
-        if !answering {
-            let n = queue_proxy_seed_addrfetch(peers, network);
-            if n > 0 {
-                info!("ibd: no dialable address yet — re-queued {n} seed hostname(s)");
-            }
-        }
-    };
-    queue_seeds();
-    let mut requeue = tokio::time::interval(SEED_ANSWER_RETRY);
-    requeue.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    requeue.tick().await;
     loop {
         if shutdown.requested() {
             return None;
@@ -2615,7 +2359,6 @@ pub async fn wait_for_dialable_targets(
             biased;
             _ = shutdown.cancelled() => return None,
             _ = &mut wake => {}
-            _ = requeue.tick() => queue_seeds(),
         }
     }
 }
@@ -2799,7 +2542,10 @@ pub fn apply_startup_index_mode(
     query.set_sh_force_rebuild(config.sh_force_rebuild);
     query.set_sh_auto_rebuild(config.sh_auto_rebuild);
     query.set_block_filter_index(config.block_filter_index)?;
-    query.set_genesis_coinbase_txid(config.chain_params()?.genesis_coinbase_txid);
+    let genesis = bitcoin::constants::genesis_block(bitcoin::Network::Bitcoin);
+    query.set_genesis_coinbase_txid(bitcoin::hashes::Hash::to_byte_array(
+        genesis.txdata[0].compute_txid(),
+    ));
     query.set_max_sh_creates(config.max_sh_creates);
     query.set_heavy_sh_creates(config.heavy_sh_creates);
     query.set_seqsigwit_ram_threshold_bytes(config.prune_seqsigwit_ram_threshold_bytes)?;
@@ -2885,8 +2631,6 @@ pub async fn run_ibd_or_skip(
     awaiting_dialable: bool,
     peerless: Peerless,
     pinned: Option<&[rbitcoin_net::NetAddr]>,
-    proxy_seeds: bool,
-    network: Network,
     assign_stop_bytes: u64,
 ) -> CatchUp {
     if shutdown.requested() {
@@ -2908,8 +2652,6 @@ pub async fn run_ibd_or_skip(
                 max_out,
                 &occupied,
                 shutdown,
-                proxy_seeds,
-                network,
             )
             .await
             else {
@@ -2923,11 +2665,11 @@ pub async fn run_ibd_or_skip(
         } else {
             let catch_up = catch_up_without_targets(awaiting_dialable);
             if catch_up.is_complete() {
-                info!("ibd: no outbound peers; serving only (use --connect or seeds)");
+                info!("ibd: no outbound peers; serving only (use --connect or --seed-node)");
             } else {
                 warn!(
                     "ibd: no dialable address yet — catch-up stays open \
-                     (reachability sweep or seed fetch still in flight)"
+                     (reachability sweep still in flight)"
                 );
             }
             return catch_up;
@@ -3363,7 +3105,6 @@ pub async fn start_electrum_if_ready(
     trusted_proxies: Vec<IpAddr>,
     shutdown: &Shutdown,
     hub: &ChainHub,
-    params: &rbitcoin_consensus::ChainParams,
     mempool: &std::sync::Arc<MempoolHub>,
     electrum_listen: &std::sync::Arc<std::sync::atomic::AtomicU8>,
 ) -> Result<
@@ -3392,7 +3133,7 @@ pub async fn start_electrum_if_ready(
         Arc::clone(&shutdown.flag),
         electrum_tip_notify,
     );
-    let mut ecfg = ElectrumConfig::for_params(addr, params);
+    let mut ecfg = ElectrumConfig::new(addr);
     ecfg.max_scripthash_subs = electrum_max_subs;
     ecfg.max_sp_subs = electrum_max_sp_subs;
     ecfg.limits.idle_timeout = electrum_idle_timeout;
@@ -3405,15 +3146,7 @@ pub async fn start_electrum_if_ready(
     let max_conn = ecfg.limits.max_connections;
     let max_line = ecfg.limits.max_request_bytes;
     let idle_secs = ecfg.limits.idle_timeout.as_secs();
-    match run_electrum(
-        ecfg,
-        q,
-        params.clone(),
-        electrum_tip_tx,
-        Some(Arc::clone(mempool)),
-    )
-    .await
-    {
+    match run_electrum(ecfg, q, electrum_tip_tx, Some(Arc::clone(mempool))).await {
         Ok(h) => {
             info!(
                 "electrum TCP on {} (Query + mempool; max_conn={} max_line={} idle={}s; TLS via reverse proxy if public)",
@@ -3432,7 +3165,6 @@ pub async fn start_electrum_if_ready(
 pub async fn start_esplora_if_ready(
     sh_tip_ready: bool,
     listen: Option<EsploraListen>,
-    network: Network,
     // `Some(blocksonly)` turns on `/block-template`. `None` leaves it off.
     block_template: Option<bool>,
     // Requests in flight across the listener (`--esplora-max-inflight`).
@@ -3456,8 +3188,7 @@ pub async fn start_esplora_if_ready(
         return Ok(Vec::new());
     }
     let q = hub.query.clone();
-    let btc_net = rbitcoin_rpc::methods::mine::rpc_btc_network(network);
-    let mut ecfg = EsploraConfig::with_listen(listen, btc_net);
+    let mut ecfg = EsploraConfig::with_listen(listen);
     ecfg.limits.max_connections = max_inflight;
     ecfg.limits.max_connections_per_source = max_conn_per_source;
     ecfg.limits.trusted_proxies = trusted_proxies;
@@ -3466,7 +3197,7 @@ pub async fn start_esplora_if_ready(
         let mp = Arc::clone(mempool);
         let chain = Arc::clone(&hub);
         ecfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
-            gbt_template_from_hub(&chain, &mp, network, blocksonly).map_err(|v| {
+            gbt_template_from_hub(&chain, &mp, blocksonly).map_err(|v| {
                 v.get("message")
                     .and_then(|m| m.as_str())
                     .unwrap_or("block-template")
@@ -4208,15 +3939,15 @@ pub fn external_endpoints_with_cjdns_bind(
 /// A hostname is looked up, or, when `proxied`, handed to the proxy by name
 /// the same way [`proxied_connect_names`] pins `--connect`.
 #[doc(hidden)]
-pub fn resolve_seednode(raw: &str, network: Network, proxied: bool) -> Result<NetAddr, String> {
+pub fn resolve_seednode(raw: &str, proxied: bool) -> Result<NetAddr, String> {
     match parse_connect_target("seednode", raw).map_err(|e| e.to_string())? {
         ParsedConnect::Addr(addr) => Ok(addr),
-        ParsedConnect::Dns(host) if proxied => proxied_connect_names(&[host], network)
+        ParsedConnect::Dns(host) if proxied => proxied_connect_names(&[host])
             .into_iter()
             .next()
             .ok_or_else(|| format!("bad seednode address: {raw}")),
         ParsedConnect::Dns(host) => {
-            lookup_peer_host(&host, default_port(network)).map_err(|e| format!("dns lookup: {e}"))
+            lookup_peer_host(&host, P2P_PORT).map_err(|e| format!("dns lookup: {e}"))
         }
     }
 }

@@ -176,6 +176,18 @@ Node-level scenarios still use `rbitcoin-test` (`TestDatadir`, `mine`, `chain_fi
 Class A TxApply fixtures call `rbitcoin_query::testutil::FixtureChain` (`connect_block` / `commit_class_a_only`), which converts once then uses shipped `archive_class_a_from_wire`.
 Do not put dummy-Block conversion on production `Query`.
 
+### The fake scruple
+
+Tests run on `ChainParams::fake()`: the chain of a scruple that lives in the test process
+(`rbitcoin_consensus::fake_scruple`). Its blocks are easy to mine because they may come every second, a
+header's own hash proves its work, and a coinbase may pay 50 coins, or exactly what the test deposits
+with `FakeScruple::deposit`. The proofs that peers send along are set with `set_proof`.
+A test about difficulty sets `params.block_time = 600`.
+
+What depends on the real rules runs against `rbitcoin_scruple::fake_node::FakeScrupleNode`, which answers
+the RPC calls of a scruple node, and mines, deposits, and reorganizes on demand. `sidechain_journey` in
+`rbitcoin-test` runs whole nodes next to one. `integration_tests/devnet.py` does it with the real scruple.
+
 ### Canonical shared fixtures (check before writing a new `#[test]`)
 
 | Need | Reuse |
@@ -568,7 +580,7 @@ All workspace members that contain production code:
 modules (`*_tests.rs`, `tests.rs`, crate `/tests/`, `testutil.rs`,
 `tests_verify.rs`), crate `rbitcoin-test`, and `rbitcoin-bench` (optional
 host client tool; not a coverage gate). The excluded tests still run.
-Dependencies are not attributed to us. `regtest_pad.rs` stays in the
+Dependencies are not attributed to us. `fake_scruple.rs` stays in the
 denominator. A journey which executes a production line already counts
 that line.
 
@@ -748,7 +760,7 @@ Removed (covered by the rows above): `confirm_cross_block_prevout_without_tx_hea
 
 ### `node_cli_and_surface_smoke`
 
-Networks, `run_node`, config errors, CLI flags (incl. `--conf`, `--peer-timeout=0` refuse / `=1` smoke, unknown conf key errors, `min_relay_tx_fee=-1` and `network=nope` conf fail), dropped Core `--rpcuser`/`--rpcpassword`/`--rpcport`/`--rpcconnect`/`-rpcport` refuse, help/version (`rbitcoin-cli` help and version do not dial).
+`run_node`, config errors, CLI flags (incl. `--conf`, `--peer-timeout=0` refuse / `=1` smoke, unknown conf key errors, `min_relay_tx_fee=-1` conf fail, `block_time`), dropped Core `--rpcuser`/`--rpcpassword`/`--rpcport`/`--rpcconnect`/`-rpcport` refuse, help/version (`rbitcoin-cli` help and version do not dial).
 Usage errors exit 2 before a datadir is touched: unknown flags, missing or bad values, and every concatenated, one-dash, or Core spelling of a native kebab flag.
 
 A missing conf, a bad line, a bad `log_level`, conf `rpcuser`/`rpcpassword`, and `max_outbound=0` exit 2 and open no store.
@@ -757,7 +769,7 @@ Fresh `--smoke --sp-tweaks --prune-seqsigwit` exits 0.
 
 A pruned datadir at taproot still starts tweaks while the origin through the dropped range is sealed or still in the last 288 blocks, and refuses when the tweak index does not cover the prune height.
 One smoke takes the native flag set together.
-Bare network conf lines parse and CLI `--datadir` wins over conf `datadir`.
+CLI `--datadir` wins over conf `datadir`.
 
 `--datadir-cold` puts seqsigwit, txstat, and input on the cold store.
 
@@ -824,7 +836,6 @@ The journey also covers:
 Then ephemeral dust: a 0-fee version-3 parent with a 0-value anchor is `min relay fee not met` alone, fails `submitpackage` beside a child that leaves the anchor, enters with a child that spends it, and a replacement child that skips the anchor gets `missing-ephemeral-spends`.
 The legacy sighash budget to the byte: 500 distinct hashes charging exactly 32,000,000 bytes pass `testmempoolaccept`, and one more body byte is `legacy sighash work`.
 
-Last, a mainnet view of the same hub refuses the regtest-only methods and still takes `submitblock`.
 
 ### `pruned_ibd_seals_tweaks_from_the_wire`
 
@@ -988,9 +999,8 @@ Merkleblock-proof.
 `/tx/:id/status` + full JSON (`unknown` OP_TRUE type, coinbase vin) and missing-tx 404s.
 OP_TRUE scripthash info/summary/utxo/`txs/chain` cursor and combined `/txs`.
 
-No-hub regtest `/fee-estimates` is 200 `{}` with `Cache-Control: public, max-age=10`, and `POST /tx` without a hub is 503.
-No-hub mainnet `/fee-estimates` is 503 without `Cache-Control` in `remaining_routes_fixture`.
-`fee_estimates_cache_control_follows_electrs` pins that header on every network: on each 200, never on the mainnet 503.
+No-hub `/fee-estimates` is 503 without `Cache-Control`, and `POST /tx` without a hub is 503.
+`fee_estimates_cache_control_follows_electrs` pins that header: on each 200, never on the 503.
 Header bytes match the wire header.
 
 `tx_status_json` matches the status route.
@@ -1038,7 +1048,7 @@ Rollbacks writing no row and concurrent listings are `rbitcoin-net` `mempool_rem
 
 ### `asmap_loopback_peers_report_their_asn`
 
-One regtest `run_p2p`, no seeds and no outbound peer.
+One `run_p2p` without an outbound peer.
 `{datadir}/ip_asn.dat` is the loopback map: three BIP324 inbounds bound to `127.0.0.1`, `.2`, and `.3` show `getpeerinfo.mapped_as` 1, 2, and 9, and the startup line names that file's length and digest.
 A second start with relative `--asmap` of a lone return maps `127.0.0.1` to ASN 1 (length 3, digest `709e80c8`).
 
@@ -1063,7 +1073,6 @@ An Electrum, Esplora, SV2, or RPC port another process holds stops the start.
 A held RPC port fails before Electrum is published, leaves its port closed, and prevents `--startup-notify`.
 An `--rpc-socket` under a regular file stops the start and releases RPC TCP.
 
-Without `--connect` and with seeds on, regtest resolves none and the node exits short of tip mode.
 `--prune-seqsigwit --sp-tweaks` starts on that short unpruned chain, and after it an unpruned start refuses.
 Live peers are `node_run_p2p_short`.
 
@@ -1203,8 +1212,7 @@ A same-height tip hash and a taller tip each rebuild the tail.
 One hub: a challenger keeps median time while the tip is genesis (invalid at the median, valid one second later).
 That hub then confirms a stale ancestor, a heavier chain from below it replaces the candidate and drops its script skip, and a rewind uses the confirmed base work and height.
 
-Retarget is a second hub (period length is not regtest difficulty): a heavier fork across a gap retarget is adopted, rewind restores difficulty before the next retarget, and a challenger keeps its retarget snapshot.
-Those three checkpoint layouts cannot be one candidate.
+Difficulty is a second hub, with a block time of 10 minutes.
 
 ### `peer_header_dos_and_self_announce`
 
@@ -1379,9 +1387,8 @@ A copy that already has the block, with `include_hwm` at the new tip and that cr
 
 ### `end_of_ibd_work_fork`
 
-Two miners on a regtest with retargeting and min-difficulty.
-One chain retargets harder and stops shorter.
-The other forks after that retarget, resets to the pow limit, and grows taller with less work.
+Two miners. Their chains split because the fake scruple gives them different deposits.
+One chain is harder and stops shorter. The other grows taller with less work.
 
 The syncer IBD-adopts the heavier tip and keeps it across a reopen.
 A scripted BIP324 peer advertises height 100,000, supplies two consecutive full windows of a lighter fork, then replays the second: the syncer asks to continue after each advancing window but finishes IBD after the replay.
@@ -1525,7 +1532,7 @@ JSON corpora stay as static vectors.
 
 After a compared accept, both sides rewind to the pad and restore the stem.
 Default-suite pins use a 3-block pad + stem.
-The diff hub overlays `bip34@1` only — global `ChainParams::regtest()` is unchanged.
+The diff hub overlays `bip34@1` only — global `ChainParams::fake()` is unchanged.
 
 Harness/oracle failure exits **2** (no libFuzzer crash file).
 Accept/reject disagreement **panics** (reproducer).
@@ -1607,7 +1614,7 @@ CI and must not open a mainnet datadir in the agent VM.
 
 ```bash
 python3 -m pip install --user cryptography
-python3 scripts/ibd-serve-bench.py --network mainnet --bytes 512M 127.0.0.1:8333
+python3 scripts/ibd-serve-bench.py --magic <magic> --bytes 512M 127.0.0.1:8333
 ```
 
 Compare client `throughput` with node DEBUG `tip: perf` `serve bytes=` / `n=`

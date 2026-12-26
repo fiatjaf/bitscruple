@@ -248,7 +248,7 @@ pub fn getblockchaininfo(ctx: &RpcContext) -> Result<Value, Value> {
         (tip as f64 / headers as f64).clamp(0.0, 1.0)
     };
     let mut info = json!({
-        "chain": chain_name(ctx.network),
+        "chain": CHAIN_NAME,
         "blocks": tip,
         "headers": headers,
         "bestblockhash": best,
@@ -276,7 +276,7 @@ pub fn getblockchaininfo(ctx: &RpcContext) -> Result<Value, Value> {
 
 pub fn rpc_warnings(ctx: &RpcContext) -> Vec<String> {
     let who = ctx.peers.trust_peer_label();
-    let mut w = rbitcoin_net::versionbit_warning_strings(ctx.query.as_ref(), ctx.network);
+    let mut w = rbitcoin_net::versionbit_warning_strings(ctx.query.as_ref());
     if !w.is_empty()
         && ctx
             .alert_fired
@@ -917,7 +917,7 @@ pub(crate) fn header_base_work(
     Ok(work_through_height(ctx, view.height))
 }
 
-/// 32-byte BE chainwork hex (regtest = 2 per block). Empty store → 64 zeros.
+/// 32-byte BE chainwork hex (2 per block at the easiest target). Empty store → 64 zeros.
 pub fn chainwork_hex(ctx: &RpcContext, through: Option<Height>) -> String {
     let Some(tip) = through.or_else(|| ctx.query.tip_height()) else {
         return "00".repeat(32);
@@ -1083,7 +1083,6 @@ pub fn getblock_tx_json(
     undo: Option<&BlockUndo>,
     verbosity: u32,
 ) -> Result<Vec<Value>, Value> {
-    let net = rpc_btc_network(ctx.network);
     let undo = undo.filter(|u| u.fks.len() == block.txdata.len());
     block
         .txdata
@@ -1100,13 +1099,12 @@ pub fn getblock_tx_json(
                 None => None,
             };
             let Some((fee, prevouts)) = row else {
-                return Ok(tx_to_json(tx, None, None, net, TxHex::Print));
+                return Ok(tx_to_json(tx, None, None, TxHex::Print));
             };
             let mut obj = tx_to_json(
                 tx,
                 None,
                 Some(json!({ "fee": sat_btc_json(fee) })),
-                net,
                 TxHex::Print,
             );
             if verbosity >= 3 {
@@ -1925,7 +1923,7 @@ pub fn gettxout(ctx: &RpcContext, params: &RpcParams) -> Result<Value, Value> {
         "bestblock": hash_hex_display(&batch.view.hash),
         "confirmations": confs,
         "value": sat_btc_json(coin.value as i64),
-        "scriptPubKey": script_pubkey_json(&coin.script, rpc_btc_network(ctx.network)),
+        "scriptPubKey": script_pubkey_json(&coin.script),
         "coinbase": coin.coinbase,
     }))
 }

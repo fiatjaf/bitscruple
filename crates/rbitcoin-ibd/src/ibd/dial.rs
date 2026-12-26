@@ -3,10 +3,10 @@
 use super::peer_io::{ibd_mono_ms, spawn_peer, PeerCmd, PeerEventSinks, PeerSlot};
 use super::rate::{PROGRESS_STEP, RELSLOW_ACTIVE_MS};
 use bitcoin::hashes::Hash;
-use bitcoin::p2p::Magic;
 use bitcoin::BlockHash;
 use rbitcoin_log::{debug, error, info, warn};
 use rbitcoin_net::chain::ChainHub;
+use rbitcoin_net::codec::Wire;
 use rbitcoin_net::error::NetError;
 use rbitcoin_net::peers::{trying_connection_log, PeerConnType};
 use rbitcoin_net::seeds::AddrMan;
@@ -267,7 +267,7 @@ fn is_i2p(addr: &NetAddr) -> bool {
 
 /// What every dial of one catch-up shares.
 pub struct DialEnv {
-    pub magic: Magic,
+    pub wire: Wire,
     pub local_addr: SocketAddr,
     pub sinks: PeerEventSinks,
     pub connect_timeout: Duration,
@@ -383,11 +383,11 @@ impl Dials {
         env.clock.note_connection_attempt();
         debug!(P2p, "{}", trying_connection_log(conn_type, addr));
         let to = env.dialer.connect_timeout(addr, env.connect_timeout);
-        let (magic, local_addr) = (env.magic, env.local_addr);
+        let (wire, local_addr) = (env.wire.clone(), env.local_addr);
         let (sinks, dialer, perms) = (env.sinks.clone(), env.dialer.clone(), env.perms.clone());
         let task = self.tasks.spawn(async move {
             let fut = spawn_peer(
-                id, addr, magic, local_addr, tip_h, sinks, dialer, perms, conn_type,
+                id, addr, wire, local_addr, tip_h, sinks, dialer, perms, conn_type,
             );
             match tokio::time::timeout(to, fut).await {
                 Ok(Ok(slot)) => Ok(slot),

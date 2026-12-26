@@ -1,15 +1,7 @@
 use rbitcoin_consensus::versionbits::VERSIONBITS_TOP_BITS;
 use rbitcoin_net::versionbits_warn::*;
-use rbitcoin_primitives::{Height, Network};
+use rbitcoin_primitives::Height;
 use rbitcoin_query::Query;
-
-/// Core `WarningBitsConditionChecker`: mainnet keeps 1815 of 2016 (BIP
-/// 341's 90%), regtest takes 75% of the difficulty interval.
-#[test]
-fn warn_rule_matches_core_chainparams() {
-    assert_eq!(warn_period_threshold(Network::Mainnet), (2016, 1815));
-    assert_eq!(warn_period_threshold(Network::Regtest), (144, 108));
-}
 
 #[test]
 fn warning_text_matches_core() {

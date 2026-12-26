@@ -21,7 +21,6 @@ use bitcoin::consensus::{deserialize, encode::serialize_hex};
 use bitcoin::hashes::Hash;
 use bitcoin::{Block, BlockHash, ScriptBuf, Transaction};
 use rbitcoin_net::MempoolHub;
-use rbitcoin_primitives::Network;
 use rbitcoin_query::Query;
 use rbitcoin_rpc::methods::chain::*;
 use rbitcoin_rpc::methods::mempool::*;
@@ -96,7 +95,6 @@ fn open_ctx(dir: &TempDir) -> RpcContext {
     RpcContext {
         query: q,
         mempool: mp,
-        network: Network::Regtest,
         start: Instant::now() - Duration::from_secs(42),
         stop: rbitcoin_rpc::methods::StopFlag::new(false),
         subversion: rbitcoin_primitives::rbitcoin_subversion(
@@ -104,7 +102,7 @@ fn open_ctx(dir: &TempDir) -> RpcContext {
             &["testnode0"],
         )
         .unwrap(),
-        regtest: None,
+        scruple: None,
         peers: rbitcoin_net::PeerHub::new(),
         chain,
         addrman: Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())),
@@ -188,7 +186,7 @@ fn empty_102_pad() -> &'static Empty102Pad {
     static PAD: OnceLock<Empty102Pad> = OnceLock::new();
     PAD.get_or_init(|| {
         let (ctx, dir) = ctx_empty();
-        let params = rbitcoin_consensus::ChainParams::regtest();
+        let params = rbitcoin_consensus::ChainParams::fake();
         let genesis = regtest_genesis();
         rbitcoin_query::accept_and_connect_block(
             &ctx.query,
@@ -316,7 +314,7 @@ fn decode_rpc_subset() {
     assert_eq!(wit_forced["code"], ERR_DESERIALIZATION);
     assert_eq!(wit_forced["message"], json!("TX decode failed"));
 
-    let p2wpkh = "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr";
+    let p2wpkh = "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u";
     let spk_hex = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
     let script = rpc_ok(&ctx, "decodescript", vec![json!(spk_hex)]);
     assert_eq!(script["type"], json!("witness_v0_keyhash"));
@@ -342,7 +340,7 @@ fn decode_rpc_subset() {
     let p2sh = dispatch(
         &ctx,
         "validateaddress",
-        vec![json!("2MzQwSSnBHWHqSAqtTVQ6v47XtaisrJa1Vc")],
+        vec![json!("38rjNhr9g3nVEPDLnMnEJ78GgEWi6yM4He")],
     )
     .unwrap();
     assert_eq!(p2sh["isvalid"], json!(true));
@@ -352,9 +350,8 @@ fn decode_rpc_subset() {
     let junk = rpc_ok(&ctx, "validateaddress", vec![json!("not-an-address")]);
     assert_eq!(junk, json!({"isvalid": false}));
 
-    // The same script on our mainnet, and on Bitcoin's networks.
+    // The same script on Bitcoin's networks.
     for other in [
-        "bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u",
         "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
         "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
     ] {
@@ -368,21 +365,21 @@ fn decode_rpc_subset() {
         )
         .unwrap(),
     );
-    let p2tr = address::encode(&p2tr_spk, BtcNetwork::Regtest);
+    let p2tr = address::encode(&p2tr_spk);
     let tr = rpc_ok(&ctx, "validateaddress", vec![json!(p2tr)]);
     assert_eq!(tr["isscript"], json!(true), "{tr}");
     assert_eq!(tr["iswitness"], json!(true));
     assert_eq!(tr["witness_version"], json!(1));
 
     let p2a_spk = ScriptBuf::from_bytes(vec![0x51, 0x02, 0x4e, 0x73]);
-    let p2a = address::encode(&p2a_spk, BtcNetwork::Regtest);
+    let p2a = address::encode(&p2a_spk);
     let anchor = rpc_ok(&ctx, "validateaddress", vec![json!(p2a)]);
     assert_eq!(anchor["isscript"], json!(true), "{anchor}");
     assert_eq!(anchor["iswitness"], json!(true));
     assert!(anchor.get("witness_version").is_none(), "{anchor}");
     assert!(anchor.get("witness_program").is_none(), "{anchor}");
 
-    let v16 = "bsrt1sx6p8njlx7h9mc2agz4yg82dzne23050ncq72cneeecez2pst8mahn8xecsf8g6hzw920n5";
+    let v16 = "bs1sx6p8njlx7h9mc2agz4yg82dzne23050ncq72cneeecez2pst8mahn8xecsf8g6hzsxj77x";
     let program =
         "368279cbe6f5cbbc2ba8154883a9a29e5517d1f3c03cac4f39ce3225060b3efb799cd9c412746ae2";
     let unknown = rpc_ok(&ctx, "validateaddress", vec![json!(v16)]);
@@ -413,26 +410,24 @@ fn decodescript_desc_and_script_types_match_core() {
     let desc_rows: Vec<(String, String)> = vec![
         (
             "0014751e76e8199196d454941c45d1b3a323f1433bd6".into(),
-            "addr(bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr)#n394lnke".into(),
+            "addr(bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u)#53t0uy58".into(),
         ),
         (
             "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac".into(),
-            "addr(mrCDrCybB6J1vRfbwM5hemdJz73FwDBC8r)#wdmryvnu".into(),
+            "addr(1BgGZ9tcN4rm9KBzDn7KprQz87SZ26SAMH)#45hf9yxk".into(),
         ),
         (
             "a914751e76e8199196d454941c45d1b3a323f1433bd687".into(),
-            "addr(2N3vVYSK5XRgVSGWy21PnsRmBUywSQNdCsf)#zknva3nk".into(),
+            "addr(3CNHUhP3uyB9EUtRLsmvFUmvGdjGdkTxJw)#eps5hn2l".into(),
         ),
         (
             format!("0020{G_X}"),
-            "addr(bsrt1q0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vq27str4)#vplgv68s"
-                .into(),
+            "addr(bs1q0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqcycuz8)#wwsc4q8n".into(),
         ),
         (format!("5120{G_X}"), format!("rawtr({G_X})#xsjqcczm")),
         (
             format!("5120{ff}"),
-            "addr(bsrt1plllllllllllllllllllllllllllllllllllllllllllllllllllspp8cn2)#fr8h8uef"
-                .into(),
+            "addr(bs1plllllllllllllllllllllllllllllllllllllllllllllllllllsnm00jc)#p8sggur4".into(),
         ),
         (format!("{push_key}ac"), format!("pk({key})#gn28ywm7")),
         (
@@ -468,12 +463,12 @@ fn decodescript_desc_and_script_types_match_core() {
             format!("53{push_key}{push_key}52ae"),
             format!("raw(53{push_key}{push_key}52ae)#lgpsxqz8"),
         ),
-        ("51024e73".into(), "addr(bsrt1pfeesxcrqxz)#5qcq3wsl".into()),
-        ("5202abcd".into(), "addr(bsrt1z40xshf44h9)#n0xanrp7".into()),
+        ("51024e73".into(), "addr(bs1pfeesxu0h7h)#scucqkt3".into()),
+        ("5202abcd".into(), "addr(bs1z40xshdez0s)#87hrnm22".into()),
         ("51".into(), "raw(51)#8lvh9jxk".into()),
         ("6a04deadbeef".into(), "raw(6a04deadbeef)#uxzjket7".into()),
     ];
-    let (mut ctx, _dir) = ctx_empty();
+    let (ctx, _dir) = ctx_empty();
     for (hex, desc) in &desc_rows {
         let script = rpc_ok(&ctx, "decodescript", vec![json!(hex)]);
         assert_eq!(script["desc"], json!(desc), "{hex}");
@@ -535,7 +530,6 @@ fn decodescript_desc_and_script_types_match_core() {
         assert_eq!(script["type"], json!(ty), "{hex}");
     }
 
-    ctx.network = Network::Mainnet;
     let mainnet = dispatch(
         &ctx,
         "decodescript",
@@ -747,10 +741,7 @@ fn getindexinfo_scripthash_index_lifecycle() {
 
     // Direct IBD indexes scripthash only at the tip finalize: no rows yet, not even at genesis.
     let dir = TempDir::labeled("rpc-gen").expect("temp dir");
-    let hub = open_regtest_hub(
-        dir.join("store"),
-        rbitcoin_consensus::ChainParams::regtest(),
-    );
+    let hub = open_regtest_hub(dir.join("store"), rbitcoin_consensus::ChainParams::fake());
     hub.query.enter_direct_index_mode().unwrap();
     hub.ensure_genesis().unwrap();
     let (ctx, _dir, _hub) = regtest_ctx(dir, hub, 300_000_000, true);
@@ -937,7 +928,7 @@ fn empty_store_basics_help_named_params_and_descriptors() {
     // Empty-store blockchain, mempool, and GBT responses.
     assert_eq!(rpc_ok0(&ctx, "getblockcount"), json!(0));
     let info = rpc_ok0(&ctx, "getblockchaininfo");
-    assert_eq!(info["chain"], "regtest");
+    assert_eq!(info["chain"], "main");
     assert_eq!(info["blocks"], 0);
     assert_eq!(info["initialblockdownload"], true);
     assert_eq!(info["chainwork"], "00".repeat(32));
@@ -1017,32 +1008,37 @@ fn check_empty_store_help_and_named_params(ctx: &RpcContext) {
     );
 
     let pk = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
-    assert!(parse_wrapped_multi(&format!("sh(wsh(multi(1,{pk})))"))
-        .expect("wrapped")
-        .is_p2sh());
-    assert!(parse_wrapped_multi(&format!("wsh(multi(1,{pk}))"))
-        .unwrap()
-        .is_p2wsh());
-    assert!(parse_wrapped_multi(&format!("sh(multi(1,{pk}))"))
-        .unwrap()
-        .is_p2sh());
-    let spk = parse_combo_descriptor(&format!("combo({pk})")).expect("combo");
-    let want = address::decode(
-        "bsrt1qw508d6qejxtdg4y5r3zarvary0c5xw7k0q9pcr",
-        BtcNetwork::Regtest,
-    )
-    .unwrap();
+    assert!(
+        rbitcoin_rpc::methods::generate::parse_wrapped_multi(&format!("sh(wsh(multi(1,{pk})))"))
+            .expect("wrapped")
+            .is_p2sh()
+    );
+    assert!(
+        rbitcoin_rpc::methods::generate::parse_wrapped_multi(&format!("wsh(multi(1,{pk}))"))
+            .unwrap()
+            .is_p2wsh()
+    );
+    assert!(
+        rbitcoin_rpc::methods::generate::parse_wrapped_multi(&format!("sh(multi(1,{pk}))"))
+            .unwrap()
+            .is_p2sh()
+    );
+    let spk = rbitcoin_rpc::methods::generate::parse_combo_descriptor(&format!("combo({pk})"))
+        .expect("combo");
+    let want = address::decode("bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u").unwrap();
     assert_eq!(spk, want);
     let uncompressed = "0408ef68c46d20596cc3f6ddf7c8794f71913add807f1dc55949fa805d764d191c0b7ce6894c126fce0babc6663042f3dde9b0cf76467ea315514e5a6731149c67";
-    assert!(parse_combo_descriptor(&format!("combo({uncompressed})"))
-        .expect("combo unc")
-        .is_p2pkh());
+    assert!(
+        rbitcoin_rpc::methods::generate::parse_combo_descriptor(&format!("combo({uncompressed})"))
+            .expect("combo unc")
+            .is_p2pkh()
+    );
 }
 
 fn check_empty_store_genesis_txid_and_rpc_active(ctx: &RpcContext) {
     assert_eq!(
         genesis_coinbase_txid(ctx),
-        rbitcoin_consensus::ChainParams::regtest().genesis_coinbase_txid
+        rbitcoin_consensus::ChainParams::fake().genesis_coinbase_txid
     );
     let marked = [0x11; 32];
     ctx.query.set_genesis_coinbase_txid(marked);
@@ -1527,7 +1523,7 @@ fn mempool_txid_lookups_do_not_list_live() {
     use rbitcoin_query::accept_and_connect_block;
 
     let (ctx, _dir) = ctx_empty();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = regtest_genesis();
     accept_and_connect_block(
         &ctx.query,
@@ -1870,7 +1866,7 @@ fn ctx_regtest_hub() -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
 }
 
 fn ctx_regtest_hub_with_weight(max_wu: u64) -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
-    ctx_regtest_hub_on(rbitcoin_consensus::ChainParams::regtest(), max_wu)
+    ctx_regtest_hub_on(rbitcoin_consensus::ChainParams::fake(), max_wu)
 }
 
 fn ctx_regtest_hub_on(
@@ -1881,6 +1877,17 @@ fn ctx_regtest_hub_on(
     let hub = open_regtest_hub(dir.join("store"), params);
     hub.ensure_genesis().unwrap();
     regtest_ctx(dir, hub, max_wu, true)
+}
+
+/// On a chain whose blocks should take as long as Bitcoin's, for tests of the difficulty.
+fn ctx_ten_minute_hub() -> (RpcContext, TempDir, Arc<rbitcoin_net::ChainHub>) {
+    let mut params = rbitcoin_consensus::ChainParams::fake();
+    params.block_time = 600;
+    ctx_regtest_hub_on(params, 300_000_000)
+}
+
+fn next_bits(hub: &rbitcoin_net::ChainHub, height: u32) -> bitcoin::CompactTarget {
+    rbitcoin_query::expected_next_bits(&hub.query, &hub.params, Height(height)).unwrap()
 }
 
 /// One 101-block regtest chain for tests that only need a mature coinbase.
@@ -1918,7 +1925,7 @@ fn ctx_from_mature_pad_relay(
     let dir = TempDir::labeled("rpc-gen").expect("temp dir");
     let dest = dir.path().join("store");
     rbitcoin_store::testutil::copy_store_tree(&mature_regtest_pad().store, &dest);
-    let hub = open_regtest_hub(&dest, rbitcoin_consensus::ChainParams::regtest());
+    let hub = open_regtest_hub(&dest, rbitcoin_consensus::ChainParams::fake());
     hub.ensure_genesis().unwrap();
     regtest_ctx(dir, hub, max_wu, relay)
 }
@@ -1944,9 +1951,8 @@ fn regtest_ctx(
     let mp = MempoolHub::open_with_weight(dir.join("mempool"), hub.query.clone(), max_wu).unwrap();
     // The node names the network genesis before it serves RPC. Unset, that
     // height-0 coinbase stays an ordinary output (synthetic chains).
-    hub.query.set_genesis_coinbase_txid(
-        rbitcoin_consensus::ChainParams::regtest().genesis_coinbase_txid,
-    );
+    hub.query
+        .set_genesis_coinbase_txid(rbitcoin_consensus::ChainParams::fake().genesis_coinbase_txid);
     // The node attaches this pool before it serves RPC. Connects and
     // disconnects move the template mark on that same pool.
     assert!(hub.attach_mempool(Arc::clone(&mp)).is_ok());
@@ -1956,7 +1962,6 @@ fn regtest_ctx(
     let ctx = RpcContext {
         query: hub.query.clone(),
         mempool: mp,
-        network: Network::Regtest,
         start: Instant::now(),
         stop: rbitcoin_rpc::methods::StopFlag::new(false),
         subversion: rbitcoin_primitives::rbitcoin_subversion(
@@ -1964,7 +1969,7 @@ fn regtest_ctx(
             &[] as &[&str],
         )
         .unwrap(),
-        regtest: Some(Arc::new(HubRegtest(Arc::clone(&hub)))),
+        scruple: None,
         peers: rbitcoin_net::PeerHub::new(),
         chain: Arc::clone(&hub),
         addrman: Arc::new(std::sync::Mutex::new(rbitcoin_net::AddrMan::default())),
@@ -1985,7 +1990,7 @@ fn p2wpkh_regtest() -> (String, ScriptBuf) {
     use bitcoin::WPubkeyHash;
     let wpkh = WPubkeyHash::from_byte_array([0x75; 20]);
     let script = ScriptBuf::new_p2wpkh(&wpkh);
-    let addr = address::encode(&script, BtcNetwork::Regtest).unwrap();
+    let addr = address::encode(&script).unwrap();
     (addr, script)
 }
 
@@ -2692,7 +2697,7 @@ fn corrupt_header_chainwork_saturates() {
 /// up to 10 ancestors, not the header's own timestamp.
 #[test]
 fn inactive_header_mediantime_is_branch_median() {
-    let (ctx, _dir, _hub) = ctx_regtest_hub();
+    let (ctx, _dir, _hub) = ctx_ten_minute_hub();
     let addr = p2wpkh_regtest().0;
     let mut hashes = Vec::new();
     for i in 0..14u32 {
@@ -3605,7 +3610,7 @@ fn gettxout_unspendable_leftover_and_script_pubkey() {
             unconfirmed["scriptPubKey"]["address"]
                 .as_str()
                 .unwrap()
-                .starts_with("bsrt1q"),
+                .starts_with("bs1q"),
             "{unconfirmed}"
         );
 
@@ -5586,7 +5591,7 @@ fn getblockstats_coinbase_only_and_op_return_match_helper() {
         &block,
         rbitcoin_query::median_time_past(hub.query.as_ref(), Height(1))
             .unwrap_or(block.header.time),
-        rbitcoin_consensus::block_subsidy(1, &hub.params),
+        0,
         |op| {
             for tx in &block.txdata {
                 if tx.compute_txid() == op.txid {
@@ -5600,7 +5605,7 @@ fn getblockstats_coinbase_only_and_op_return_match_helper() {
     assert_eq!(got, want.to_json());
     assert_eq!(got["txs"], 1);
     assert_eq!(got["ins"], 0);
-    assert_eq!(got["subsidy"], 50_0000_0000u64);
+    assert_eq!(got["subsidy"], 0, "the deposit is not new money");
     assert_eq!(got["totalfee"], 0);
 
     let genesis = rpc_ok(&ctx, "getblockstats", vec![json!(0)]);
@@ -5659,7 +5664,7 @@ fn getblockstats_coinbase_only_and_op_return_match_helper() {
         &block,
         rbitcoin_query::median_time_past(hub.query.as_ref(), Height(h))
             .unwrap_or(block.header.time),
-        rbitcoin_consensus::block_subsidy(h, &hub.params),
+        0,
         |op| {
             for tx in &block.txdata {
                 if tx.compute_txid() == op.txid {
@@ -6424,7 +6429,7 @@ fn addnode_hub_attach_and_blank_node_rejection() {
         Err(e) => panic!("dial_ready after set_dialer: {e}"),
     };
     let bad = ready
-        .addnode_host("bad host", "onetry", ctx.network.default_p2p_port())
+        .addnode_host("bad host", "onetry", rbitcoin_primitives::P2P_PORT)
         .unwrap_err();
     assert!(!bad.contains("dialer"), "{bad}");
     assert!(bad.contains("bad peer address"), "{bad}");
@@ -7013,7 +7018,7 @@ fn empty_ctx_testmempoolaccept_and_rest_basics() {
     assert_eq!(info.status, axum::http::StatusCode::OK);
     assert!(String::from_utf8(info.body)
         .unwrap()
-        .contains("\"chain\":\"regtest\""));
+        .contains("\"chain\":\"main\""));
     assert_eq!(
         dispatch_rest(&ctx, "/rest/blockhashbyheight/0.json", "", &[]).status,
         axum::http::StatusCode::NOT_FOUND
@@ -7266,7 +7271,7 @@ fn getblocktemplate_mintime_depends_and_generateblock_missing_inputs() {
         let shared = Arc::new(ctx_shared(&ctx));
         let params = RpcParams::positional(vec![json!(addr), json!([hex])]);
         let err = request_task_runtime()
-            .block_on(rbitcoin_rpc::methods::mine::generateblock_async(
+            .block_on(rbitcoin_rpc::methods::generate::generateblock_async(
                 &shared, &params,
             ))
             .unwrap_err();
@@ -7323,7 +7328,9 @@ fn getblocktemplate_fails_while_the_next_block_floor_is_past_the_future_limit() 
     for h in 1..=11 {
         let time = if h <= 5 { genesis + h } else { limit };
         let prev = hub.tip_hash().unwrap();
-        let b = rbitcoin_consensus::mine_regtest_paying(prev, time, h, true_spk(), vec![]);
+        let bits = next_bits(&hub, h);
+        let b =
+            rbitcoin_consensus::mine_regtest_paying_bits(prev, time, h, true_spk(), vec![], bits);
         let r = rpc_ok(&ctx, "submitblock", vec![json!(block_hex(&b))]);
         assert!(r.is_null(), "height {h}: {r}");
     }
@@ -7372,70 +7379,17 @@ fn getblocktemplate_fails_while_the_next_block_floor_is_past_the_future_limit() 
     rpc_ok(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
 }
 
-/// Core `GetMinimumTime` on every network: a period's last block is not
-/// before its first block, and a period's first block is at most 600 seconds
-/// before its parent. A node whose clock is behind still builds and mines
-/// both blocks.
-#[test]
-fn template_and_generate_hold_the_period_time_floors() {
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.btc.pow_target_timespan = 16 * params.btc.pow_target_spacing;
-    assert_eq!(params.difficulty_adjustment_interval(), 16);
-    let (ctx, dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
-    let genesis = hub.tip_header().unwrap().time;
-    let ahead = genesis + 100_000;
-    let submit = |h: u32, time: u32| {
-        let prev = hub.tip_hash().unwrap();
-        let b = rbitcoin_consensus::mine_regtest_paying(prev, time, h, true_spk(), vec![]);
-        let r = rpc_ok(&ctx, "submitblock", vec![json!(block_hex(&b))]);
-        assert!(r.is_null(), "height {h}: {r}");
-    };
-    let template = || dispatch(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
-    let generated_time = || {
-        let hashes = gen_one(&ctx);
-        rpc_ok(&ctx, "getblockheader", vec![hashes[0].clone()])["time"]
-            .as_u64()
-            .unwrap()
-    };
-    for h in 1..=14 {
-        submit(h, genesis + 600 * h);
-    }
-    submit(15, ahead);
-    rpc_ok(&ctx, "setmocktime", vec![json!(ahead - 7_200)]);
-
-    let first = template().unwrap();
-    assert_eq!(first["height"], 16, "{first}");
-    assert_eq!(first["mintime"], ahead - 600, "{first}");
-    assert_eq!(first["curtime"], ahead - 600, "{first}");
-    let first_time = generated_time();
-    assert_eq!(first_time, u64::from(ahead - 600));
-
-    for h in 17..=30 {
-        submit(h, genesis + 600 * h);
-    }
-    let last = template().unwrap();
-    assert_eq!(last["height"], 31, "{last}");
-    assert_eq!(last["mintime"], first_time, "{last}");
-    assert_eq!(last["curtime"], first_time, "{last}");
-    assert_eq!(generated_time(), first_time);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 /// Core `getmininginfo` (bitcoin/bitcoin#36081): `bestblockhash` names the
 /// tip that `blocks` and `bits` describe, and `next` is the work the next
-/// block must meet. Period 4 with one-second blocks: block 4 retargets harder.
+/// block must meet. After one-second blocks, block 4 is harder.
 #[test]
 fn getmininginfo_names_the_tip_and_the_next_block_work() {
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.btc.no_pow_retargeting = false;
-    params.btc.allow_min_difficulty_blocks = false;
-    params.btc.pow_target_timespan = 4 * params.btc.pow_target_spacing;
-    assert_eq!(params.difficulty_adjustment_interval(), 4);
-    let (ctx, dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
+    let (ctx, dir, hub) = ctx_ten_minute_hub();
     let genesis = hub.tip_header().unwrap().time;
     let block_at = |h: u32| {
         let prev = hub.tip_hash().unwrap();
-        rbitcoin_consensus::mine_regtest_paying(prev, genesis + h, h, true_spk(), vec![])
+        let bits = next_bits(&hub, h);
+        rbitcoin_consensus::mine_regtest_paying_bits(prev, genesis + h, h, true_spk(), vec![], bits)
     };
     for h in 1..=3 {
         let r = rpc_ok(&ctx, "submitblock", vec![json!(block_hex(&block_at(h)))]);
@@ -7450,7 +7404,7 @@ fn getmininginfo_names_the_tip_and_the_next_block_work() {
 
     let next = &info["next"];
     assert_eq!(next["height"], 4, "{info}");
-    assert_ne!(next["bits"], info["bits"], "block 4 retargets: {info}");
+    assert_ne!(next["bits"], info["bits"], "block 4 is harder: {info}");
     let mut b = block_at(4);
     let bits = u32::from_str_radix(next["bits"].as_str().unwrap(), 16).unwrap();
     b.header.bits = bitcoin::CompactTarget::from_consensus(bits);
@@ -7468,20 +7422,16 @@ fn getmininginfo_names_the_tip_and_the_next_block_work() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Period 4 with two competing block 3s. `A3` and `B3` have different times,
+/// Two competing block 3s. `A3` and `B3` have different times,
 /// so block 4's work differs between the branches. `A3` is the tip.
-fn period4_fork() -> (
+fn two_block_3s() -> (
     RpcContext,
     TempDir,
     Arc<rbitcoin_net::ChainHub>,
     BlockHash,
     Block,
 ) {
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.btc.no_pow_retargeting = false;
-    params.btc.allow_min_difficulty_blocks = false;
-    params.btc.pow_target_timespan = 4 * params.btc.pow_target_spacing;
-    let (ctx, dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
+    let (ctx, dir, hub) = ctx_regtest_hub();
     let genesis = hub.tip_header().unwrap().time;
     for h in 1..=3 {
         let prev = hub.tip_hash().unwrap();
@@ -7516,7 +7466,7 @@ fn assert_next_bits_extend_best(ctx: &RpcContext, info: &Value) {
 #[test]
 fn getmininginfo_reorg_mid_sample_and_away_and_back() {
     for away_and_back in [false, true] {
-        let (ctx, _dir, _hub, a3, b3) = period4_fork();
+        let (ctx, _dir, _hub, a3, b3) = two_block_3s();
         let b3_hash = b3.block_hash().to_string();
         let b3_hex = block_hex(&b3);
         let mut step = 0;
@@ -8975,7 +8925,7 @@ fn submitblock_vout_past_n_out_is_missingorspent() {
 /// commitment is left alone, and a parent known only as a header counts.
 #[test]
 fn submitblock_adds_the_witness_reserved_value() {
-    let params = rbitcoin_consensus::ChainParams::regtest();
+    let params = rbitcoin_consensus::ChainParams::fake();
     let (ctx, dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
     let mk = |prev: BlockHash, time: u32, height: u32, commit: Option<[u8; 32]>, own: bool| {
         let mut b =
@@ -9003,7 +8953,7 @@ fn submitblock_adds_the_witness_reserved_value() {
         (3, Some([7u8; 32]), true),
         (4, None, false),
     ] {
-        let b = mk(prev.0, prev.1 + 1, height, commit, own);
+        let b = mk(prev.0, prev.1 + 600, height, commit, own);
         let r = submit(&b);
         assert!(r.is_null(), "height {height}: {r}");
         assert_eq!(hub.tip_hash(), Some(b.block_hash()), "height {height}");
@@ -9035,24 +8985,16 @@ fn submitblock_adds_the_witness_reserved_value() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A shared handle on `src` with a different network tag.
-fn ctx_on_network(src: &RpcContext, network: Network) -> RpcContext {
-    let mut ctx = ctx_shared(src);
-    ctx.network = network;
-    ctx
-}
-
 /// A second handle on every part of `src`, for the `Arc` the request task
 /// takes.
 fn ctx_shared(src: &RpcContext) -> RpcContext {
     RpcContext {
         query: Arc::clone(&src.query),
         mempool: Arc::clone(&src.mempool),
-        network: src.network,
         start: src.start,
         stop: Arc::clone(&src.stop),
         subversion: src.subversion.clone(),
-        regtest: src.regtest.clone(),
+        scruple: src.scruple.clone(),
         peers: Arc::clone(&src.peers),
         chain: Arc::clone(&src.chain),
         addrman: Arc::clone(&src.addrman),
@@ -9125,10 +9067,9 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
     let info = rpc_ok0(&ctx, "getblockchaininfo");
     assert_eq!(info["chainwork"].as_str().unwrap().len(), 64, "{info}");
 
-    let mainnet = ctx_on_network(&ctx, Network::Mainnet);
-    assert_eq!(rpc_ok0(&mainnet, "getblockchaininfo")["chain"], "main");
+    assert_eq!(rpc_ok0(&ctx, "getblockchaininfo")["chain"], "main");
     let address = json!("bs1qw508d6qejxtdg4y5r3zarvary0c5xw7k6ahq9u");
-    let valid = rpc_ok(&mainnet, "validateaddress", vec![address]);
+    let valid = rpc_ok(&ctx, "validateaddress", vec![address]);
     assert_eq!(valid["isvalid"], true, "{valid}");
 
     let gbt = rpc_ok(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
@@ -9138,8 +9079,7 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
         "{gbt}"
     );
     assert_eq!(gbt["rules"], json!(["csv", "!segwit", "taproot"]), "{gbt}");
-    let from_hub =
-        rbitcoin_rpc::gbt_template_from_hub(&hub, &ctx.mempool, ctx.network, false).unwrap();
+    let from_hub = rbitcoin_rpc::gbt_template_from_hub(&hub, &ctx.mempool, false).unwrap();
     assert_eq!(from_hub["previousblockhash"], gbt["previousblockhash"]);
     let gbt_err = |ctx: &RpcContext, req: Value| {
         let e = rpc_err(ctx, "getblocktemplate", vec![req]);
@@ -9227,10 +9167,8 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
         (ERR_CLIENT_NOT_CONNECTED, "Shutting down".to_owned()),
         "a non-string longpollid waits on the current tip"
     );
-    let cleanup = rbitcoin_consensus::ChainParams {
-        enforce_bip54: true,
-        ..rbitcoin_consensus::ChainParams::regtest()
-    };
+    let mut cleanup = rbitcoin_consensus::ChainParams::fake();
+    cleanup.enforce_bip54 = true;
     let (cleanup, _cleanup_dir, _) = ctx_regtest_hub_on(cleanup, 300_000_000);
     assert_eq!(
         gbt_err(&cleanup, json!({"rules": ["segwit"]})),
@@ -9251,71 +9189,6 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
         json!(["csv", "!segwit", "taproot", "!consensuscleanup"]),
         "{with_support}"
     );
-    let mut mainnet = ctx_on_network(&ctx, Network::Mainnet);
-    assert_eq!(
-        gbt_err(&mainnet, json!({"rules": ["segwit"]})),
-        (
-            ERR_CLIENT_NOT_CONNECTED,
-            "Bitcoin Core is not connected!".to_owned()
-        )
-    );
-    assert_eq!(
-        gbt_err(&mainnet, json!({"mode": "proposal", "data": "zz"})),
-        (ERR_DESERIALIZATION, "Block decode failed".to_owned()),
-        "a proposal does not need a peer"
-    );
-    set_http_wait_satisfied(true);
-    let after_wait = dispatch(
-        &mainnet,
-        "getblocktemplate",
-        vec![json!({"rules": ["segwit"], "longpollid": format!("{}0", "ab".repeat(32))})],
-    );
-    set_http_wait_satisfied(false);
-    assert!(
-        after_wait.is_ok(),
-        "Core checks peers before the longpoll wait, not after: {after_wait:?}"
-    );
-    let peers = rbitcoin_net::PeerHub::new();
-    let peer_addr: std::net::SocketAddr = "127.0.0.1:8333".parse().unwrap();
-    let bind_addr: std::net::SocketAddr = "127.0.0.1:8334".parse().unwrap();
-    let _live = peers.register(
-        peer_addr,
-        bind_addr,
-        &bitcoin::p2p::message_network::VersionMessage {
-            version: 70016,
-            services: bitcoin::p2p::ServiceFlags::NETWORK,
-            timestamp: 0,
-            receiver: bitcoin::p2p::address::Address::new(
-                &peer_addr,
-                bitcoin::p2p::ServiceFlags::NONE,
-            ),
-            sender: bitcoin::p2p::address::Address::new(
-                &bind_addr,
-                bitcoin::p2p::ServiceFlags::NONE,
-            ),
-            nonce: 1,
-            user_agent: "/test/".to_owned(),
-            start_height: 0,
-            relay: true,
-        },
-        false,
-        rbitcoin_net::PeerConnType::OutboundFullRelay,
-    );
-    mainnet.peers = peers;
-    let main_ibd_dir = TempDir::labeled("rpc-main-ibd").expect("temp dir");
-    mainnet.chain = Arc::new(rbitcoin_net::ChainHub::new(
-        Query::open_or_create_tiny(main_ibd_dir.join("store")).unwrap(),
-        rbitcoin_consensus::ChainParams::mainnet(),
-        rbitcoin_consensus::Milestone::NONE,
-    ));
-    assert_eq!(
-        gbt_err(&mainnet, json!({"rules": ["segwit"]})),
-        (
-            ERR_CLIENT_IN_INITIAL_DOWNLOAD,
-            "Bitcoin Core is in initial sync and waiting for blocks...".to_owned()
-        )
-    );
-    drop(main_ibd_dir);
     let (empty, empty_dir) = ctx_empty();
     let no_tip = dispatch(
         &empty,
@@ -10093,17 +9966,21 @@ fn rpc_surface_neighborhood_units() {
     let not_found = rpc_to_rest(rpc_error(ERR_INVALID_ADDRESS_OR_KEY, "missing"));
     assert_eq!(not_found.status, axum::http::StatusCode::NOT_FOUND);
 
-    let tprv = parse_generateblock_output(&ctx, "wpkh(tprvDEAD/0h/1)").unwrap_err();
+    let tprv = rbitcoin_rpc::methods::generate::parse_generateblock_output("wpkh(tprvDEAD/0h/1)")
+        .unwrap_err();
     assert!(
         rpc_message(&tprv).contains("Cannot derive script without private keys"),
         "{tprv}"
     );
-    let xprv = parse_generateblock_output(&ctx, "wpkh(xprvDEAD/0h/1)").unwrap_err();
+    let xprv = rbitcoin_rpc::methods::generate::parse_generateblock_output("wpkh(xprvDEAD/0h/1)")
+        .unwrap_err();
     assert!(
         rpc_message(&xprv).contains("Cannot derive script without private keys"),
         "{xprv}"
     );
-    let unhardened = parse_generateblock_output(&ctx, "wpkh(tprvDEAD/0/1)").unwrap_err();
+    let unhardened =
+        rbitcoin_rpc::methods::generate::parse_generateblock_output("wpkh(tprvDEAD/0/1)")
+            .unwrap_err();
     assert!(
         rpc_message(&unhardened).contains("Invalid address or descriptor"),
         "{unhardened}"
@@ -10219,19 +10096,6 @@ fn submit_reject_reason_hashps_and_catch_up_warmup() {
         assert_ne!(network_hash_ps(&ctx, 1, tip).unwrap(), 0.0);
         let empty = ctx_empty();
         assert_eq!(network_hash_ps(&empty.0, 120, -1).unwrap(), 0.0);
-
-        // Blocks slower than the retarget timespan never retarget.
-        let mut params = rbitcoin_consensus::ChainParams::regtest();
-        params.btc.pow_target_spacing = params.btc.pow_target_timespan + 1;
-        assert_eq!(params.difficulty_adjustment_interval(), 0);
-        let (ctx, _dir, _hub) = ctx_regtest_hub_on(params, 300_000_000);
-        for time in [1_700_000_000, 1_700_000_100] {
-            rpc_ok(&ctx, "setmocktime", vec![json!(time)]);
-            gen_one(&ctx);
-        }
-        let from_genesis = network_hash_ps(&ctx, 2, -1).unwrap();
-        assert_ne!(from_genesis, 0.0);
-        assert_eq!(network_hash_ps(&ctx, -1, -1).unwrap(), from_genesis);
     }
 }
 

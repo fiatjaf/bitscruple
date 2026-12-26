@@ -27,7 +27,7 @@ fn mine(prev: BlockHash, n: u32) -> Header {
         version: bitcoin::block::Version::from_consensus(4),
         prev_blockhash: prev,
         merkle_root: TxMerkleNode::from_byte_array([n as u8; 32]),
-        time: 1_600_000_000 + n,
+        time: 1_600_000_000 + 600 * n,
         bits: CompactTarget::from_consensus(0x207f_ffff),
         nonce: n,
     };
@@ -203,15 +203,6 @@ fn fill_soft_queue(st: &mut IbdWorkState) {
     }
 }
 
-/// Retarget every 20 headers. Look-ahead batches are not in the header store,
-/// so a later fork has to keep the period header it saw.
-fn arm_retarget(hub: &mut rbitcoin_net::chain::ChainHub) {
-    hub.params.btc.no_pow_retargeting = false;
-    hub.params.btc.allow_min_difficulty_blocks = false;
-    let spacing = hub.params.btc.pow_target_spacing;
-    hub.params.btc.pow_target_timespan = spacing.saturating_mul(20);
-}
-
 fn mine_bits(prev: BlockHash, n: u32, time: u32, bits: CompactTarget, salt: u8) -> Header {
     let mut merkle = [salt; 32];
     merkle[28..32].copy_from_slice(&n.to_le_bytes());
@@ -227,63 +218,18 @@ fn mine_bits(prev: BlockHash, n: u32, time: u32, bits: CompactTarget, salt: u8) 
     h
 }
 
-fn chain_time(genesis_time: u32, spacing: u32, height: u32) -> u32 {
-    genesis_time.saturating_add(spacing.saturating_mul(height))
-}
-
-fn bits_for(
-    hub: &rbitcoin_net::chain::ChainHub,
-    genesis: &Header,
-    prior: &[Header],
-    height: u32,
-    time: u32,
-    parent: &Header,
-) -> CompactTarget {
-    let interval = hub.params.difficulty_adjustment_interval();
-    let period_first = if interval > 0 && height.is_multiple_of(interval) {
-        let start = height - interval;
-        if start == 0 {
-            Some(rbitcoin_consensus::PeriodFirst::of(genesis))
-        } else {
-            prior
-                .get((start as usize) - 1)
-                .map(rbitcoin_consensus::PeriodFirst::of)
-        }
-    } else {
-        None
-    };
-    rbitcoin_consensus::next_work_bits(
-        &hub.params,
-        height,
-        parent.bits,
-        parent.time,
-        time,
-        period_first,
-        |_| None,
-    )
-    .expect("difficulty bits")
-}
-
-fn extend_chain(
-    hub: &rbitcoin_net::chain::ChainHub,
-    genesis: &Header,
-    prior: &[Header],
-    extra: u32,
-    salt: u8,
-) -> Vec<Header> {
-    let spacing = hub.params.btc.pow_target_spacing as u32;
-    let mut all = prior.to_vec();
+/// Headers at heights `prior.len()+1` onward. `prior` is the shared prefix
+/// (height 1 first). They come twice as fast as they should, so that every
+/// header is a bit harder than the one before it.
+fn extend_chain(genesis: &Header, prior: &[Header], extra: u32, salt: u8) -> Vec<Header> {
     let mut parent = prior.last().copied().unwrap_or(*genesis);
     let start = prior.len() as u32;
     let mut out = Vec::with_capacity(extra as usize);
-    for n in 1..=extra {
-        let height = start + n;
-        let time = chain_time(genesis.time, spacing, height);
-        let bits = bits_for(hub, genesis, &all, height, time, &parent);
-        let hdr = mine_bits(parent.block_hash(), height, time, bits, salt);
-        all.push(hdr);
-        out.push(hdr);
-        parent = hdr;
+    for height in start + 1..=start + extra {
+        let easiest = CompactTarget::from_consensus(rbitcoin_consensus::REGTEST_POW_BITS);
+        let time = genesis.time + 300 * height;
+        parent = mine_bits(parent.block_hash(), height, time, easiest, salt);
+        out.push(parent);
     }
     out
 }
@@ -878,8 +824,7 @@ fn side_header_writes_distinguish_short_forks_from_unlinked_and_off_walk() {
 /// `nBits` uncomputable, and the peer is disconnected.
 #[test]
 fn a_fork_retarget_uses_the_challenger_period() {
-    let (_dir, mut hub, mut st, mut rx) = fresh("chal-diff", 100_000);
-    arm_retarget(&mut hub);
+    let (_dir, hub, mut st, mut rx) = fresh("chal-diff", 100_000);
     let gen_hash = hub.tip_hash().unwrap();
     let genesis = hub.header_of(&gen_hash).unwrap();
     plant_origin(&mut st, &hub);
@@ -889,8 +834,8 @@ fn a_fork_retarget_uses_the_challenger_period() {
         0,
         "peer height is not a local header"
     );
-    let main_a = extend_chain(&hub, &genesis, &[], 20, 1);
-    let main_b = extend_chain(&hub, &genesis, &main_a, 10, 1);
+    let main_a = extend_chain(&genesis, &[], 20, 1);
+    let main_b = extend_chain(&genesis, &main_a, 10, 1);
     assert!(send_getheaders(&mut st, &hub).unwrap());
     assert!(
         took_getheaders(&mut rx),
@@ -927,13 +872,13 @@ fn a_fork_retarget_uses_the_challenger_period() {
     hub.ensure_headers_batch(&main_a).unwrap();
     hub.ensure_headers_batch(&[decoy]).unwrap();
     st.record_height(decoy.block_hash(), 20);
-    let fork_a = extend_chain(&hub, &genesis, &main_a, 10, 2);
+    let fork_a = extend_chain(&genesis, &main_a, 10, 2);
     apply_headers_event(&mut st, &hub, 0, fork_a.clone());
     assert!(
         st.slots[0].alive,
         "a lighter fork off the first checkpoint stays on that peer"
     );
-    let fork_b = extend_chain(&hub, &genesis, &[&main_a[..], &fork_a[..]].concat(), 10, 2);
+    let fork_b = extend_chain(&genesis, &[&main_a[..], &fork_a[..]].concat(), 10, 2);
     apply_headers_event(&mut st, &hub, 0, fork_b);
     assert!(
         st.slots[0].alive,
@@ -1291,7 +1236,7 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     // IBD once it answers empty.
     let mut w = genesis_walk(
         "genesis-peer-asked",
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         None,
         Vec::new(),
     );
@@ -1309,7 +1254,7 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     // Fresh regtest walk using the poll cadence ends IBD once peer 0 answers empty.
     let mut w = genesis_walk(
         "genesis-peer-regtest",
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         None,
         Vec::new(),
     );
@@ -1322,7 +1267,7 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     let floor = Some(floor);
     let mut w = genesis_walk(
         "genesis-peer-floor",
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         floor,
         Vec::new(),
     );
@@ -1335,7 +1280,7 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     gone.alive = false;
     let mut w = genesis_walk(
         "genesis-peer-departed",
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         None,
         vec![gone],
     );
@@ -1347,7 +1292,7 @@ fn genesis_peer_exit_waits_for_answers_and_work_floor() {
     let (taller, mut rx1) = slot(1, 1);
     let mut w = genesis_walk(
         "genesis-peer-taller",
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         None,
         vec![taller],
     );

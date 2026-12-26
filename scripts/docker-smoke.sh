@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run contract for the operator image (needs docker and curl). Text
+# Run contract for the operator image (needs docker). Text
 # contract: ./scripts/dockerfile.test.sh. release.yml runs this per arch on
 # a native runner before anything is pushed.
 #
@@ -8,10 +8,8 @@
 # SHA256SUMS is the staged file for that arch. Checks:
 #   - node and cli in the image hash to SHA256SUMS
 #   - node --version is this tree's workspace version
-#   - regtest boots on a fresh named volume as the image user
-#   - /healthz answers on a published port
-#   - docker exec rbitcoin-cli reaches RPC with no --datadir
-#   - SIGTERM gives a clean exit 0 inside the stop timeout
+#   - the node waits for its scruple node (there is none here)
+#   - SIGTERM gives exit 0 inside the stop timeout
 set -euo pipefail
 
 if [[ $# -ne 2 ]]; then
@@ -66,41 +64,14 @@ got="$(docker run --rm "$IMAGE" --version 2>&1)"
 got="$(docker run --rm --entrypoint /usr/local/bin/rbitcoin-cli "$IMAGE" --version 2>&1)"
 [[ "$got" == "rbitcoin-cli $WANT_VER" ]] || fail "cli --version: $got"
 
-step "regtest boot on a fresh volume"
-docker run -d --name "$NAME" -v "$VOL:/data" -p 127.0.0.1::9332 "$IMAGE" \
-  --network regtest --health-listen 0.0.0.0:9332 \
-  --rpc-listen 127.0.0.1:18443 >/dev/null
-# A node that dies at once (e.g. unwritable datadir) has no port mapping.
-port="$(docker port "$NAME" 9332/tcp 2>/dev/null | head -n 1 | sed 's/.*://')" || true
-[[ -n "$port" ]] || fail "health port not published (node exited during boot?)"
-
-step "healthz on 127.0.0.1:$port"
-ok=""
-for _ in $(seq 1 60); do
-  if curl -fsS -o /dev/null "http://127.0.0.1:$port/healthz" 2>/dev/null; then
-    ok=1
-    break
-  fi
-  [[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" == true ]] || fail "node exited during boot"
-  sleep 1
-done
-[[ -n "$ok" ]] || fail "healthz did not answer in 60 s"
-
-step "cli over docker exec"
-count=""
-for _ in $(seq 1 60); do
-  if count="$(docker exec "$NAME" /usr/local/bin/rbitcoin-cli --network regtest getblockcount 2>/dev/null)"; then
-    break
-  fi
-  count=""
-  sleep 1
-done
-[[ "$count" == 0 ]] || fail "getblockcount: ${count:-no answer in 60 s}"
+step "start on a fresh volume, without a scruple node"
+docker run -d --name "$NAME" -v "$VOL:/data" "$IMAGE" --slot 1 >/dev/null
+sleep 5
+[[ "$(docker inspect -f '{{.State.Running}}' "$NAME")" == true ]] || fail "node exited instead of waiting for scruple"
 
 step "SIGTERM stop"
 docker stop -t 300 "$NAME" >/dev/null
 code="$(docker inspect -f '{{.State.ExitCode}}' "$NAME")"
 [[ "$code" == 0 ]] || fail "exit code $code after SIGTERM"
-docker logs "$NAME" 2>&1 | grep -q 'node: clean exit' || fail "no clean exit line"
 
 step "ok $IMAGE"

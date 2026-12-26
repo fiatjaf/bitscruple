@@ -1,6 +1,6 @@
 //! Real BIP324 → body queue → full-validation confirmation, without external peers.
 use bitcoin::hashes::Hash;
-use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory, Magic};
+use bitcoin::p2p::{message::NetworkMessage, message_blockdata::Inventory};
 use bitcoin::Block;
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_ibd::ibd::IbdConfig;
@@ -51,12 +51,13 @@ async fn serve_delayed_frontier(
     mode: Replay,
     stats: Arc<ReplayStats>,
 ) -> Result<(), rbitcoin_net::error::NetError> {
+    let wire = rbitcoin_net::codec::Wire::fake();
     let (stream, remote) = listener.accept().await?;
     let local = stream.local_addr()?;
     let (_, mut reader, mut writer, _, _shutdown) = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &wire,
         local,
         remote,
         64,
@@ -74,17 +75,17 @@ async fn serve_delayed_frontier(
         let frame = tokio::select! {
             _ = sends.tick(), if !pending.is_empty() => {
                 let height = pending.pop_front().unwrap();
-                write_v2_msg(&mut writer, NetworkMessage::Block(blocks[height].clone())).await?;
+                write_v2_msg(&wire,&mut writer, NetworkMessage::Block(blocks[height].clone())).await?;
                 continue;
             }
             result = &mut release, if !released => {
                 if result.is_err() { return Ok(()); }
                 released = true;
                 assert!(frontier_requested, "release requires an actual getdata for block 1");
-                write_v2_msg(&mut writer, NetworkMessage::Block(blocks[1].clone())).await?;
+                write_v2_msg(&wire,&mut writer, NetworkMessage::Block(blocks[1].clone())).await?;
                 continue;
             }
-            result = read_v2_frame(&mut reader, Magic::REGTEST) => result?,
+            result = read_v2_frame(&mut reader, &wire) => result?,
         };
         let message = rbitcoin_net::msg_decode::decode_framed_offload(frame).await?;
         match message.payload() {
@@ -98,7 +99,7 @@ async fn serve_delayed_frontier(
                     .rposition(|block| request.locator_hashes.contains(&block.block_hash()))
                     .map_or(1, |height| height + 1);
                 let headers = blocks[start..].iter().map(|block| block.header).collect();
-                write_v2_msg(&mut writer, NetworkMessage::Headers(headers)).await?;
+                write_v2_msg(&wire, &mut writer, NetworkMessage::Headers(headers)).await?;
             }
             NetworkMessage::GetData(inventory) => {
                 for item in inventory {
@@ -124,7 +125,7 @@ async fn serve_delayed_frontier(
                 }
             }
             NetworkMessage::Ping(nonce) => {
-                write_v2_msg(&mut writer, NetworkMessage::Pong(*nonce)).await?
+                write_v2_msg(&wire, &mut writer, NetworkMessage::Pong(*nonce)).await?
             }
             _ => {}
         }
@@ -152,7 +153,7 @@ async fn run_replay(mode: Replay) {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         Query::open_or_create_tiny(dir.join("store")).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

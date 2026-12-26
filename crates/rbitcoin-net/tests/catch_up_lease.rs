@@ -129,7 +129,7 @@ async fn start_node(label: &str) -> (rbitcoin_query::testutil::TempDir, rbitcoin
     let node = rbitcoin_net::P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        rbitcoin_consensus::ChainParams::regtest(),
+        rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )

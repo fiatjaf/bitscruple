@@ -12,15 +12,14 @@ fn extend(from: BlockHash, n: u32, salt: u8) -> Vec<Header> {
     let mut prev = from;
     (1..=n)
         .map(|i| {
-            let mut h = Header {
+            let h = Header {
                 version: bitcoin::block::Version::from_consensus(4),
                 prev_blockhash: prev,
                 merkle_root: TxMerkleNode::from_byte_array([salt; 32]),
-                time: 1_600_000_000 + i,
+                time: 1_600_000_000 + 600 * i,
                 bits: CompactTarget::from_consensus(0x207fffff),
                 nonce: i,
             };
-            rbitcoin_consensus::grind_regtest_pow(&mut h);
             prev = h.block_hash();
             h
         })

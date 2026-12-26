@@ -1,4 +1,3 @@
-use bitcoin::p2p::Magic;
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_net::error::NetError;
 use rbitcoin_net::peers::PeerConnType;
@@ -28,7 +27,7 @@ fn native_inbound_policy_does_not_block_the_reactor() {
             let mut node = P2PNode::start_inner(
                 None,
                 query,
-                ChainParams::regtest(),
+                ChainParams::fake(),
                 Milestone::NONE,
                 "/rbitcoin:admission/".into(),
                 8,
@@ -139,15 +138,6 @@ fn first_handshaken(
     })
 }
 
-#[test]
-fn magic_for_all_networks() {
-    assert_eq!(
-        magic_for_params(&ChainParams::mainnet()),
-        Magic::from(bitcoin::Network::Bitcoin)
-    );
-    assert_eq!(magic_for_params(&ChainParams::regtest()), Magic::REGTEST);
-}
-
 /// One outbound dial, to its end.
 async fn dial_once_as(
     hub: &Arc<rbitcoin_net::ChainHub>,
@@ -161,7 +151,7 @@ async fn dial_once_as(
         run_outbound_session(
             rbitcoin_net::peers::DialTarget::Socket(addr),
             None,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             Arc::clone(hub),
             Arc::clone(peers),
@@ -191,7 +181,7 @@ async fn only_a_manual_dial_reaches_a_discouraged_address() {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -336,7 +326,7 @@ async fn feeler_banned_during_connect_never_handshakes() {
             run_outbound_session(
                 rbitcoin_net::peers::DialTarget::Socket(far),
                 None,
-                Magic::REGTEST,
+                &rbitcoin_net::codec::Wire::fake(),
                 SocketAddr::from(([127, 0, 0, 1], 0)),
                 Arc::new(hub),
                 peers,
@@ -421,7 +411,7 @@ async fn tor_only_hostname_dial_is_checked_against_the_resolved_address() {
                 port,
             },
             None,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             SocketAddr::from(([127, 0, 0, 1], 0)),
             Arc::new(hub),
             peers,
@@ -497,7 +487,7 @@ async fn proxied_dns_seed_dials_by_name_through_socks() {
                 port: 8333,
             },
             None,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
             std::sync::Arc::new(hub),
             peers,
@@ -531,7 +521,7 @@ async fn service_listen_shutdown() {
     let node = P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -548,7 +538,7 @@ async fn service_listen_shutdown() {
     let mut node = P2PNode::start_with_dialer(
         "127.0.0.1:0".parse().unwrap(),
         Query::open_or_create_tiny(_dir.path()).unwrap(),
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(onion)/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -628,7 +618,7 @@ async fn p2p_outbound_only_dials_without_listener() {
     std::fs::create_dir_all(dir.join("follow")).unwrap();
     let qa = Query::open_or_create_tiny(dir.join("seed")).unwrap();
     let qb = Query::open_or_create_tiny(dir.join("follow")).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let seeder = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         qa,
@@ -690,7 +680,7 @@ async fn outbound_row_keeps_conntime_through_handshake() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("outbound-conntime");
     let node = P2PNode::start_outbound_only(
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(dialer)/".into(),
         0,
@@ -724,7 +714,7 @@ async fn outbound_row_keeps_conntime_through_handshake() {
     let _hs = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         far_addr,
         far_addr,
         0,
@@ -746,7 +736,6 @@ async fn outbound_row_keeps_conntime_through_handshake() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn listen_onion_loopback_inbound_handshake() {
-    use bitcoin::p2p::Magic;
     use rbitcoin_net::peer::{connect_and_handshake_timed, HandshakePolicy};
     use tokio::net::TcpStream;
 
@@ -754,7 +743,7 @@ async fn listen_onion_loopback_inbound_handshake() {
     let node = P2PNode::start_with_dialer(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(onion)/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -786,7 +775,7 @@ async fn listen_onion_loopback_inbound_handshake() {
     let _hs = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         node.local_addr,
         node.local_addr,
         0,
@@ -819,7 +808,7 @@ async fn onion_bind_admission_skips_group_cooldown() {
     let mut node = P2PNode::start(
         listen,
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -853,7 +842,7 @@ async fn onion_bind_admission_skips_group_cooldown() {
     connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         onion,
         onion,
         0,
@@ -891,7 +880,7 @@ async fn redial_skips_a_connect_target_still_dialling() {
     let connect_bound = Duration::from_millis(500);
     let node = P2PNode::start_outbound_only(
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(redial)/".into(),
         0,
@@ -979,7 +968,7 @@ async fn proxied_name_connect_gets_the_socks_bound() {
         rbitcoin_net::socks::Dialer::socks(proxy_addr, false).with_connect_floor(connect_bound);
     let node = P2PNode::start_outbound_only(
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(name-bound)/".into(),
         0,
@@ -1021,7 +1010,7 @@ async fn listener_cap_silent_inbound_releases_the_slot() {
     let node = P2PNode::start_with_agent(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(deadline)/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -1112,7 +1101,7 @@ async fn held_inbound_waits_for_the_forwarding_facts() {
     let mut node = P2PNode::start_inner(
         Some("127.0.0.1:0".parse().unwrap()),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test-held-inbound/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -1181,7 +1170,7 @@ async fn marked_onion_listener_ignores_the_ordinary_source_cap() {
     let mut node = P2PNode::start_with_agent(
         loopback,
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test-onion-listener/".into(),
         2,
@@ -1269,7 +1258,7 @@ async fn marked_onion_handshake_uses_and_releases_a_shared_inbound_slot() {
         ChainHub::into_arc(hub),
         Arc::clone(&peers),
         "/rbitcoin:test-onion-slot/".into(),
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         1,
         Arc::clone(&inbound_slots),
         Arc::new(AtomicBool::new(false)),
@@ -1358,7 +1347,7 @@ async fn shutdown_finishes_without_the_dial_grace() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("shutdown-grace");
     let node = P2PNode::start_outbound_only(
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test/".into(),
         0,
@@ -1390,7 +1379,7 @@ async fn user_agent_and_wait_height_neighborhood() {
     let (_dir, query) = rbitcoin_query::testutil::tiny_query_labeled("ua-wait");
     let node = P2PNode::start_outbound_only(
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:test/".into(),
         0,
@@ -1474,7 +1463,7 @@ async fn dual_stack_session(
     let node = match P2PNode::start_with_dialer(
         "[::]:0".parse().unwrap(),
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         ua.clone(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -1509,7 +1498,7 @@ async fn dual_stack_session(
     let session = connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         v4,
         v4,
         0,
@@ -1614,7 +1603,7 @@ async fn handshakes_refresh_only_outbound_rows() {
     let srv = P2PNode::start_with_dialer(
         "127.0.0.1:0".parse().unwrap(),
         srv_query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:srv/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -1628,7 +1617,7 @@ async fn handshakes_refresh_only_outbound_rows() {
     let cli = P2PNode::start_with_dialer(
         "127.0.0.1:0".parse().unwrap(),
         cli_query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:cli/".into(),
         rbitcoin_net::DEFAULT_MAX_INBOUND,
@@ -1649,7 +1638,7 @@ async fn handshakes_refresh_only_outbound_rows() {
     let prepared = prepare_outbound_session(
         DialTarget::from_net(target),
         None,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         cli.local_addr,
         Arc::clone(&cli.hub),
         Arc::clone(&cli.peers),
@@ -1683,7 +1672,7 @@ async fn handshakes_refresh_only_outbound_rows() {
     let hs = rbitcoin_net::peer::connect_and_handshake_timed(
         Duration::from_secs(5),
         stream,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         src,
         cli.local_addr,
         0,
@@ -1748,7 +1737,7 @@ async fn normal_i2p_outbound_keeps_logical_local_endpoint() {
     let (dir, query) = rbitcoin_query::testutil::tiny_query_labeled("i2p-outbound-endpoint");
     let mut node = P2PNode::start_outbound_only(
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:i2p-outbound/".into(),
         8,
@@ -1778,7 +1767,7 @@ async fn normal_i2p_outbound_keeps_logical_local_endpoint() {
     let prepared = tokio::spawn(prepare_outbound_session(
         target,
         None,
-        Magic::REGTEST,
+        Box::leak(Box::new(rbitcoin_net::codec::Wire::fake())),
         node.local_addr,
         node.hub.clone(),
         node.peers.clone(),
@@ -1816,7 +1805,7 @@ async fn normal_i2p_outbound_keeps_logical_local_endpoint() {
     let handshake = connect_and_handshake_timed(
         Duration::from_secs(5),
         outgoing,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         hint,
         hint,
         0,
@@ -1883,7 +1872,7 @@ async fn normal_i2p_outbound_owns_transient_control_through_session_exit() {
     let (_dir, query) = rbitcoin_query::testutil::tiny_query_labeled("i2p-transient-normal");
     let mut node = P2PNode::start_outbound_only(
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:i2p-transient/".into(),
         0,
@@ -1901,7 +1890,7 @@ async fn normal_i2p_outbound_owns_transient_control_through_session_exit() {
     let preparing = tokio::spawn(prepare_outbound_session(
         target,
         None,
-        Magic::REGTEST,
+        Box::leak(Box::new(rbitcoin_net::codec::Wire::fake())),
         node.local_addr,
         node.hub.clone(),
         node.peers.clone(),
@@ -1940,7 +1929,7 @@ async fn normal_i2p_outbound_owns_transient_control_through_session_exit() {
     let remote_handshake = connect_and_handshake_timed(
         Duration::from_secs(5),
         outgoing,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         hint,
         hint,
         0,
@@ -1993,7 +1982,7 @@ async fn normal_i2p_outbound_owns_transient_control_through_session_exit() {
     let preparing = tokio::spawn(prepare_outbound_session(
         DialTarget::from_net(remote),
         None,
-        Magic::REGTEST,
+        Box::leak(Box::new(rbitcoin_net::codec::Wire::fake())),
         node.local_addr,
         node.hub.clone(),
         node.peers.clone(),
@@ -2081,7 +2070,7 @@ async fn cancelled_outbound_preparation_releases_its_row_and_socket() {
     let (_dir, query) = rbitcoin_query::testutil::tiny_query_labeled("cancel-outbound");
     let node = P2PNode::start_outbound_only(
         query,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:cancel-outbound/".into(),
         0,
@@ -2098,7 +2087,7 @@ async fn cancelled_outbound_preparation_releases_its_row_and_socket() {
     let preparing = tokio::spawn(prepare_outbound_session(
         target.clone(),
         None,
-        Magic::REGTEST,
+        Box::leak(Box::new(rbitcoin_net::codec::Wire::fake())),
         node.local_addr,
         node.hub.clone(),
         node.peers.clone(),
@@ -2144,7 +2133,7 @@ async fn cancelled_outbound_preparation_releases_its_row_and_socket() {
     let remote_handshake = local_io(connect_and_handshake_timed(
         Duration::from_secs(5),
         retry,
-        Magic::REGTEST,
+        &rbitcoin_net::codec::Wire::fake(),
         remote.local_addr().unwrap(),
         node.local_addr,
         0,
@@ -2233,7 +2222,7 @@ async fn ban_added_during_dial_blocks_session_publication() {
     let (_dir, q) = rbitcoin_query::testutil::tiny_query_labeled("ban-race");
     let mut node = P2PNode::start_outbound_only(
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         "/rbitcoin:0.1.0(ban-race)/".into(),
         0,
@@ -2263,7 +2252,7 @@ async fn ban_added_during_dial_blocks_session_publication() {
         let _ = connect_and_handshake_timed(
             Duration::from_secs(5),
             stream,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             far_addr,
             far_addr,
             0,

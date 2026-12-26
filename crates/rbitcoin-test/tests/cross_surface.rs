@@ -7,7 +7,7 @@ use bitcoin::{Amount, OutPoint, Transaction, TxOut, Txid};
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_electrum::electrum_scripthash_hex;
 use rbitcoin_node::{run_p2p, NodeConfig, Sv2AuthoritySecret};
-use rbitcoin_primitives::{Height, Network};
+use rbitcoin_primitives::Height;
 
 use rbitcoin_query::Query;
 use rbitcoin_test::{open_mature_regtest_with_spend, TempDir, TestDatadir};
@@ -120,7 +120,7 @@ async fn readyz_after_startup(health_addr: SocketAddr) -> (u16, String) {
 async fn pin_health_scrape(health_addr: SocketAddr, ready: bool, blocks: f64) {
     let m = scrape_metrics(health_addr).await;
     let build = format!(
-        "rbitcoin_build_info{{version=\"{}\",network=\"regtest\"}}",
+        "rbitcoin_build_info{{version=\"{}\"}}",
         env!("CARGO_PKG_VERSION")
     );
     let flag = |on: bool| if on { 1.0 } else { 0.0 };
@@ -182,7 +182,7 @@ async fn pin_metrics_equal_rpc(
     let num = |v: &Value| v.as_f64().unwrap_or_else(|| panic!("number: {v}"));
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
     let build = format!(
-        "rbitcoin_build_info{{version=\"{}\",network=\"regtest\"}}",
+        "rbitcoin_build_info{{version=\"{}\"}}",
         env!("CARGO_PKG_VERSION")
     );
     for (series, want) in [
@@ -860,7 +860,7 @@ async fn pin_esplora_script_classes(esplora_addr: SocketAddr, txid: &str) {
     assert_eq!(
         (st, body.as_str()),
         (400, "Address on invalid network"),
-        "mainnet address on regtest"
+        "an address of Bitcoin"
     );
 }
 
@@ -1178,7 +1178,7 @@ async fn pin_rest_chaininfo_and_blockhash(rpc_addr: SocketAddr, tip: &str, heigh
     let (st, body) = http_get(rpc_addr, "/rest/chaininfo.json").await;
     assert_eq!(st, 200, "{body}");
     let info = rest_json(&body);
-    assert_eq!(info["chain"], "regtest", "{info}");
+    assert_eq!(info["chain"], "main", "{info}");
     assert_eq!(info["blocks"], height, "{info}");
 
     let (st, body) = http_get(rpc_addr, &format!("/rest/blockhashbyheight/{height}.json")).await;
@@ -1429,9 +1429,8 @@ fn fee_history_has_height(dir: &std::path::Path, height: u32) -> bool {
 #[tokio::test(flavor = "multi_thread")]
 async fn fee_history_backfills_from_the_chain_when_relay_starts() {
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
     {
-        let (q, _chain) = open_mature_regtest_with_spend(td.store_path(), &params);
+        let (q, _chain) = open_mature_regtest_with_spend(td.store_path());
         q.flush().unwrap();
     }
     rbitcoin_test::jsonrpc::write_rpc_token(&td.path());
@@ -1493,7 +1492,7 @@ async fn fee_history_backfills_from_the_chain_when_relay_starts() {
 #[tokio::test(flavor = "multi_thread")]
 async fn listing_diff_finds_each_removal_reason_on_esplora() {
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let cbs = {
         let (q, blocks) =
             rbitcoin_test::open_empty_regtest_snap(td.store_path(), rbitcoin_test::EmptySnap::H101);
@@ -1749,7 +1748,7 @@ async fn listing_diff_finds_each_removal_reason_on_esplora() {
 #[tokio::test(flavor = "multi_thread")]
 async fn esplora_broadcast_visible_in_rpc_and_electrum() {
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let (
         coinbase_txid,
         rpc_cb,
@@ -2491,16 +2490,9 @@ async fn esplora_broadcast_visible_in_rpc_and_electrum() {
         "mempool/recent missing package tx: {body}"
     );
     // Flow is cold and the chain holds too little fee history: the live
-    // pool alone does not set a rate. Regtest answers 200 {} so a client
-    // can apply its own fallback, and does not invent a target.
+    // pool alone does not set a rate.
     let (st, body) = http_get(esplora_addr, "/fee-estimates").await;
-    assert_eq!(st, 200, "GET /fee-estimates: {body}");
-    let cold_fees: Value = serde_json::from_str(&body).expect("fee-estimates json");
-    assert_eq!(
-        cold_fees,
-        json!({}),
-        "an empty estimator must not invent a target: {body}"
-    );
+    assert_eq!(st, 503, "GET /fee-estimates: {body}");
     let cold_est = electrum_rpc(&mut el, 40, "blockchain.estimatefee", json!([2])).await;
     assert_eq!(cold_est["result"].as_f64(), Some(-1.0), "{cold_est}");
     let cold_smart = jsonrpc(rpc_addr, "estimatesmartfee", json!([2])).await;
@@ -2986,7 +2978,7 @@ async fn esplora_broadcast_visible_in_rpc_and_electrum() {
             "generatetoaddress",
             json!([
                 need,
-                "bsrt1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsqgh9pp8"
+                "bs1qft5p2uhsdcdc3l2ua4ap5qqfg4pjaqlp250x7us7a8qqhrxrxfsq6ddkq4"
             ]),
         )
         .await;
@@ -3069,10 +3061,7 @@ async fn esplora_broadcast_visible_in_rpc_and_electrum() {
         .unwrap()
         .unwrap();
     let active_hash = bitcoin::BlockHash::from_byte_array(active.hash).to_string();
-    let cfg = rbitcoin_esplora::EsploraConfig::with_network(
-        "127.0.0.1:0".parse().unwrap(),
-        bitcoin::Network::Regtest,
-    );
+    let cfg = rbitcoin_esplora::EsploraConfig::new("127.0.0.1:0".parse().unwrap());
     let listener = rbitcoin_esplora::run_esplora(cfg, reopened, None)
         .await
         .expect("reopen Esplora");
@@ -3319,11 +3308,10 @@ async fn node_listen_and_exit() {
         );
     }
 
-    // Without `--connect` and with seeds on: regtest resolves none, the one
+    // Without `--connect`: the one
     // saved peer still refuses, and the node exits short of tip mode.
     let mut cfg = listen_and_exit_cfg(&dir);
     cfg.listen.connect.clear();
-    cfg.listen.use_seeds = true;
     start_and_exit(cfg)
         .await
         .expect("no reachable peer is not fatal");
@@ -3855,15 +3843,19 @@ async fn ibd_i2p_message(
     use bitcoin::p2p::message::NetworkMessage;
     use rbitcoin_net::v2::{read_v2_frame, write_v2_msg};
 
-    let message = read_v2_frame(reader, bitcoin::p2p::Magic::REGTEST)
+    let message = read_v2_frame(reader, &rbitcoin_net::codec::Wire::fake())
         .await
         .unwrap()
         .decode()
         .into_payload();
     if let NetworkMessage::Ping(nonce) = &message {
-        write_v2_msg(writer, NetworkMessage::Pong(*nonce))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            writer,
+            NetworkMessage::Pong(*nonce),
+        )
+        .await
+        .unwrap();
     }
     message
 }
@@ -3875,9 +3867,13 @@ async fn ibd_i2p_barrier(
 ) -> Vec<rbitcoin_net::NetAddr> {
     use bitcoin::p2p::message::NetworkMessage;
 
-    rbitcoin_net::v2::write_v2_msg(writer, NetworkMessage::Ping(nonce))
-        .await
-        .unwrap();
+    rbitcoin_net::v2::write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        writer,
+        NetworkMessage::Ping(nonce),
+    )
+    .await
+    .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut advertised = Vec::new();
         loop {
@@ -3924,86 +3920,11 @@ fn assert_ibd_i2p_endpoint(row: &Value, remote: rbitcoin_net::NetAddr, own: rbit
     assert_eq!(row["permissions"], json!([]), "{row}");
 }
 
-/// `mock_time` at start sets the peer and mempool clocks as `setmocktime`
-/// does. Before any `setmocktime`, a session opened at startup is stamped
-/// with the mocked second, and so is a tx the mempool accepts.
-#[tokio::test(flavor = "multi_thread")]
-async fn startup_mock_time_sets_peer_and_mempool_clocks() {
-    use rbitcoin_net::peer::V2PlainSession;
-
-    let td = TestDatadir::new().unwrap();
-    rbitcoin_test::jsonrpc::write_rpc_token(&td.path());
-    let coinbase = {
-        let (q, blocks) =
-            rbitcoin_test::open_empty_regtest_snap(td.store_path(), rbitcoin_test::EmptySnap::H101);
-        q.flush().unwrap();
-        blocks[1].txdata[0].compute_txid()
-    };
-    let mocked = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        + 30 * 24 * 60 * 60;
-    let (rpc, health) = (ephemeral_addr(), ephemeral_addr());
-    let mut cfg = rbitcoin_test::node::regtest_node_cfg(&td.path());
-    cfg.mock_time = Some(i64::try_from(mocked).unwrap());
-    cfg.rpc.listen = Some(rpc);
-    cfg.listen.health = Some(health);
-    cfg.max_run_secs = Some(60);
-    let node = spawn_run_p2p(cfg);
-    let p2p = published_listener(&td.path(), "p2p").await;
-    let session = V2PlainSession::outbound_regtest(
-        TcpStream::connect(p2p).await.unwrap(),
-        "/startup-mock-time/",
-        Duration::from_secs(5),
-    )
-    .await
-    .unwrap();
-    wait_listeners(&[rpc, health]).await;
-    // The handshake swaps the connecting row for the handshaken one, and a
-    // read between the two sees none.
-    let conntimes: Vec<_> = rbitcoin_test::poll_until(
-        Duration::from_secs(5),
-        Duration::from_millis(20),
-        || async {
-            let peers = jsonrpc(rpc, "getpeerinfo", json!([])).await;
-            let rows = peers["result"]
-                .as_array()
-                .unwrap_or_else(|| panic!("{peers}"));
-            if rows.is_empty() {
-                return Err(format!("no peer row yet: {peers}"));
-            }
-            Ok(rows.iter().map(|row| row["conntime"].as_u64()).collect())
-        },
-    )
-    .await;
-    drop(session);
-
-    wait_following(health).await;
-    let spend = acs_spend(
-        coinbase,
-        50_0000_0000,
-        10_000,
-        rbitcoin_consensus::testutil::op_true_script(),
-    );
-    let sent = jsonrpc(rpc, "sendrawtransaction", json!([encode_tx(&spend)])).await;
-    assert_eq!(sent["result"], spend.compute_txid().to_string(), "{sent}");
-    // The snapshot's tip is old, so the node is in catch-up and refuses to
-    // describe the pool. An empty block at the mocked second ends that.
-    let mined = jsonrpc(rpc, "generateblock", json!(["raw(51)", []])).await;
-    assert!(mined["result"]["hash"].is_string(), "{mined}");
-    let entry = jsonrpc(rpc, "getmempoolentry", json!([sent["result"]])).await;
-    stop_run_p2p(rpc, node).await;
-
-    assert_eq!(conntimes, vec![Some(mocked)]);
-    assert_eq!(entry["result"]["time"].as_u64(), Some(mocked), "{entry}");
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
     use bitcoin::p2p::address::AddrV2Message;
     use bitcoin::p2p::message::NetworkMessage;
-    use bitcoin::p2p::{Magic, ServiceFlags};
+    use bitcoin::p2p::ServiceFlags;
     use rbitcoin_net::i2p_sam::{i2p_addr_from_sam_b64, write_dest_file, write_line};
     use rbitcoin_net::peer::{connect_and_handshake_timed, HandshakePolicy};
     use rbitcoin_net::v2::{read_v2_frame, write_v2_msg};
@@ -4036,7 +3957,6 @@ async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
     cfg.listen.max_outbound = 1;
     cfg.listen.only_net = vec![rbitcoin_net::OnlyNet::I2p];
     cfg.listen.connect.clear();
-    cfg.mock_time = Some(i64::try_from(now).unwrap());
     cfg.rpc.listen = Some(rpc);
     cfg.max_run_secs = None;
     let node = spawn_run_p2p(cfg);
@@ -4053,6 +3973,7 @@ async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
             .await
             .unwrap();
         wait_listeners(&[rpc]).await;
+        rbitcoin_test::jsonrpc::jsonrpc(rpc, "setmocktime", json!([now])).await;
         native_i2p_readiness(rpc, false).await;
         let before = native_i2p_peer(rpc, remote, false).await;
         assert_ibd_i2p_endpoint(&before, remote, own);
@@ -4061,7 +3982,7 @@ async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
         let (_, mut reader, mut writer, _, tcp) = connect_and_handshake_timed(
             Duration::from_secs(5),
             data,
-            Magic::REGTEST,
+            &rbitcoin_net::codec::Wire::fake(),
             local,
             peer,
             5,
@@ -4177,9 +4098,13 @@ async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
                 port: addr.port(),
             })
             .collect();
-        write_v2_msg(&mut writer, NetworkMessage::AddrV2(addresses))
-            .await
-            .unwrap();
+        write_v2_msg(
+            &rbitcoin_net::codec::Wire::fake(),
+            &mut writer,
+            NetworkMessage::AddrV2(addresses),
+        )
+        .await
+        .unwrap();
         ibd_i2p_barrier(&mut reader, &mut writer, 925).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -4197,9 +4122,16 @@ async fn ibd_native_i2p_reports_controls_and_recovers_on_the_same_connection() {
         let disconnected = jsonrpc(rpc, "disconnectnode", json!(["", before["id"]])).await;
         assert!(disconnected["error"].is_null(), "{disconnected}");
         tokio::time::timeout(Duration::from_secs(5), async {
-            while let Ok(frame) = read_v2_frame(&mut reader, Magic::REGTEST).await {
+            while let Ok(frame) =
+                read_v2_frame(&mut reader, &rbitcoin_net::codec::Wire::fake()).await
+            {
                 if let NetworkMessage::Ping(nonce) = frame.decode().into_payload() {
-                    let _ = write_v2_msg(&mut writer, NetworkMessage::Pong(nonce)).await;
+                    let _ = write_v2_msg(
+                        &rbitcoin_net::codec::Wire::fake(),
+                        &mut writer,
+                        NetworkMessage::Pong(nonce),
+                    )
+                    .await;
                 }
             }
         })
@@ -4354,7 +4286,7 @@ async fn native_i2p_rpc_stop_cancels_pending_ibd_setup_and_handshake() {
             .arg(td.path())
             .arg("--conf")
             .arg(conf)
-            .args(["--network", "regtest", "--listen=0", "--no-seeds"])
+            .args(["--listen=0"])
             .arg("--i2p-sam")
             .arg(router.local_addr().unwrap().to_string())
             .arg("--rpc-listen")
@@ -4491,7 +4423,7 @@ async fn native_i2p_rpc_precedes_capped_dials_and_durable_tip_restart() {
                 .arg(td.path())
                 .arg("--conf")
                 .arg(&conf)
-                .args(["--network", "regtest", "--listen=0", "--no-seeds"])
+                .args(["--listen=0"])
                 .arg("--rpc-listen")
                 .arg(rpc.to_string());
             if durable {
@@ -4624,9 +4556,13 @@ async fn outgoing_only_i2p_filters_saved_identity_from_gossip_and_getaddr() {
     .await
     .unwrap();
     // An inbound peer hears addresses once it has sent an address message.
-    write_v2_msg(&mut receiver.writer, NetworkMessage::AddrV2(Vec::new()))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut receiver.writer,
+        NetworkMessage::AddrV2(Vec::new()),
+    )
+    .await
+    .unwrap();
     ibd_i2p_barrier(&mut receiver.reader, &mut receiver.writer, 972).await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4641,14 +4577,22 @@ async fn outgoing_only_i2p_filters_saved_identity_from_gossip_and_getaddr() {
             port: 0,
         })
         .collect();
-    write_v2_msg(&mut sender.writer, NetworkMessage::AddrV2(rows))
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut sender.writer,
+        NetworkMessage::AddrV2(rows),
+    )
+    .await
+    .unwrap();
     ibd_i2p_barrier(&mut sender.reader, &mut sender.writer, 973).await;
     let relayed = ibd_i2p_barrier(&mut receiver.reader, &mut receiver.writer, 974).await;
-    write_v2_msg(&mut receiver.writer, NetworkMessage::GetAddr)
-        .await
-        .unwrap();
+    write_v2_msg(
+        &rbitcoin_net::codec::Wire::fake(),
+        &mut receiver.writer,
+        NetworkMessage::GetAddr,
+    )
+    .await
+    .unwrap();
     let fetched = ibd_i2p_barrier(&mut receiver.reader, &mut receiver.writer, 975).await;
     drop(sender);
     drop(receiver);
@@ -4778,14 +4722,7 @@ async fn saved_p2p_key_error_policy(case: &str) {
             .arg(td.path())
             .arg("--conf")
             .arg(conf)
-            .args([
-                "--network",
-                "regtest",
-                "--listen=0",
-                "--no-seeds",
-                "--max-inbound",
-                "4",
-            ])
+            .args(["--listen=0", "--max-inbound", "4"])
             .arg("--i2p-sam")
             .arg(sam.addr.to_string())
             .arg("--rpc-listen")
@@ -4859,7 +4796,7 @@ async fn outgoing_only_i2p_unreadable_saved_key_warns_while_incoming_refuses() {
 #[tokio::test(flavor = "multi_thread")]
 async fn native_i2p_ingress_without_tcp_reports_advertises_and_recovers() {
     use bitcoin::p2p::message::NetworkMessage;
-    use bitcoin::p2p::Magic;
+
     use rbitcoin_net::i2p_sam::{i2p_addr_from_sam_b64, write_line, SamControl};
     use rbitcoin_net::peer::V2PlainSession;
     use rbitcoin_net::v2::read_v2_frame;
@@ -4929,7 +4866,7 @@ async fn native_i2p_ingress_without_tcp_reports_advertises_and_recovers() {
     assert_eq!(after["permissions"], json!([]), "{after}");
     let advertised = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            let frame = read_v2_frame(&mut peer.reader, Magic::REGTEST)
+            let frame = read_v2_frame(&mut peer.reader, &rbitcoin_net::codec::Wire::fake())
                 .await
                 .unwrap();
             if let NetworkMessage::AddrV2(rows) = frame.decode().into_payload() {
@@ -5044,7 +4981,7 @@ async fn external_onions_report_public_ports_with_an_onion_only_listener() {
     let info = jsonrpc(rpc, "getnetworkinfo", json!([])).await;
     stop_run_p2p(rpc, node).await;
     let rows = info["result"]["localaddresses"].as_array().unwrap();
-    for (host, public_port) in [(bare, 18444), (explicit, 28333)] {
+    for (host, public_port) in [(bare, 8333), (explicit, 28333)] {
         let row = rows.iter().find(|row| row["address"] == host).unwrap();
         assert_eq!(row["port"], public_port, "{info}");
     }
@@ -5113,10 +5050,11 @@ async fn onion_listener_separates_source_ip_grants() {
     let connecting = wait_for_peers(false).await;
     let connecting_metrics = scrape_metrics(health).await;
     let mut connections = Vec::new();
+    let wire = rbitcoin_net::codec::Wire::fake();
     for ((stream, addr), local) in streams.into_iter().zip([direct, onion]).zip(sockets) {
         let handshake = connect_and_handshake(
             stream,
-            bitcoin::p2p::Magic::REGTEST,
+            &wire,
             local,
             addr,
             0,
@@ -5173,10 +5111,9 @@ async fn onion_listener_separates_source_ip_grants() {
     }
     let commands = tor.take_log();
     assert!(
-        commands
-            .iter()
-            .any(|cmd| cmd.starts_with("ADD_ONION ")
-                && cmd.ends_with(&format!("Port=18444,{onion}"))),
+        commands.iter().any(
+            |cmd| cmd.starts_with("ADD_ONION ") && cmd.ends_with(&format!("Port=8333,{onion}"))
+        ),
         "{commands:?}"
     );
 }
@@ -5184,10 +5121,7 @@ async fn onion_listener_separates_source_ip_grants() {
 fn native_tor_port_mapping(line: &str, ordinary: SocketAddr) -> (&str, SocketAddr) {
     let mapping = line.split_whitespace().last().unwrap();
     let (public, target) = mapping.split_once(',').unwrap();
-    assert_eq!(
-        public,
-        format!("Port={}", Network::Regtest.default_p2p_port())
-    );
+    assert_eq!(public, format!("Port={}", rbitcoin_primitives::P2P_PORT));
     let target: SocketAddr = target.parse().unwrap();
     assert_eq!(target.ip().to_string(), "127.0.0.1");
     assert_ne!(target.port(), 0);
@@ -5329,10 +5263,7 @@ async fn native_i2p_needs_no_tcp_target_beside_native_tor() {
     let onions = starts_with_any(&tor.take_log(), "ADD_ONION ");
     assert_eq!(onions.len(), 1, "{onions:?}");
     assert!(
-        onions[0].ends_with(&format!(
-            "Port={},{primary}",
-            Network::Regtest.default_p2p_port()
-        )),
+        onions[0].ends_with(&format!("Port={},{primary}", rbitcoin_primitives::P2P_PORT)),
         "Tor uses the sole TCP listener: {onions:?}"
     );
 }
@@ -5557,7 +5488,7 @@ async fn tor_control_onion_lifecycle() {
             )
         })
         .collect();
-    let regtest_port = Network::Regtest.default_p2p_port();
+    let regtest_port = rbitcoin_primitives::P2P_PORT;
     stop_run_p2p(rpc, node).await;
     let tor_replies = tor.take_replies();
     let service_ids = tor_reply_fields(&tor_replies, "ServiceID");
@@ -5998,8 +5929,7 @@ async fn enter_tip_mode_indexes() {
                 (Height(h), b)
             })
             .collect();
-        rbitcoin_query::confirm_wire_run(&q, &ChainParams::regtest(), Milestone::NONE, &run)
-            .unwrap();
+        rbitcoin_query::confirm_wire_run(&q, &ChainParams::fake(), Milestone::NONE, &run).unwrap();
     }
 
     // Those blocks dropped that height. The next prune start says the
@@ -6108,9 +6038,8 @@ async fn sv2_tp_bootstrap() {
     use template_distribution_sv2::{SetNewPrevHash, MESSAGE_TYPE_SET_NEW_PREV_HASH};
 
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
     let coinbase = {
-        let (q, chain) = open_mature_regtest_with_spend(td.store_path(), &params);
+        let (q, chain) = open_mature_regtest_with_spend(td.store_path());
         q.flush().unwrap();
         chain.blocks[2].txdata[0].compute_txid()
     };

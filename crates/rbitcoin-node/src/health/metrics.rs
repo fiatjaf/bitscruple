@@ -16,18 +16,10 @@ pub const CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 /// `getmempoolinfo`) plus the min-fee, cap, orphan, and unbroadcast reads.
 pub fn render(status: &NodeStatus) -> String {
     let mut out = Exposition::default();
-    out.family(
-        "rbitcoin_build_info",
-        "gauge",
-        "Version and network of this node.",
-    );
+    out.family("rbitcoin_build_info", "gauge", "Version of this node.");
     out.sample(
         "rbitcoin_build_info",
-        &format!(
-            "{{version=\"{}\",network=\"{}\"}}",
-            env!("CARGO_PKG_VERSION"),
-            status.network.as_str()
-        ),
+        &format!("{{version=\"{}\"}}", env!("CARGO_PKG_VERSION")),
         1,
     );
     let phase = status.phase();

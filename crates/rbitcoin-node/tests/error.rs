@@ -1,5 +1,4 @@
 use rbitcoin_node::error::*;
-use rbitcoin_primitives::ParseNetworkError;
 use rbitcoin_store::StoreError;
 use std::path::PathBuf;
 
@@ -26,18 +25,10 @@ fn display_source_and_from() {
         "{fut}"
     );
     assert!(
-        format!("{fut}").contains("--mock-time on regtest"),
-        "mock-time hint must say it is regtest only: {fut}"
-    );
-    assert!(
         !format!("{fut}").contains("reindex-chainstate"),
         "operator text must not name Core -reindex-chainstate: {fut}"
     );
     assert!(fut.source().is_none());
-
-    let net: NodeError = ParseNetworkError { input: "x".into() }.into();
-    assert!(format!("{net}").contains("unknown network"));
-    assert!(net.source().is_some());
 
     let dd = NodeError::Datadir {
         path: PathBuf::from("/nope"),

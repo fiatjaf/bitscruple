@@ -7,21 +7,16 @@ use bitcoin::bech32::{segwit, Fe32, Hrp};
 use bitcoin::{Network, Script, ScriptBuf, WitnessProgram, WitnessVersion};
 
 /// What segwit addresses start with, before the `1`.
-fn prefix(network: Network) -> Hrp {
-    match network {
-        Network::Bitcoin => Hrp::parse_unchecked("bs"),
-        _ => Hrp::parse_unchecked("bsrt"),
-    }
-}
+const PREFIX: Hrp = Hrp::parse_unchecked("bs");
 
 /// The address that pays to a script, if there is one.
-pub fn encode(script: &Script, network: Network) -> Option<String> {
-    let address = Address::from_script(script, network).ok()?;
+pub fn encode(script: &Script) -> Option<String> {
+    let address = Address::from_script(script, Network::Bitcoin).ok()?;
     let Some(program) = address.witness_program() else {
         return Some(address.to_string());
     };
     let version = Fe32::try_from(program.version().to_num()).ok()?;
-    segwit::encode(prefix(network), version, program.program().as_bytes()).ok()
+    segwit::encode(PREFIX, version, program.program().as_bytes()).ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,19 +27,19 @@ pub enum AddressError {
 }
 
 /// The script that an address pays to.
-pub fn decode(address: &str, network: Network) -> Result<ScriptBuf, AddressError> {
+pub fn decode(address: &str) -> Result<ScriptBuf, AddressError> {
     if let Ok((hrp, version, program)) = segwit::decode(address) {
         let version =
             WitnessVersion::try_from(version.to_u8()).map_err(|_| AddressError::Invalid)?;
         let program = WitnessProgram::new(version, &program).map_err(|_| AddressError::Invalid)?;
-        if hrp != prefix(network) {
+        if hrp != PREFIX {
             return Err(AddressError::WrongNetwork);
         }
         return Ok(ScriptBuf::new_witness_program(&program));
     }
     let address: Address<NetworkUnchecked> = address.parse().map_err(|_| AddressError::Invalid)?;
     address
-        .require_network(network)
+        .require_network(Network::Bitcoin)
         .map(|address| address.script_pubkey())
         .map_err(|_| AddressError::WrongNetwork)
 }

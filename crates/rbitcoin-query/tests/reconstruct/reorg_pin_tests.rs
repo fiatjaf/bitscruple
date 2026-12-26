@@ -8,7 +8,7 @@ use rbitcoin_query::testutil::tiny_query_labeled;
 fn reconstruct_block_by_hash_does_not_return_replacement_block_on_reorg() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
     let (_dir, q) = tiny_query_labeled("reconstruct-by-hash-reorg");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     rbitcoin_query::accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();

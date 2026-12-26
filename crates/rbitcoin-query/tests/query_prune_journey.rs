@@ -1110,7 +1110,7 @@ fn already_committed_batch(
 fn retry_committed_write(q: &Query, header_fk: Fk) {
     rbitcoin_query::confirm_run::confirm_write_phase(
         q,
-        &rbitcoin_consensus::ChainParams::regtest(),
+        &rbitcoin_consensus::ChainParams::fake(),
         rbitcoin_consensus::Milestone::NONE,
         already_committed_batch(q, header_fk),
     )
@@ -1469,19 +1469,13 @@ fn wire_reorg_restores_the_archived_witness() {
             txdata: vec![coinbase(height, tag)],
         };
         rbitcoin_consensus::testutil::seal_merkle(&mut block);
-        let target = bitcoin::Target::from_compact(bits);
-        for nonce in 0..u32::MAX {
-            block.header.nonce = nonce;
-            if block.header.validate_pow(target).is_ok() {
-                break;
-            }
-        }
+        rbitcoin_consensus::grind_regtest_pow(&mut block.header);
         block
     }
 
     let (_dir, q) = temp_query("prune-wire-reorg");
     q.set_prune_seqsigwit(true).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, Milestone::NONE).unwrap();
     let a = mine(genesis.block_hash(), 1_700_000_001, 1, 0x11);
@@ -1589,7 +1583,7 @@ fn resubmit_pruned_tip_validates_txid_and_witness_then_rewrites_keep_file() {
 
     let (_dir, q) = temp_query("prune-resubmit");
     q.set_prune_seqsigwit(true).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, Milestone::NONE).unwrap();
     let tx_fk = q.block_tx_fks(Height(0)).unwrap()[0];

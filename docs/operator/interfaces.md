@@ -25,7 +25,7 @@ The listener is not a search-box explorer. It serves clients that already know t
 ```bash
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --sh-index \
   --sp-tweaks \
   --electrum-listen 127.0.0.1:50001 \
@@ -196,7 +196,7 @@ Compact `/address|scripthash/…/txs/summary` is a mempool.space-shaped dialect 
 ```bash
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --sh-index \
   --esplora-listen 127.0.0.1:3000 \
   --rpc \
@@ -280,7 +280,7 @@ printf '__cookie__:%s' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" |
 
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --sh-index \
   --rpc-listen 127.0.0.1:8332 \
   --rpc-cookie-file /run/rbitcoin/rpc.cookie \
@@ -346,11 +346,11 @@ There is no client authentication. Noise NX proves the TP's authority key to the
 Bind to loopback (the NixOS module default) or firewall the port to the JDC host.
 
 ```bash
-openssl rand -hex 32 > ./datadir-regtest/sv2-authority.key
+openssl rand -hex 32 > ./datadir/sv2-authority.key
 ./target/release/rbitcoin-node \
-  --datadir ./datadir-regtest --network regtest \
+  --datadir ./datadir --slot 1 \
   --sv2-tp-listen 127.0.0.1:18447 \
-  --sv2-tp-authority-sec-file ./datadir-regtest/sv2-authority.key
+  --sv2-tp-authority-sec-file ./datadir/sv2-authority.key
 ```
 
 NixOS takes only a runtime path for the key, so it never enters the store:
@@ -373,7 +373,7 @@ Optional HTTP JSON-RPC subset (default **off**). TCP and the unix socket each ha
 
 `--rpc-socket PATH` binds that socket at PATH instead, mode **0660**, so a client in rbitcoin's group can connect without traversing the `0700` datadir.
 
-`--rpc-listen` adds TCP on `127.0.0.1:<network port>` when ADDR is omitted (mainnet 8332, regtest 18443).
+`--rpc-listen` adds TCP on `127.0.0.1:8332` when ADDR is omitted (8332).
 
 TCP auth is `Authorization: Bearer` from `{datadir}/rpc.token` (0600). Group or world bits refuse startup. Delete that file and start again so the node mints a new token. chmod 0600 keeps the same secret. Plus optional Core cookie HTTP Basic from `--rpc-cookie-file PATH`.
 
@@ -384,7 +384,7 @@ See [`docs/rpc.md`](../../docs/rpc.md) and [`COMPAT.md`](../../COMPAT.md).
 ```bash
 ./target/release/rbitcoin-node \
   --datadir ./datadir-mainnet \
-  --network mainnet \
+  --slot 1 \
   --rpc \
   --log-level info
 # local socket:

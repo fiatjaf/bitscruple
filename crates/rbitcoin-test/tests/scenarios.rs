@@ -9,7 +9,7 @@ use bitcoin::{Amount, Block, BlockHash};
 use rbitcoin_cli::cli_main as cli_cli_main;
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_node::{cli_main as node_cli_main, run_node, NodeConfig, NodeEnv};
-use rbitcoin_primitives::{Fk, Height, Network, VERSION};
+use rbitcoin_primitives::{Fk, Height, VERSION};
 use rbitcoin_query::accept_and_connect_block;
 use rbitcoin_query::testutil::FixtureChain;
 use rbitcoin_query::{stamp_external_parents, InFlight, Query};
@@ -30,7 +30,7 @@ fn pin_conf_unknown_key_and_peertimeout(td: &TestDatadir) {
     let unknown_dir = td.path().join("from-conf-unknown");
     std::fs::create_dir_all(&unknown_dir).unwrap();
     let unknown_conf = unknown_dir.join("rbitcoin.conf");
-    std::fs::write(&unknown_conf, "network=regtest\nunknown_key=1\n").unwrap();
+    std::fs::write(&unknown_conf, "unknown_key=1\n").unwrap();
     assert!(
         !exit_success(node_cli_main(
             [
@@ -47,9 +47,8 @@ fn pin_conf_unknown_key_and_peertimeout(td: &TestDatadir) {
     );
 
     for (name, body) in [
-        ("minrelay-neg", "network=regtest\nmin_relay_tx_fee=-1\n"),
-        ("network-nope", "network=nope\n"),
-        ("regtest-ture", "regtest=ture\n"),
+        ("minrelay-neg", "min_relay_tx_fee=-1\n"),
+        ("network", "network=regtest\n"),
     ] {
         let d = td.path().join(name);
         std::fs::create_dir_all(&d).unwrap();
@@ -77,8 +76,6 @@ fn pin_conf_unknown_key_and_peertimeout(td: &TestDatadir) {
                 "rbitcoin-node",
                 "--datadir",
                 td.path().join("peertimeout-one").to_str().unwrap(),
-                "--network",
-                "regtest",
                 "--peer-timeout",
                 "1",
                 "--smoke",
@@ -103,9 +100,9 @@ fn exit_is(c: ExitCode, want: u8) -> bool {
 /// `--smoke` a regtest node under `td/name` with extra argv.
 fn smoke(td: &TestDatadir, name: &str, extra: &[&str]) -> ExitCode {
     let d = td.path().join(name);
-    let mut args = vec!["--datadir", d.to_str().unwrap(), "--network", "regtest"];
+    let mut args = vec!["--datadir", d.to_str().unwrap()];
     args.extend_from_slice(extra);
-    args.extend_from_slice(&["--no-seeds", "--log-level", "error", "--smoke"]);
+    args.extend_from_slice(&["--log-level", "error", "--smoke"]);
     node(&args)
 }
 
@@ -117,8 +114,7 @@ fn pin_argv_usage_errors() {
         &["--not-a-real-option"],
         &["--datadir"],
         &["--datadir-cold"],
-        &["--network"],
-        &["--network", "nope"],
+        &["--network", "regtest"],
         &["--listen"],
         &["--listen", "not-an-addr"],
         &["--connect"],
@@ -217,11 +213,11 @@ fn pin_conf_file_refusals(td: &TestDatadir) {
         2
     ));
     for (name, body) in [
-        ("badlog", "network=regtest\nlog_level=notalevel\n"),
-        ("badline", "network=regtest\nnot_a_key_value\n"),
-        ("rpcuser", "network=regtest\nrpcuser=u\n"),
-        ("rpcpassword", "network=regtest\nrpcpassword=p\n"),
-        ("max-outbound-zero", "network=regtest\nmax_outbound=0\n"),
+        ("badlog", "log_level=notalevel\n"),
+        ("badline", "not_a_key_value\n"),
+        ("rpcuser", "rpcuser=u\n"),
+        ("rpcpassword", "rpcpassword=p\n"),
+        ("max-outbound-zero", "max_outbound=0\n"),
     ] {
         let conf = td.path().join(format!("{name}.conf"));
         std::fs::write(&conf, body).unwrap();
@@ -276,7 +272,6 @@ fn pin_operator_smokes(td: &TestDatadir) {
             "0",
             "--mempool-size-mb",
             "8",
-            "--no-seeds=1",
             "--no-discover",
             "--seed-node",
             "127.0.0.1:8333",
@@ -293,14 +288,13 @@ fn pin_operator_smokes(td: &TestDatadir) {
         ],
     )));
 
-    // Bare network lines and comments parse. CLI --network and --datadir win
-    // over the conf: the store lands under the CLI datadir.
+    // Comments parse. CLI --datadir wins over the conf: the store lands under the CLI datadir.
     let conf = td.path().join("bare.conf");
     let conf_data = td.path().join("conf-datadir");
     std::fs::write(
         &conf,
         format!(
-            "regtest\n# comment\n; also\n\nmax_inbound=0\nmin_relay_tx_fee=0\ndatadir={}\n",
+            "# comment\n; also\n\nmax_inbound=0\nmin_relay_tx_fee=0\ndatadir={}\n",
             conf_data.display()
         ),
     )
@@ -322,9 +316,6 @@ fn pin_operator_smokes(td: &TestDatadir) {
         cold.to_str().unwrap(),
         "--prune-seqsigwit",
         "--prune-seqsigwit-ram-threshold-bytes=4096",
-        "--network",
-        "regtest",
-        "--no-seeds",
         "--log-level",
         "error",
         "--smoke",
@@ -343,18 +334,11 @@ fn pin_operator_smokes(td: &TestDatadir) {
 #[allow(clippy::cognitive_complexity)] // one fixture, many CLI/surface arms
 #[test]
 fn node_cli_and_surface_smoke() {
-    for net in [Network::Mainnet, Network::Regtest] {
-        let td = TestDatadir::new().unwrap();
-        let cfg = NodeConfig::default()
-            .with_datadir(td.path())
-            .with_network(net)
-            .with_tiny_heads();
-        let handle = run_node(cfg).unwrap();
-        assert_eq!(handle.network_name(), net.as_str());
-        handle.shutdown().unwrap();
-    }
-    assert!(Network::parse("nope").is_err());
-    assert_eq!(Network::parse("REGTEST").unwrap(), Network::Regtest);
+    let td = TestDatadir::new().unwrap();
+    let cfg = NodeConfig::default()
+        .with_datadir(td.path())
+        .with_tiny_heads();
+    run_node(cfg).unwrap().shutdown().unwrap();
     assert!(!VERSION.is_empty());
 
     let cfg = NodeConfig::default().with_datadir(std::path::PathBuf::from(""));
@@ -364,20 +348,12 @@ fn node_cli_and_surface_smoke() {
     std::fs::write(&file, b"nope").unwrap();
     assert!(run_node(NodeConfig::default().with_datadir(file)).is_err());
 
-    for net in ["mainnet", "regtest"] {
-        let d = td.path().join(net);
-        assert!(exit_success(node_cli_main(
-            [
-                "rbitcoin-node",
-                "--datadir",
-                d.to_str().unwrap(),
-                "--network",
-                net,
-                "--smoke",
-            ],
-            NodeEnv::default()
-        )));
-    }
+    let smoked = td.path().join("smoked");
+    assert!(exit_success(node(&[
+        "--datadir",
+        smoked.to_str().unwrap(),
+        "--smoke",
+    ])));
     assert!(exit_success(node_cli_main(
         ["rbitcoin-node", "--help"],
         NodeEnv::default()
@@ -410,11 +386,8 @@ fn node_cli_and_surface_smoke() {
             "rbitcoin-node",
             "--datadir",
             no_sh.to_str().unwrap(),
-            "--network",
-            "regtest",
             "--electrum-listen",
             "127.0.0.1:0",
-            "--no-seeds",
             "--milestone",
             "0",
             "--log-level",
@@ -429,9 +402,6 @@ fn node_cli_and_surface_smoke() {
             "rbitcoin-node",
             "--datadir",
             flags_ok.to_str().unwrap(),
-            "--network",
-            "regtest",
-            "--no-seeds",
             "--milestone",
             "0",
             "--max-outbound",
@@ -464,8 +434,6 @@ fn node_cli_and_surface_smoke() {
             "rbitcoin-node",
             "--datadir",
             flags_off.to_str().unwrap(),
-            "--network",
-            "regtest",
             "--log-level",
             "off",
             "--api-log",
@@ -485,11 +453,7 @@ fn node_cli_and_surface_smoke() {
     let conf_dir = td.path().join("from-conf");
     std::fs::create_dir_all(&conf_dir).unwrap();
     let conf = conf_dir.join("rbitcoin.conf");
-    std::fs::write(
-        &conf,
-        "network=regtest\nmax_outbound=3\nlog_level=warn\nno_seeds=1\n",
-    )
-    .unwrap();
+    std::fs::write(&conf, "max_outbound=3\nlog_level=warn\n").unwrap();
     assert!(exit_success(node_cli_main(
         [
             "rbitcoin-node",
@@ -506,8 +470,6 @@ fn node_cli_and_surface_smoke() {
             "rbitcoin-node",
             "--datadir",
             td.path().join("peertimeout-zero").to_str().unwrap(),
-            "--network",
-            "regtest",
             "--peer-timeout",
             "0",
             "--smoke",
@@ -1119,7 +1081,7 @@ fn empty_regtest_run(last: u32) -> Vec<(Height, Block)> {
 fn ibd_query_on_genesis(td: &TestDatadir) -> Query {
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode_sh(false).unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     accept_and_connect_block(
         &q,
         &params,
@@ -1157,7 +1119,7 @@ fn disconnect_and_drop_wait_for_the_ibd_tip_flush() {
     use rbitcoin_query::confirm_wire_run;
     use std::sync::atomic::Ordering;
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let run = empty_regtest_run(3);
     let q = ibd_query_on_genesis(&td);
     confirm_wire_run(&q, &params, Milestone::NONE, &run[..2]).unwrap();
@@ -1195,7 +1157,7 @@ fn disconnect_and_drop_wait_for_the_ibd_tip_flush() {
 fn ibd_commit_flushes_inline_when_its_thread_cannot_start() {
     use rbitcoin_query::confirm_wire_run;
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let run = empty_regtest_run(2);
     let q = ibd_query_on_genesis(&td);
     confirm_wire_run(&q, &params, Milestone::NONE, &run[..1]).unwrap();
@@ -1213,7 +1175,7 @@ fn ibd_commit_flushes_inline_when_its_thread_cannot_start() {
 fn ibd_seqsigwit_prune_follows_the_durable_tip() {
     use rbitcoin_query::confirm_wire_run;
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let run = empty_regtest_run(400);
     let q = ibd_query_on_genesis(&td);
     q.set_prune_seqsigwit(true).unwrap();
@@ -1232,7 +1194,7 @@ fn failed_ibd_tip_flush_stops_commits_until_restart() {
     use rbitcoin_query::confirm_wire_run;
     use std::os::unix::fs::PermissionsExt;
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let run = empty_regtest_run(4);
     let q = ibd_query_on_genesis(&td);
     confirm_wire_run(&q, &params, Milestone::NONE, &run[..2]).unwrap();
@@ -1295,7 +1257,7 @@ fn confirm_survives_partial_class_c_without_tip_advance() {
 
     let td = TestDatadir::new().unwrap();
     let ms = Milestone::NONE;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let last_pad = params.coinbase_maturity() + 1;
     let (q, blocks) = open_empty_regtest_snap(td.store_path(), EmptySnap::H101);
     let cb1 = blocks[1].txdata[0].compute_txid();
@@ -1591,7 +1553,7 @@ fn resume_tx_head_resolves_external_prev() {
 
     let td = TestDatadir::new().unwrap();
     let ms = Milestone::height(1_000_000);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let maturity = params.coinbase_maturity();
 
     // Session 1: mine + confirm pad so coinbase is mature; leave spend unarchived.
@@ -1689,9 +1651,9 @@ fn consensus_mature_chain_spend_reconstruct_and_scripthash() {
     use rbitcoin_store::script_hash;
 
     let td = TestDatadir::new().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
 
-    let (q, chain) = open_mature_regtest_with_spend(td.store_path(), &params);
+    let (q, chain) = open_mature_regtest_with_spend(td.store_path());
     let tip_h = chain.tip_height();
     assert_eq!(q.tip_height(), Some(Height(tip_h)));
     assert_eq!(chain.tip_hash(), chain.blocks.last().unwrap().block_hash());
@@ -1967,7 +1929,7 @@ fn consensus_mature_chain_spend_reconstruct_and_scripthash() {
     // Consensus header helpers on the same pad (no second open).
     let mtp = rbitcoin_query::median_time_past(&q, Height(sample_tip)).unwrap();
     assert!(mtp > 0, "mtp={mtp}");
-    let bits = rbitcoin_query::expected_next_bits(&q, &params, Height(sample_tip + 1), 0).unwrap();
+    let bits = rbitcoin_query::expected_next_bits(&q, &params, Height(sample_tip + 1)).unwrap();
     let tip_bits = q
         .header_at_height(Height(sample_tip))
         .unwrap()
@@ -2665,7 +2627,7 @@ fn three_stage_confirm_and_parent_pin_surface() {
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode().unwrap();
     let ms = Milestone::NONE;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let maturity = params.coinbase_maturity();
     let none = ScriptPreverified::new();
 
@@ -2784,7 +2746,7 @@ fn confirm_load_ahead_of_write_does_not_badprev() {
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode().unwrap();
     let ms = Milestone::NONE;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let none = ScriptPreverified::new();
 
     let genesis = regtest_genesis();
@@ -2878,7 +2840,7 @@ fn block_cache_and_mempool_hub_surface() {
     let td = TestDatadir::new().unwrap();
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
 
@@ -3027,7 +2989,7 @@ fn unified_wire_pipeline_multi_block_to_tip() {
     let td = TestDatadir::new().unwrap();
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
 
     let genesis = regtest_genesis();
@@ -3542,7 +3504,7 @@ fn wire_prep_parent_layout_and_load_ahead() {
     let td = TestDatadir::new().unwrap();
     let q = Query::open_or_create_tiny(td.store_path()).unwrap();
     q.enter_direct_index_mode().unwrap();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
 

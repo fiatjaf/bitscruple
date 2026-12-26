@@ -2,7 +2,6 @@
 
 use bitcoin::Transaction;
 use rbitcoin_net::MempoolHub;
-use rbitcoin_primitives::Network;
 use rbitcoin_query::Query;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -86,10 +85,14 @@ pub async fn dispatch_tip_connect(
     match method {
         "submitblock" => mine::submitblock_async(ctx_ref, &params).await,
         "submitauxblock" => sidechain::submitauxblock_async(ctx_ref, &params).await,
-        "generate" => mine::generate_async(ctx_ref, &params).await,
-        "generatetoaddress" => mine::generatetoaddress_async(ctx_ref, &params).await,
-        "generatetodescriptor" => mine::generatetodescriptor_async(ctx_ref, &params).await,
-        "generateblock" => mine::generateblock_async(ctx_ref, &params).await,
+        #[cfg(feature = "testutil")]
+        "generate" => generate::generate_async(ctx_ref, &params).await,
+        #[cfg(feature = "testutil")]
+        "generatetoaddress" => generate::generatetoaddress_async(ctx_ref, &params).await,
+        #[cfg(feature = "testutil")]
+        "generatetodescriptor" => generate::generatetodescriptor_async(ctx_ref, &params).await,
+        #[cfg(feature = "testutil")]
+        "generateblock" => generate::generateblock_async(ctx_ref, &params).await,
         "invalidateblock" => chain::invalidateblock_async(ctx_ref, &params).await,
         "reconsiderblock" => chain::reconsiderblock_async(ctx_ref, &params).await,
         "preciousblock" => chain::preciousblock_async(ctx_ref, &params).await,
@@ -194,7 +197,7 @@ pub fn genesis_coinbase_txid(ctx: &RpcContext) -> [u8; 32] {
     if let Some(txid) = ctx.query.genesis_coinbase_txid.get() {
         return *txid;
     }
-    rbitcoin_consensus::ChainParams::for_network(ctx.network).genesis_coinbase_txid
+    ctx.chain.params.genesis_coinbase_txid
 }
 
 mod asm;
@@ -203,6 +206,9 @@ pub mod chain;
 #[doc(hidden)]
 pub mod decode;
 mod descriptor;
+#[cfg(feature = "testutil")]
+#[doc(hidden)]
+pub mod generate;
 mod logging;
 #[doc(hidden)]
 pub mod mempool;
@@ -254,14 +260,12 @@ impl StopFlag {
 pub struct RpcContext {
     pub query: Arc<Query>,
     pub mempool: Arc<MempoolHub>,
-    pub network: Network,
     pub start: Instant,
     pub stop: Arc<StopFlag>,
     /// `getnetworkinfo.subversion` (BIP14 / Core `-uacomment` shape).
     pub subversion: String,
-    /// Set on a network that may mine locally: the gate for `generate*`, and
-    /// `setmocktime`'s clock. The mining RPCs use [`Self::chain`].
-    pub regtest: Option<Arc<dyn RpcRegtest>>,
+    /// The scruple side of this chain. `None` in tests on a fake scruple.
+    pub scruple: Option<Arc<rbitcoin_scruple::Node>>,
     /// Live P2P sessions (`getpeerinfo` / `addnode` / `disconnectnode`).
     pub peers: Arc<rbitcoin_net::PeerHub>,
     /// Live chain (invalidate / reconsider / precious).
@@ -339,26 +343,6 @@ pub enum SubmitBlockOutcome {
     Warmup,
 }
 
-/// Regtest-only clock control. Implemented by the node (not a mining
-/// product). `ctx.regtest` being set is also the gate for the regtest
-/// mining RPCs: `generate`, `generatetoaddress`, `generatetodescriptor`,
-/// and `generateblock` refuse when it is `None`. They mine on the
-/// [`rbitcoin_net::ChainHub`] request-task path, not through this trait.
-pub trait RpcRegtest: Send + Sync {
-    /// `0` = wall clock. Regtest harness only.
-    fn set_mock_time(&self, timestamp: i64) -> Result<(), String>;
-}
-
-/// [`RpcRegtest`] that sets the live [`rbitcoin_net::ChainHub`] mock clock.
-pub struct HubRegtest(pub Arc<rbitcoin_net::ChainHub>);
-
-impl RpcRegtest for HubRegtest {
-    fn set_mock_time(&self, timestamp: i64) -> Result<(), String> {
-        self.0.clock.set_mock(timestamp);
-        Ok(())
-    }
-}
-
 /// Whether `getblocktemplate`, the pool reads, and pool-reading `generate` may
 /// use the live pool.
 pub(crate) enum PoolListing {
@@ -406,7 +390,7 @@ pub(crate) fn refuse_catch_up_pool(ctx: &RpcContext) -> Result<(), Value> {
 }
 
 /// `getblocktemplate` on a catch-up pool that still holds transactions, and
-/// on `-blocksonly`. An empty catch-up pool is served: regtest builds the
+/// on `-blocksonly`. An empty catch-up pool is served: a new chain builds the
 /// next block before the tip is recent.
 pub(crate) fn refuse_unmaintained_template(
     blocksonly: bool,
@@ -849,14 +833,16 @@ pub fn dispatch_inner(ctx: &RpcContext, method: &str, params: RpcParams) -> Resu
         "getorphantxs" => getorphantxs(ctx, &params),
         "getmempoolentry" => getmempoolentry(ctx, &params),
         "getrawtransaction" => getrawtransaction(ctx, &params),
-        "decoderawtransaction" => decoderawtransaction(ctx, &params),
-        "decodescript" => decodescript(ctx, &params),
-        "validateaddress" => validateaddress(ctx, &params),
+        "decoderawtransaction" => decoderawtransaction(&params),
+        "decodescript" => decodescript(&params),
+        "validateaddress" => validateaddress(&params),
         "estimatesmartfee" => estimatesmartfee(ctx, &params),
         "estimaterawfee" => estimaterawfee(ctx, &params),
         "submitheader" => submitheader(ctx, &params),
-        "setmocktime" => setmocktime(ctx, &params),
-        "mockscheduler" => mockscheduler(ctx, &params),
+        #[cfg(feature = "testutil")]
+        "setmocktime" => generate::setmocktime(ctx, &params),
+        #[cfg(feature = "testutil")]
+        "mockscheduler" => generate::mockscheduler(ctx, &params),
         "getnetworkhashps" => getnetworkhashps(ctx, &params),
         "gettxout" => gettxout(ctx, &params),
         "gettxoutsetinfo" => crate::txoutset::gettxoutsetinfo(ctx, &params),
@@ -868,10 +854,10 @@ pub fn dispatch_inner(ctx: &RpcContext, method: &str, params: RpcParams) -> Resu
         "waitfornewblock" => waitfornewblock(&params),
         "getblocktemplate" => getblocktemplate(ctx, &params),
         "createauxblock" => sidechain::createauxblock(ctx, &params),
-        "getauxproof" => sidechain::getauxproof(&params),
-        "getpeginfo" => sidechain::getpeginfo(&params),
+        "getauxproof" => sidechain::getauxproof(ctx, &params),
+        "getpeginfo" => sidechain::getpeginfo(ctx, &params),
         "getdepositaddress" => sidechain::getdepositaddress(ctx, &params),
-        "getpegoutscript" => sidechain::getpegoutscript(&params),
+        "getpegoutscript" => sidechain::getpegoutscript(ctx, &params),
         "getmininginfo" => {
             params.reject_unknown(&[])?;
             getmininginfo(ctx)
@@ -1024,9 +1010,13 @@ pub const METHOD_LIST: &[&str] = &[
     "testmempoolaccept",
     "estimatesmartfee",
     "estimaterawfee",
+    #[cfg(feature = "testutil")]
     "generatetoaddress",
+    #[cfg(feature = "testutil")]
     "generatetodescriptor",
+    #[cfg(feature = "testutil")]
     "generateblock",
+    #[cfg(feature = "testutil")]
     "generate",
     "getblockfilter",
     "gettxout",
@@ -1058,7 +1048,9 @@ pub const METHOD_LIST: &[&str] = &[
     "getpegoutscript",
     "submitblock",
     "submitheader",
+    #[cfg(feature = "testutil")]
     "setmocktime",
+    #[cfg(feature = "testutil")]
     "mockscheduler",
     "invalidateblock",
     "reconsiderblock",
@@ -1078,7 +1070,7 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
     (
         "estimaterawfee",
         "estimaterawfee conf_target (threshold)\n\
-         Regtest/harness surface matching Core's RPC name. Returns this node's \
+         Test surface matching Core's RPC name. Returns this node's \
          10-minute inclusion frontier, as estimatesmartfee does, except that \
          target 1 keeps the 1-block quote and `blocks` 1 (estimatesmartfee \
          answers target 1 as 2 until mempool flow is warm).",
@@ -1109,30 +1101,35 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
         "getblockstats hash_or_height ( stats )\n\
          Fee / UTXO / weight statistics from stamped txstat rows (reconstruct fallback).",
     ),
+    #[cfg(feature = "testutil")]
     (
         "generatetoaddress",
         "generatetoaddress nblocks address (maxtries)\n\
-         Regtest harness only. Mines nblocks paying address via the P2P accept path.",
+         Tests only. Mines nblocks paying address via the P2P accept path.",
     ),
+    #[cfg(feature = "testutil")]
     (
         "generateblock",
         "generateblock output transactions (submit)\n\
-         Regtest harness only. One block paying output (address or hex script). \
+         Tests only. One block paying output (address or hex script). \
          submit=false returns {hash,hex} without connecting the block.",
     ),
+    #[cfg(feature = "testutil")]
     (
         "generate",
         "generate\n\nhas been replaced by the -generate cli option. Refer to -help for more information.\n",
     ),
+    #[cfg(feature = "testutil")]
     (
         "mockscheduler",
         "mockscheduler delta_seconds\n\
-         Regtest harness only. Advance the scheduler; rebroadcast unbroadcast txs.",
+         Tests only. Advance the scheduler; rebroadcast unbroadcast txs.",
     ),
+    #[cfg(feature = "testutil")]
     (
         "generatetodescriptor",
         "generatetodescriptor nblocks descriptor (maxtries)\n\
-         Regtest harness only. raw(HEX), addr(ADDRESS), or a bare address.",
+         Tests only. raw(HEX), addr(ADDRESS), or a bare address.",
     ),
     (
         "getblockfilter",
@@ -1192,7 +1189,7 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
     (
         "getblocktemplate",
         "getblocktemplate (template_request)\n\
-         All networks. Template from select_block_template; proposal validates \
+         Template from select_block_template; proposal validates \
          without connecting. rules must include segwit. \
          longpollid waits for a new tip or mempool/priority change. version \
          follows the regtest testdummy deployment (bit 28).",
@@ -1252,12 +1249,12 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
     (
         "submitblock",
         "submitblock hexdata (dummy)\n\
-         All networks. Same receive path as a P2P block.",
+         Same receive path as a P2P block.",
     ),
     (
         "submitheader",
         "submitheader hexdata\n\
-         All networks. Persist a header via the P2P header path (`ensure_header`).",
+         Persist a header via the P2P header path (`ensure_header`).",
     ),
     (
         "getpeerinfo",
@@ -1367,12 +1364,8 @@ pub fn getrpcinfo(ctx: &RpcContext) -> Value {
     })
 }
 
-pub fn chain_name(n: Network) -> &'static str {
-    match n {
-        Network::Mainnet => "main",
-        Network::Regtest => "regtest",
-    }
-}
+/// `chain` in the replies. Wallets take the coins for mainnet ones.
+pub const CHAIN_NAME: &str = "main";
 
 pub fn json_type_name(v: &Value) -> &'static str {
     match v {

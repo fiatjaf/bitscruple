@@ -71,7 +71,7 @@ fn prevouts_from_json_zst(path: &Path) -> Vec<TxOut> {
 }
 
 fn ctx() -> ValidationContext<'static> {
-    let params = Box::leak(Box::new(ChainParams::mainnet()));
+    let params = Box::leak(Box::new(ChainParams::fake()));
     ValidationContext::at(params, Height(HEIGHT), Milestone::NONE)
 }
 

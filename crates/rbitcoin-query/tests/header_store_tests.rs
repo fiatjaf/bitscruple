@@ -1,12 +1,10 @@
 //! Store-backed header reads. Rule rejects stay in `rbitcoin_consensus::check_header`.
 #![cfg(test)]
 use bitcoin::hashes::Hash;
-use bitcoin::CompactTarget;
 use rbitcoin_primitives::{Fk, Height};
 use rbitcoin_query::confirm_error::ConfirmError;
 use rbitcoin_query::header_read::{
-    expected_next_bits, median_time_past, median_time_past_store, next_block_mintime,
-    validate_header,
+    expected_next_bits, median_time_past, median_time_past_store, validate_header,
 };
 use rbitcoin_store::{HeaderRecord, InputRecord, OutputRecord, TxRecord};
 
@@ -112,15 +110,15 @@ fn mtp_from_confirmed_chain_and_missing_above_tip() {
     let _ = std::fs::remove_dir_all(&empty_dir);
 
     // expected_next_bits: height 0 + regtest no-retarget.
-    let params = ChainParams::regtest();
-    let gbits = expected_next_bits(&q, &params, Height(0), 0).unwrap();
+    let params = ChainParams::fake();
+    let gbits = expected_next_bits(&q, &params, Height(0)).unwrap();
     assert_eq!(gbits, genesis_block(&params).header.bits);
-    let b1 = expected_next_bits(&q, &params, Height(1), 0).unwrap();
+    let b1 = expected_next_bits(&q, &params, Height(1)).unwrap();
     let (_fk, rec0) = q.header_at_height(Height(0)).unwrap().unwrap();
     assert_eq!(b1.to_consensus(), rec0.bits);
 
     // Bad prev header height.
-    assert!(expected_next_bits(&q, &params, Height(99), 0).is_err());
+    assert!(expected_next_bits(&q, &params, Height(99)).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -173,7 +171,7 @@ fn sequential_tip_mtp_matches_ring_and_survives_pop() {
 #[test]
 fn validate_header_genesis_and_bad_prev() {
     let (dir, q) = temp_q();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let g = genesis_block(&params);
     // Wrong genesis hash at height 0.
     let mut bad = g.header;
@@ -206,57 +204,5 @@ fn validate_header_genesis_and_bad_prev() {
         ),
         "{err:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn min_difficulty_after_20_minute_gap() {
-    let (dir, q) = temp_q();
-    let mut params = ChainParams::mainnet();
-    params.btc.allow_min_difficulty_blocks = true;
-    assert!(params.allow_min_difficulty_blocks());
-    let (h0, ta0) = coinbase(0, Fk::NULL, None);
-    let prev_fk = q.connect_block(Height(0), &h0, &[ta0]).unwrap();
-    let limit = params.pow_limit.to_compact_lossy();
-    assert_ne!(CompactTarget::from_consensus(h0.bits), limit);
-
-    let spacing = params.btc.pow_target_spacing as u32;
-    let gap = expected_next_bits(&q, &params, Height(1), h0.timestamp + 2 * spacing + 1).unwrap();
-    assert_eq!(gap, limit);
-    let eq_boundary =
-        expected_next_bits(&q, &params, Height(1), h0.timestamp + 2 * spacing).unwrap();
-    assert_eq!(eq_boundary.to_consensus(), h0.bits);
-
-    let (mut h1, ta1) = coinbase(1, prev_fk, Some(h0.hash));
-    h1.timestamp = h0.timestamp + 2 * spacing + 1;
-    h1.bits = limit.to_consensus();
-    h1.hash = rbitcoin_store::block_header_hash(
-        h1.version,
-        &h0.hash,
-        &h1.merkle_root,
-        h1.timestamp,
-        h1.bits,
-        h1.nonce,
-    );
-    q.connect_block(Height(1), &h1, &[ta1]).unwrap();
-    let walked = expected_next_bits(&q, &params, Height(2), h1.timestamp + 100).unwrap();
-    assert_eq!(walked.to_consensus(), h0.bits);
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// A one-block period is not a "last block of the period". The floor that
-/// reads the period's first header stays off, so the next height need not exist.
-#[test]
-fn next_block_mintime_skips_period_last_floor_when_period_is_one() {
-    let (dir, q) = temp_q();
-    let (h0, ta0) = coinbase(0, Fk::NULL, None);
-    q.connect_block(Height(0), &h0, &[ta0]).unwrap();
-    let span = 14 * 24 * 60 * 60;
-    let mut params = ChainParams::mainnet();
-    params.btc.pow_target_spacing = span;
-    assert_eq!(params.difficulty_adjustment_interval(), 1);
-    let mint = next_block_mintime(&q, &params, Height(0)).unwrap();
-    assert!(mint >= h0.timestamp);
     let _ = std::fs::remove_dir_all(&dir);
 }

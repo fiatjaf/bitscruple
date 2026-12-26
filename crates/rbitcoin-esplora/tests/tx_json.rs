@@ -1,4 +1,3 @@
-use bitcoin::Network;
 use rbitcoin_esplora::tx_json::*;
 use rbitcoin_primitives::{Fk, Height};
 use rbitcoin_query::Query;
@@ -173,7 +172,7 @@ fn vin_inner_scripts_follow_prevout_type() {
             ScriptBuf::new(),
         )],
     };
-    let v = build_tx_json_from_tx(&q, &child, Network::Regtest, None, None).unwrap();
+    let v = build_tx_json_from_tx(&q, &child, None, None).unwrap();
     let vin = v["vin"].as_array().unwrap();
     assert!(vin[0].get("witness").is_none(), "p2pkh {}", vin[0]);
     assert!(vin[0].get("inner_redeemscript_asm").is_none(), "{}", vin[0]);
@@ -218,7 +217,7 @@ fn vin_inner_scripts_follow_prevout_type() {
     );
 
     child.input[4].witness = Witness::from_slice(&[&[0x22; 64][..]]);
-    let keypath = build_tx_json_from_tx(&q, &child, Network::Regtest, None, None).unwrap();
+    let keypath = build_tx_json_from_tx(&q, &child, None, None).unwrap();
     assert!(
         keypath["vin"][4].get("inner_witnessscript_asm").is_none(),
         "key path {}",
@@ -303,7 +302,7 @@ fn prevout_json_uses_the_stored_create() {
         create_fk: fk,
         vout: 0,
     };
-    let (prev, _value, _spk) = prevout_json(&q, &[stored], 0, &tin, Network::Regtest, None)
+    let (prev, _value, _spk) = prevout_json(&q, &[stored], 0, &tin, None)
         .unwrap()
         .expect("stored create");
     assert_eq!(prev["value"], serde_json::json!(50_0000_0000u64));
@@ -596,7 +595,7 @@ fn build_tx_json_prevout_is_outs_only_and_txid_from_body() {
     q.connect_block(Height(2), &h2, &[ta2]).unwrap();
     let spend2_fk = q.block_tx_fks(Height(2)).unwrap()[0];
 
-    let v = build_tx_json(&q, spend2_fk, Network::Regtest, None).unwrap();
+    let v = build_tx_json(&q, spend2_fk, None).unwrap();
     assert_eq!(v["txid"], block_hash_hex(&spend2_txid));
     assert_eq!(v["vin"][0]["prevout"]["value"].as_i64(), Some(49_0000_0000));
     assert_eq!(v["sigops"], 4, "OP_CHECKSIG output scaled: {v}");
@@ -686,12 +685,12 @@ fn pruned_tx_json_has_fee_from_txstat() {
     q.connect_block(Height(1), &h1, &[spend]).unwrap();
     let spend_fk = q.block_tx_fks(Height(1)).unwrap()[0];
     q.set_pruneheight(Some(Height(1))).unwrap();
-    let v = build_tx_json(&q, fk, Network::Regtest, None).unwrap();
+    let v = build_tx_json(&q, fk, None).unwrap();
     assert_eq!(v["pruned"], true);
     assert_eq!(v["vin"][0]["is_coinbase"], true);
     assert!(v["vin"][0].get("witness").is_none(), "{v}");
     assert!(v["vin"][0].get("scriptsig").is_none(), "{v}");
-    let sv = build_tx_json(&q, spend_fk, Network::Regtest, None).unwrap();
+    let sv = build_tx_json(&q, spend_fk, None).unwrap();
     assert_eq!(sv["pruned"], true, "{sv}");
     assert_eq!(sv["vin"][0]["txid"], block_hash_hex(&txid));
     assert_eq!(sv["vin"][0]["vout"], 0);
@@ -716,7 +715,7 @@ fn pruned_tx_json_has_fee_from_txstat() {
             },
         )
         .unwrap();
-    let raw = build_tx_json(&q, fk, Network::Regtest, None).unwrap();
+    let raw = build_tx_json(&q, fk, None).unwrap();
     assert_eq!(raw["pruned"], true);
     assert_eq!(raw["vin"][0]["is_coinbase"], true, "{raw}");
     assert!(raw.get("fee").is_none(), "unstamped omits fee: {raw}");
@@ -766,7 +765,7 @@ fn kept_pruned_tx_json_serves_the_witness() {
     };
     q.connect_block(Height(0), &h0, &[ta0]).unwrap();
     let fk = q.block_tx_fks(Height(0)).unwrap()[0];
-    let v = build_tx_json(&q, fk, Network::Regtest, None).unwrap();
+    let v = build_tx_json(&q, fk, None).unwrap();
     assert!(v.get("pruned").is_none(), "{v}");
     assert_eq!(v["vin"][0]["is_coinbase"], true);
     assert_eq!(v["vin"][0]["scriptsig"], "1122");
@@ -790,7 +789,7 @@ fn tx_version_prints_unsigned() {
             script_pubkey: ScriptBuf::new(),
         }],
     };
-    let from_tx = build_tx_json_from_tx(&q, &wire, Network::Regtest, None, None).unwrap();
+    let from_tx = build_tx_json_from_tx(&q, &wire, None, None).unwrap();
     assert_eq!(from_tx["version"], 4294967295u32, "{from_tx}");
 
     let mut txid = [0u8; 32];
@@ -819,7 +818,7 @@ fn tx_version_prints_unsigned() {
     };
     q.connect_block(Height(0), &header, &[stored]).unwrap();
     let fk = q.block_tx_fks(Height(0)).unwrap()[0];
-    let pruned = build_tx_json_pruned(&q, fk, Network::Regtest, None).unwrap();
+    let pruned = build_tx_json_pruned(&q, fk, None).unwrap();
     assert_eq!(pruned["version"], 4294967295u32, "{pruned}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -902,7 +901,6 @@ fn tx_json_reads_each_parent_body_once() {
         let obj = tx_json_from_wire(
             &q,
             &wire,
-            Network::Regtest,
             serde_json::json!({"confirmed": false}),
             inputs,
             txid,
@@ -917,7 +915,7 @@ fn tx_json_reads_each_parent_body_once() {
         );
         let vin = obj["vin"].as_array().unwrap();
         for (i, tin) in wire.input.iter().enumerate() {
-            let alone = prevout_json(&q, inputs, i, tin, Network::Regtest, None).unwrap();
+            let alone = prevout_json(&q, inputs, i, tin, None).unwrap();
             assert_eq!(
                 vin[i].get("prevout"),
                 Some(
@@ -1036,7 +1034,6 @@ fn json_and_reads(
     let obj = tx_json_from_wire(
         q,
         wire,
-        Network::Regtest,
         serde_json::json!({"confirmed": false}),
         stored,
         wire.compute_txid().to_byte_array(),
@@ -1048,7 +1045,7 @@ fn json_and_reads(
     let decodes = q.store().txs.sample_reset_body_decodes();
     let vin = obj["vin"].as_array().unwrap();
     for (i, tin) in wire.input.iter().enumerate() {
-        let alone = prevout_json(q, stored, i, tin, Network::Regtest, None).unwrap();
+        let alone = prevout_json(q, stored, i, tin, None).unwrap();
         assert_eq!(
             vin[i].get("prevout"),
             Some(
@@ -1210,7 +1207,7 @@ fn vin_prevout_is_null_for_coinbase_and_unknown_parent() {
         vec![input(OutPoint::null())],
         vec![rbitcoin_consensus::testutil::op_true_out(50)],
     );
-    let v = build_tx_json_from_tx(&q, &coinbase, Network::Regtest, None, None).unwrap();
+    let v = build_tx_json_from_tx(&q, &coinbase, None, None).unwrap();
     assert_eq!(
         v["vin"][0].get("prevout"),
         Some(&serde_json::Value::Null),
@@ -1224,7 +1221,7 @@ fn vin_prevout_is_null_for_coinbase_and_unknown_parent() {
         })],
         ..coinbase.clone()
     };
-    let v = build_tx_json_from_tx(&q, &unknown, Network::Regtest, None, None).unwrap();
+    let v = build_tx_json_from_tx(&q, &unknown, None, None).unwrap();
     assert_eq!(
         v["vin"][0].get("prevout"),
         Some(&serde_json::Value::Null),
@@ -1295,14 +1292,14 @@ fn vin_prevout_is_null_for_coinbase_and_unknown_parent() {
     q.connect_block(Height(1), &h1, &[spend]).unwrap();
     let spend_fk = q.block_tx_fks(Height(1)).unwrap()[0];
 
-    let pruned = build_tx_json_pruned(&q, cb_fk, Network::Regtest, None).unwrap();
+    let pruned = build_tx_json_pruned(&q, cb_fk, None).unwrap();
     assert_eq!(pruned["vin"][0]["is_coinbase"], true, "{pruned}");
     assert_eq!(
         pruned["vin"][0].get("prevout"),
         Some(&serde_json::Value::Null),
         "pruned coinbase: {pruned}"
     );
-    let pruned = build_tx_json_pruned(&q, spend_fk, Network::Regtest, None).unwrap();
+    let pruned = build_tx_json_pruned(&q, spend_fk, None).unwrap();
     assert_eq!(
         pruned["vin"][0]["prevout"]["value"], 50_0000_0000u64,
         "pruned stored output: {pruned}"

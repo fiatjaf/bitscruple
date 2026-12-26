@@ -497,10 +497,10 @@ fn connecting_peer_v2_and_version_handshake_timeout_logs() {
             net: rbitcoin_net::NetAddr::from_socket(from),
             addrbind: rbitcoin_net::NetAddr::from_socket(bind),
         };
-        let magic = bitcoin::p2p::Magic::REGTEST;
+        let magic = rbitcoin_net::codec::Wire::fake();
         rbitcoin_net::peer::inbound_connect_and_handshake(
             stream,
-            magic,
+            &magic,
             endpoint,
             0,
             "/rbitcoin:test/",
@@ -2761,7 +2761,10 @@ fn every_message_kind_is_charged_its_payload() {
                 | NetworkMessage::AddrV2(_) => ROW_COUNT_MAX,
                 _ => 0,
             };
-            let wire = serialize(&RawNetworkMessage::new(bitcoin::p2p::Magic::REGTEST, msg));
+            let wire = serialize(&RawNetworkMessage::new(
+                rbitcoin_net::codec::Wire::fake().magic,
+                msg,
+            ));
             let payload = wire.len() - WIRE_HEADER;
             (charged + row_count < payload)
                 .then(|| format!("{cmd} is charged {charged} for a {payload}-byte payload"))

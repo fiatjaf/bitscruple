@@ -186,8 +186,8 @@ datadir="$(mktemp -d "${TMPDIR:-/tmp}/rbitcoin-os-smoke.XXXXXX")"
 cleanup() { rm -rf "$datadir"; }
 trap cleanup EXIT
 
-"$node" --smoke --network regtest --datadir "$datadir" \
-  --no-seeds --log-level error
+"$node" --smoke --datadir "$datadir" \
+  --log-level error
 
 body="$datadir/store/scripthash.body"
 if [[ -d "$body" ]]; then

@@ -99,7 +99,11 @@ fn rpc_regtest_from_genesis() {
     chain_ops_genesis_client_edges(&ctx);
     let size_at_genesis = chain_ops_at_genesis(&ctx, &store);
     chain_ops_refusals_at_genesis(&ctx, &hub);
+    // The first blocks are from yesterday, so there is room for a clock that is ahead of them.
+    let yesterday = hub.clock.now_secs() - 24 * 60 * 60;
+    rpc_ok(&ctx, "setmocktime", vec![json!(yesterday)]);
     chain_ops_first_block_to_an_address(&ctx, &hub, &addr, &p2wpkh);
+    rpc_ok(&ctx, "setmocktime", vec![json!(0)]);
     chain_ops_first_block_info(&ctx, &hub, &store, &p2wpkh, size_at_genesis);
     chain_ops_core_verbosity(&ctx);
     chain_ops_mocktime(&ctx, &hub, &p2wpkh);
@@ -260,7 +264,7 @@ fn chain_ops_decode_acceptance(ctx: &RpcContext, hub: &rbitcoin_net::ChainHub) {
 
     let p2pkh = Address::p2pkh(
         bitcoin::PubkeyHash::from_byte_array([7; 20]),
-        BtcNetwork::Regtest,
+        BtcNetwork::Bitcoin,
     )
     .to_string();
     let spaced = format!(" \t\x0b{p2pkh}\r\n\x0c ");
@@ -296,7 +300,6 @@ fn chain_ops_client_param_edges(ctx: &mut RpcContext) {
     chain_ops_junk_tx_hex(ctx);
     chain_ops_network_identity(ctx);
     ctx.stop.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(ctx.network, Network::Regtest);
     assert_eq!(tip_count(ctx), 0);
 }
 
@@ -885,8 +888,8 @@ fn chain_ops_echo_overlap(ctx: &RpcContext) {
 /// chain; this one mines its own pad inside 121..144.
 #[test]
 fn rpc_regtest_mature_chain_ops() {
-    let (mut ctx, dir, hub) = ctx_regtest_hub();
-    let (addr, p2wpkh) = p2wpkh_regtest();
+    let (ctx, dir, hub) = ctx_regtest_hub();
+    let (_addr, p2wpkh) = p2wpkh_regtest();
     let store = dir.join("store");
     let mut cbs = TrueCoinbases(tip_count(&ctx) as u32 + 1);
     rpc_ok(&ctx, "generate", vec![json!(130)]);
@@ -915,21 +918,6 @@ fn rpc_regtest_mature_chain_ops() {
     chain_ops_ephemeral_anchor(&ctx, &mut cbs);
     chain_ops_legacy_sighash_budget(&ctx, &mut cbs);
 
-    // Two networks cannot be one chain: the same hub behind a mainnet RPC view.
-    ctx.network = Network::Mainnet;
-    for (m, params) in [
-        ("generatetoaddress", vec![json!(1), json!(addr.clone())]),
-        ("generateblock", vec![json!(addr.clone()), json!([])]),
-        ("generate", vec![json!(1)]),
-        ("setmocktime", vec![json!(1)]),
-    ] {
-        let e = dispatch(&ctx, m, params).unwrap_err();
-        assert!(
-            e["message"].as_str().unwrap_or("").contains("regtest only"),
-            "{m} must refuse on mainnet: {e}"
-        );
-    }
-    ctx.regtest = None;
     let before = tip_count(&ctx);
     let good = rbitcoin_consensus::mine_regtest_paying(
         hub.tip_hash().unwrap(),
@@ -939,8 +927,8 @@ fn rpc_regtest_mature_chain_ops() {
         vec![],
     );
     let r = dispatch(&ctx, "submitblock", vec![json!(block_hex(&good))])
-        .unwrap_or_else(|e| panic!("submitblock on mainnet must not be regtest-only: {e}"));
-    assert!(r.is_null(), "good submitblock on mainnet: {r}");
+        .unwrap_or_else(|e| panic!("submitblock: {e}"));
+    assert!(r.is_null(), "good submitblock: {r}");
     assert_eq!(tip_count(&ctx), before + 1);
     chain_ops_corrupt_input_edge(&ctx, &store, fee_block);
 }
@@ -1429,7 +1417,7 @@ fn chain_ops_at_genesis(
     store: &std::path::Path,
 ) -> u64 {
     let info = rpc_ok0(ctx, "getblockchaininfo");
-    assert_eq!(info["chain"], "regtest", "{info}");
+    assert_eq!(info["chain"], "main", "{info}");
     let store_bytes = dir_file_bytes(store);
     assert!(store_bytes > 0, "open store has table files");
     let reported = info["size_on_disk"].as_u64().unwrap();
@@ -2446,7 +2434,7 @@ fn chain_ops_submit_tx_shape(
     assert_eq!(tip_count(ctx), before);
 }
 
-/// Past 120 blocks and short of the 144 retarget window.
+/// Past 120 blocks.
 fn chain_ops_mature_pad_work(ctx: &RpcContext) {
     let h = tip_count(ctx);
     assert!((121..144).contains(&h), "pad height {h}");
@@ -2455,9 +2443,8 @@ fn chain_ops_mature_pad_work(ctx: &RpcContext) {
             .as_f64()
             .unwrap()
     };
-    let since_retarget = hashps(-1);
-    assert_eq!(since_retarget, hashps(i64::try_from(h).unwrap()), "nblocks=-1 is height%interval+1 capped to height");
-    assert_ne!(since_retarget, hashps(120), "nblocks=-1 is not the default 120-block window");
+    let last = hashps(-1);
+    assert_eq!(last, hashps(1), "the difficulty changes with every block");
     let hdr = rpc_ok(ctx, "getblockheader", vec![best_hash(ctx)]);
     assert_eq!(hdr["chainwork"], json!(format!("{:064x}", 2 * (h + 1))));
     let info = rpc_ok0(ctx, "getblockchaininfo");
@@ -4247,7 +4234,7 @@ fn chain_ops_invalidate_and_precious(
     let (_, parent) = hub.query.header_at_height(Height(tip_h as u32 - 1)).unwrap().unwrap();
     let sibling = rbitcoin_consensus::mine_regtest_paying(
         BlockHash::from_byte_array(parent.hash),
-        parent.timestamp + 900,
+        parent.timestamp + 2,
         tip_h as u32,
         p2wpkh.clone(),
         vec![],
@@ -4304,7 +4291,7 @@ impl BranchOps<'_> {
         let mut height = parent["height"].as_u64().unwrap() as u32;
         let mut out = Vec::new();
         for _ in 0..n {
-            time += 900;
+            time += 2;
             height += 1;
             let spk = self.p2wpkh.clone();
             let block = rbitcoin_consensus::mine_regtest_paying(prev, time, height, spk, vec![]);
@@ -4511,11 +4498,11 @@ fn chain_ops_held_height_and_work(
     };
     let submit = |b: &Block| rpc_ok(ctx, "submitblock", vec![json!(block_hex(b))]);
     let (parent, base) = (at(tip_h - 1), at(tip_h - 2));
-    let on_active = mine(parent.hash, parent.timestamp + 1000, tip_h);
-    let held_parent = mine(base.hash, base.timestamp + 1001, tip_h - 1);
-    let on_held = mine(held_parent.block_hash().to_byte_array(), base.timestamp + 1002, tip_h);
-    let header_parent = mine(base.hash, base.timestamp + 1003, tip_h - 1);
-    let on_header = mine(header_parent.block_hash().to_byte_array(), base.timestamp + 1004, tip_h);
+    let on_active = mine(parent.hash, parent.timestamp + 5, tip_h);
+    let held_parent = mine(base.hash, base.timestamp + 6, tip_h - 1);
+    let on_held = mine(held_parent.block_hash().to_byte_array(), base.timestamp + 7, tip_h);
+    let header_parent = mine(base.hash, base.timestamp + 8, tip_h - 1);
+    let on_header = mine(header_parent.block_hash().to_byte_array(), base.timestamp + 9, tip_h);
     for b in [&on_active, &held_parent, &on_held] {
         assert_eq!(submit(b), "inconclusive");
     }
@@ -4603,25 +4590,23 @@ fn bip9_template(ctx: &RpcContext) -> Value {
     rpc_ok(ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})])
 }
 
-/// Core's assembler: `ComputeBlockVersion`, or `-blockversion` on regtest. No
+/// Core's assembler: `ComputeBlockVersion`. No
 /// deployment is signalled, so the version is the bare top bits.
 #[test]
 fn generate_and_templates_signal_nothing() {
-    let (ctx, _dir, hub) = ctx_regtest_hub();
+    let (ctx, _dir, _hub) = ctx_regtest_hub();
     let tip_version = || {
         let hash = best_hash(&ctx);
         rpc_ok(&ctx, "getblockheader", vec![hash])["version"].clone()
     };
-    for version in [0x2000_0000, 1337] {
-        let template = bip9_template(&ctx);
-        assert_eq!(template["version"], version, "{template}");
-        assert_eq!(template["rules"], json!(["csv", "!segwit", "taproot"]));
-        assert_eq!(template["vbavailable"], json!({}));
-        assert_eq!(template["vbrequired"], 0);
-        gen_one(&ctx);
-        assert_eq!(tip_version(), version);
-        hub.set_block_version(1337);
-    }
+    let version = 0x2000_0000;
+    let template = bip9_template(&ctx);
+    assert_eq!(template["version"], version, "{template}");
+    assert_eq!(template["rules"], json!(["csv", "!segwit", "taproot"]));
+    assert_eq!(template["vbavailable"], json!({}));
+    assert_eq!(template["vbrequired"], 0);
+    gen_one(&ctx);
+    assert_eq!(tip_version(), version);
 }
 
 /// Core looks a proposal up in its block index before checking it.
@@ -4679,68 +4664,6 @@ fn proposal_of_a_known_block_is_a_duplicate() {
     assert!(ctx.query.was_disconnected(&off));
 }
 
-/// A regtest chain at a fixed harder difficulty (`0x200fffff`, about 1 in 16
-/// hashes): `generate`, the template, a proposal and `submitblock` all follow
-/// the overlay, and the min-difficulty time gap still admits the limit bits.
-#[test]
-fn rpc_regtest_pow_bits_overlay() {
-    const OVERLAY: u32 = 0x200f_ffff;
-    const LIMIT: u32 = 0x207f_ffff;
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.apply_regtest_pow_bits(OVERLAY).unwrap();
-    let (ctx, _dir, _hub) = ctx_regtest_hub_on(params, 300_000_000);
-    let (_addr, p2wpkh) = p2wpkh_regtest();
-
-    let hashes = rpc_ok(&ctx, "generate", vec![json!(3)]);
-    // Block 1 is more than two spacings after the 2011 genesis, so it may use
-    // the limit bits. Every later block follows the overlay.
-    for (i, hash) in hashes.as_array().unwrap().iter().enumerate() {
-        let hdr = rpc_ok(&ctx, "getblockheader", vec![hash.clone()]);
-        let want = if i == 0 { LIMIT } else { OVERLAY };
-        assert_eq!(hdr["bits"], format!("{want:08x}"), "height {}", i + 1);
-    }
-
-    let tmpl = rpc_ok(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
-    assert_eq!(tmpl["bits"], format!("{OVERLAY:08x}"));
-    let target = bitcoin::Target::from_compact(bitcoin::CompactTarget::from_consensus(OVERLAY));
-    assert_eq!(tmpl["target"], format!("{target:064x}"));
-
-    // A block at the old trivial bits is no longer the next work.
-    let tip: Block = {
-        let raw = rpc_ok(&ctx, "getblock", vec![best_hash(&ctx), json!(0)]);
-        deserialize(&rbitcoin_primitives::hex_decode(raw.as_str().unwrap()).unwrap()).unwrap()
-    };
-    let height = tip_count(&ctx) as u32 + 1;
-    let easy = rbitcoin_consensus::mine_regtest_paying(
-        tip.block_hash(),
-        tip.header.time + 1,
-        height,
-        p2wpkh.clone(),
-        vec![],
-    );
-    assert_eq!(easy.header.bits.to_consensus(), LIMIT);
-    assert_eq!(propose(&ctx, &easy), "bad-diffbits");
-    let r = rpc_ok(&ctx, "submitblock", vec![json!(block_hex(&easy))]);
-    assert_eq!(r, "bad-diffbits");
-    assert_eq!(tip_count(&ctx), 3);
-
-    // More than two spacings after its parent a block may use the limit bits.
-    let late = rbitcoin_consensus::mine_regtest_paying(
-        tip.block_hash(),
-        tip.header.time + 2 * 600 + 1,
-        height,
-        p2wpkh,
-        vec![],
-    );
-    let r = rpc_ok(&ctx, "submitblock", vec![json!(block_hex(&late))]);
-    assert!(r.is_null(), "min-difficulty gap block: {r}");
-    // The next block is back at the overlay.
-    let more = gen_one(&ctx);
-    let hdr = rpc_ok(&ctx, "getblockheader", vec![more[0].clone()]);
-    assert_eq!(hdr["bits"], format!("{OVERLAY:08x}"));
-    assert_eq!(tip_count(&ctx), 5);
-}
-
 /// Mines `n` blocks, `spacing` seconds apart on the mock clock, and returns
 /// their headers.
 fn mine_spaced(ctx: &RpcContext, t: &mut u64, spacing: u64, n: usize) -> Vec<Value> {
@@ -4756,89 +4679,57 @@ fn mine_spaced(ctx: &RpcContext, t: &mut u64, spacing: u64, n: usize) -> Vec<Val
         .collect()
 }
 
-/// Regtest retargeting toward 10 s blocks every 2 blocks, so each period
-/// measures one spacing against a 20 s timespan. The first period keeps the
-/// start bits. Fast blocks raise the difficulty and slow ones lower it, up to
-/// the 4x clamp and then the ceiling. The template, `generate` and
-/// `submitblock` agree at a retarget height, and there is no min-difficulty
-/// exception.
+/// Every block's difficulty follows how long the one before it took: fast blocks raise it, slow
+/// ones lower it, down to the easiest bits. The template, `getmininginfo`, `generate` and
+/// `submitblock` agree.
 #[test]
-fn rpc_regtest_retarget_journey() {
-    const START: u32 = 0x1f0f_ffff;
-    const CEILING: u32 = 0x2003_3333; // (2^256 - 1) / 80, four 20 s timespans
-    const LIMIT: u32 = 0x207f_ffff;
-    let mut params = rbitcoin_consensus::ChainParams::regtest();
-    params.apply_regtest_pow_bits(START).unwrap();
-    params.apply_regtest_retarget(10, 2).unwrap();
-    let (ctx, _dir, hub) = ctx_regtest_hub_on(params, 300_000_000);
+fn rpc_difficulty_follows_the_solve_times() {
+    const EASIEST: u32 = rbitcoin_consensus::fake_scruple::REGTEST_POW_BITS;
+    let (ctx, _dir, hub) = ctx_ten_minute_hub();
     let (_addr, p2wpkh) = p2wpkh_regtest();
     let bits = |hdr: &Value| u32::from_str_radix(hdr["bits"].as_str().unwrap(), 16).unwrap();
     let diff = |hdr: &Value| hdr["difficulty"].as_f64().unwrap();
     let submit = |block: &Block| dispatch(&ctx, "submitblock", vec![json!(block_hex(block))]);
     let mut t = 1_800_000_000u64;
 
-    // Heights 1 and 2 keep the start bits, the first retarget height included:
-    // its period would begin at the 2011 genesis.
-    for hdr in mine_spaced(&ctx, &mut t, 10, 2) {
-        assert_eq!(bits(&hdr), START, "{hdr}");
+    // Blocks that take 600 s keep the difficulty.
+    for hdr in mine_spaced(&ctx, &mut t, 600, 4) {
+        assert_eq!(bits(&hdr), EASIEST, "{hdr}");
     }
 
-    // Height 3 comes 9 s after height 2: 9 s against a 20 s timespan.
-    let fast = mine_spaced(&ctx, &mut t, 9, 1).remove(0);
-    assert_eq!(bits(&fast), START);
-    t += 9;
-    rpc_ok(&ctx, "setmocktime", vec![json!(t)]);
+    // One that comes at once makes the next one 2^(599 / 21,600) times harder.
+    let fast = mine_spaced(&ctx, &mut t, 1, 1).remove(0);
+    assert_eq!(bits(&fast), EASIEST);
     let tmpl = rpc_ok(&ctx, "getblocktemplate", vec![json!({"rules": ["segwit"]})]);
-    let harder = u32::from_str_radix(tmpl["bits"].as_str().unwrap(), 16).unwrap();
-    assert_ne!(harder, START);
+    let harder = bits(&tmpl);
+    assert_ne!(harder, EASIEST);
     let mining = rpc_ok0(&ctx, "getmininginfo");
     assert_eq!(mining["next"]["bits"], tmpl["bits"]);
-    assert_eq!(mining["next"]["height"], 4);
+    assert_eq!(mining["next"]["height"], 6);
     let stale = rbitcoin_consensus::mine_regtest_paying_bits(
         hub.tip_hash().unwrap(),
-        t as u32,
-        4,
-        p2wpkh.clone(),
+        t as u32 + 600,
+        6,
+        p2wpkh,
         vec![],
-        bitcoin::CompactTarget::from_consensus(START),
+        bitcoin::CompactTarget::from_consensus(EASIEST),
     );
+    assert_eq!(propose(&ctx, &stale), "bad-diffbits");
     assert_eq!(submit(&stale).unwrap(), "bad-diffbits");
-    t -= 9;
-    let at4 = mine_spaced(&ctx, &mut t, 9, 1).remove(0);
-    assert_eq!(bits(&at4), harder);
-    let up = diff(&at4) / diff(&fast);
-    assert!((up - 20.0 / 9.0).abs() < 0.01, "difficulty rose {up}x");
+    let next = mine_spaced(&ctx, &mut t, 300, 1).remove(0);
+    assert_eq!(bits(&next), harder);
+    let up = diff(&next) / diff(&fast);
+    let want = 2f64.powf(599.0 / 21_600.0);
+    assert!((up - want).abs() < 0.001, "difficulty rose {up}x");
 
-    // Mainnet has no min-difficulty exception: the pow limit two spacings
-    // late is still the wrong bits.
-    let late = rbitcoin_consensus::mine_regtest_paying(
-        hub.tip_hash().unwrap(),
-        (t + 21) as u32,
-        5,
-        p2wpkh.clone(),
-        vec![],
-    );
-    assert_eq!(late.header.bits.to_consensus(), LIMIT);
-    assert_eq!(submit(&late).unwrap(), "bad-diffbits");
+    // The 300 s block makes it harder again, and a slow one brings it back.
+    let slow = mine_spaced(&ctx, &mut t, 100_000, 1).remove(0);
+    assert!(diff(&slow) > diff(&next));
+    let easy = mine_spaced(&ctx, &mut t, 600, 1).remove(0);
+    assert_eq!(bits(&easy), EASIEST);
 
-    // Heights 5 and 6, 36 s apart: 36 s against 20 s lowers it 1.8x.
-    let slow = mine_spaced(&ctx, &mut t, 36, 2);
-    assert_eq!(bits(&slow[0]), harder);
-    let down = diff(&slow[1]) / diff(&slow[0]);
-    assert!((down - 20.0 / 36.0).abs() < 0.01, "difficulty fell to {down}");
-
-    // 100 s blocks: 100 s against 20 s is clamped to a 4x drop.
-    let slower = mine_spaced(&ctx, &mut t, 100, 2);
-    let clamped = diff(&slower[1]) / diff(&slower[0]);
-    assert!((clamped - 0.25).abs() < 0.01, "difficulty fell to {clamped}");
-
-    // Three more slow periods: the target stops at the ceiling, where four
-    // timespans still fit 256 bits, rather than at the pow limit.
-    for _ in 0..3 {
-        let period = mine_spaced(&ctx, &mut t, 100, 2);
-        assert_ne!(bits(&period[1]), LIMIT);
-    }
-    let tip = rpc_ok(&ctx, "getblockheader", vec![best_hash(&ctx)]);
-    assert_eq!(bits(&tip), CEILING);
-    assert_eq!(tip_count(&ctx), 14);
+    // `nblocks=-1` is since the last difficulty change, which is the last block here.
+    let hashps = |n: i64| rpc_ok(&ctx, "getnetworkhashps", vec![json!(n)]);
+    assert_eq!(hashps(-1), hashps(1));
+    assert_ne!(hashps(-1), hashps(120));
 }

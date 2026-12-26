@@ -12,34 +12,20 @@
 //!   them to the address in it.
 //!
 //! This crate only knows the parts that need nothing from scruple. The rest is behind
-//! [`Sidechain`], which `rbitcoin-scruple` implements. It is installed once per process because
-//! proofs arrive in the wire codec, far from any chain parameters.
+//! [`Sidechain`], which `rbitcoin-scruple` implements. The tests have a scruple of their own,
+//! `fake_scruple`.
 
-use std::sync::{Arc, OnceLock};
-
-use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
-use bitcoin::{Block, BlockHash, CompactTarget, ScriptBuf, Target};
+use bitcoin::{Block, BlockHash, CompactTarget, ScriptBuf, Target, TxOut};
 
 use crate::error::ConsensusError;
 
-/// Sidechain constants in [`crate::ChainParams`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SidechainParams {
-    /// P2P message start, different for each scruple network and slot.
-    pub magic: [u8; 4],
-    /// Target of the first blocks.
-    pub initial_bits: CompactTarget,
-    /// Easiest target.
-    pub max_bits: CompactTarget,
-}
+/// Seconds between blocks that the difficulty aims at, unless the chain chooses something else.
+pub const DEFAULT_BLOCK_TIME_SECS: u32 = 600;
 
-/// Seconds between blocks that the difficulty aims at.
-pub const BLOCK_TIME_SECS: u32 = 600;
-
-/// A block that is this much late makes the next one twice as easy. 36 blocks: about as quick as
+/// A block that is this many block times late makes the next one twice as easy. About as quick as
 /// scruple's own 60-block LWMA.
-pub const HALF_LIFE_SECS: i64 = 36 * BLOCK_TIME_SECS as i64;
+pub const HALF_LIFE_BLOCKS: i64 = 36;
 
 /// Largest merge-mining proof of a header, so that 2,000 of them fit in a `headers` message.
 pub const MAX_PROOF_BYTES: usize = 1_900;
@@ -63,56 +49,29 @@ pub trait Sidechain: Send + Sync {
     /// Whether every header is backed by a proof that meets its own target.
     fn check_pow(&self, headers: &[(BlockHash, CompactTarget)]) -> bool;
 
-    /// Whether scruple can pay an output with a [`withdrawal`] script.
-    fn withdrawal_ok(&self, version: u8, sat: u64) -> bool;
-
-    /// Check the deposits and fees that a block's coinbase pays, and its peg-outs. The parent
-    /// is in the chain that the block extends.
+    /// Check the deposits and fees that a block's coinbase pays. The parent is in the chain that
+    /// the block extends.
     fn check_block(&self, block: &Block, fees: i64) -> Result<(), ConsensusError>;
 }
 
-static INSTALLED: OnceLock<Arc<dyn Sidechain>> = OnceLock::new();
-
-/// Make this process a sidechain node. False if it was one already.
-pub fn install(sidechain: Arc<dyn Sidechain>) -> bool {
-    INSTALLED.set(sidechain).is_ok()
-}
-
-/// `None` in a plain Bitcoin node, which only the test suites run.
-pub fn get() -> Option<&'static dyn Sidechain> {
-    INSTALLED.get().map(|s| &**s)
-}
-
-/// Whether every header meets the target it claims.
-pub fn headers_pow_ok(headers: &[Header]) -> bool {
-    match get() {
-        Some(sidechain) => {
-            let claims: Vec<_> = headers.iter().map(|h| (h.block_hash(), h.bits)).collect();
-            sidechain.check_pow(&claims)
-        }
-        None => headers.iter().all(|h| h.validate_pow(h.target()).is_ok()),
-    }
-}
-
-/// [`headers_pow_ok`] for a header whose hash is known.
-pub fn hash_pow_ok(hash: BlockHash, bits: CompactTarget) -> bool {
-    match get() {
-        Some(sidechain) => sidechain.check_pow(&[(hash, bits)]),
-        None => Target::from_compact(bits).is_met_by(hash),
+impl std::fmt::Debug for dyn Sidechain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Sidechain")
     }
 }
 
 /// The target after a parent with `prev_bits` that took `solve_time` seconds, which may be
-/// negative. This is the relative form of ASERT: `target *= 2^((solve_time - 600) / half_life)`.
+/// negative. This is the relative form of ASERT: `target *= 2^((solve_time - block_time) / half_life)`.
 /// Consecutive steps telescope, so false timestamps cancel out with the next honest one.
 pub fn next_bits(
-    params: &SidechainParams,
+    block_time: u32,
+    max_bits: CompactTarget,
     prev_bits: CompactTarget,
     solve_time: i64,
 ) -> CompactTarget {
     // Fixed point with 16 fractional bits. More than 2^±64 at once makes no difference.
-    let exponent = ((solve_time - i64::from(BLOCK_TIME_SECS)) * 65_536)
-        .div_euclid(HALF_LIFE_SECS)
+    let exponent = ((solve_time - i64::from(block_time)) * 65_536)
+        .div_euclid(HALF_LIFE_BLOCKS * i64::from(block_time))
         .clamp(-(64 << 16), 64 << 16);
     let whole = exponent >> 16;
     let frac = (exponent & 0xffff) as u128;
@@ -124,7 +83,7 @@ pub fn next_bits(
             + (1 << 47))
             >> 48);
 
-    let max = Target::from_compact(params.max_bits);
+    let max = Target::from_compact(max_bits);
     let raw = prev_bits.to_consensus();
     let value = u128::from(raw & 0x007f_ffff) * factor;
     // The target is value * 2^shift.
@@ -136,7 +95,7 @@ pub fn next_bits(
     };
     let value = value.max(1);
     if 128 - value.leading_zeros() as usize + shift > 256 {
-        return params.max_bits;
+        return max_bits;
     }
     let mut target = [0u8; 32];
     for bit in (0..128).filter(|bit| value >> bit & 1 == 1) {
@@ -154,6 +113,23 @@ const WITHDRAWAL_LEN: u8 = 7 + 1 + 32;
 pub fn withdrawal_script(version: u8, hash: &[u8; 32]) -> ScriptBuf {
     let opcodes = [rbitcoin_primitives::OP_RETURN, WITHDRAWAL_LEN];
     ScriptBuf::from_bytes([&opcodes, WITHDRAWAL_TAG.as_slice(), &[version], hash].concat())
+}
+
+/// The kinds of address that scruple can pay: `ADDR_VERSION_SQISIGN_L1` and
+/// `ADDR_VERSION_MULTISIG_SQISIGN_L1`.
+pub const WITHDRAWAL_VERSIONS: [u8; 2] = [1, 2];
+
+/// Scruple's `DUST_FLOOR`, the least that it can pay.
+pub const MIN_WITHDRAWAL: u64 = 5_000;
+
+/// Whether every peg-out in these outputs is one that scruple can pay.
+pub fn withdrawals_ok(outputs: &[TxOut]) -> bool {
+    outputs
+        .iter()
+        .filter_map(|output| Some((withdrawal(output.script_pubkey.as_bytes())?.0, output.value)))
+        .all(|(version, value)| {
+            WITHDRAWAL_VERSIONS.contains(&version) && value.to_sat() >= MIN_WITHDRAWAL
+        })
 }
 
 /// The scruple address (version and hash) that a script pegs out to.

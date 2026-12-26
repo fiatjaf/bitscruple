@@ -29,7 +29,7 @@ async fn start_node(dir: &std::path::Path) -> P2PNode {
     P2PNode::start(
         "127.0.0.1:0".parse().unwrap(),
         q,
-        ChainParams::regtest(),
+        ChainParams::fake(),
         Milestone::NONE,
         rbitcoin_net::REDIAL_INTERVAL_TEST,
     )
@@ -188,7 +188,7 @@ async fn engine_fault_halt_beats_undrained_when_a_queued_body_remains() {
 
     let seed_dir = tmp_dir("halt-seed");
     let peer_dir = tmp_dir("halt-peer");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     let spk = rbitcoin_consensus::testutil::op_true_script();
     let spend = |prev| {
@@ -789,7 +789,7 @@ async fn ibd_syncs_while_an_i2p_dial_waits_on_a_silent_router() {
     let (body, _body) = tokio::sync::mpsc::unbounded_channel();
     let (ctrl, _ctrl) = tokio::sync::mpsc::unbounded_channel();
     let mut dials = Dials::new(DialEnv {
-        magic: seed.magic,
+        wire: seed.wire().clone(),
         local_addr: peer.local_addr,
         sinks: PeerEventSinks {
             rpc_id: None,

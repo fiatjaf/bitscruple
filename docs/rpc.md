@@ -133,7 +133,7 @@ Core options this client lacks (`-rpcport`, `-rpcuser`) are still refused as unk
 
 ```bash
 rbitcoin-cli --datadir datadir getblockcount
-rbitcoin-cli --network regtest --rpc-url 127.0.0.1:18443 getblockchaininfo
+rbitcoin-cli --rpc-url 127.0.0.1:8332 --datadir datadir getblockchaininfo
 ```
 
 ## shindex matrix
@@ -222,7 +222,7 @@ Chain tip. `getblockhash` reads `height` as Core `getInt<int>`: a value outside 
 
 `headers` is the best known local header height, including IBD's accepted header walk during fresh sync and resume, plus `submitheader` / P2P header tips. It may lead `blocks`. Peer-advertised heights alone do not count.
 
-`chainwork` is summed header work (regtest 2 per block). `bits` and `target` are the tip compact target. `difficulty` prints with 16 significant digits.
+`chainwork` is summed header work. `bits` and `target` are the tip compact target. `difficulty` prints with 16 significant digits.
 
 `size_on_disk` is a walk of `{datadir}/store` file lengths (plus `--datadir-cold` when split), reused for 30 seconds. A file added or grown in that window stays invisible until the next walk. `seqsigwit_keep_heights` is the configured witness keep depth (default 288).
 
@@ -426,13 +426,13 @@ As in Core, `nblocks` 0 or below `-1` is `-8` `Invalid nblocks. Must be a positi
 
 ### `generatetoaddress` / `generatetodescriptor` / `generateblock` / `generate`
 
-**Regtest without `--slot`.** Mine through `ChainHub::accept_block` (same confirm as P2P). First generated block includes `select_block_template`, then `remove_for_block`. The header version is Core `BlockAssembler`'s: `--block-version` when set, else `VERSIONBITS_TOP_BITS`.
+**Only in builds for tests.** Mine through `ChainHub::accept_block` (same confirm as P2P). First generated block includes `select_block_template`, then `remove_for_block`. The header version is `VERSIONBITS_TOP_BITS`.
 
 `generatetodescriptor` accepts `raw(HEX)`, `addr(ADDRESS)`, or a bare address.
 
 ### `getblocktemplate` / `getmininginfo`
 
-All networks. A maintained pool is served, including while peer relay is off. An empty pool is served before maintenance.
+`getblocktemplate` returns an error on a merge-mined chain, which is every one outside of tests: use `createauxblock`. What follows is what those tests check. A maintained pool is served, including while peer relay is off. An empty pool is served before maintenance.
 
 A nonempty pool before maintenance returns `-10`. `-blocksonly` returns a permanent error so a miner does not retry. Template from `select_block_template`.
 
@@ -442,9 +442,9 @@ A `template_request` that is not an object is `-3` `Wrong type passed`, whatever
 
 The template has Core's `rules` (`csv`, `!segwit`, and `taproot`), an empty `vbavailable`, `vbrequired` `0`, and `coinbaseaux` `{}`. `default_witness_commitment` is always present, as in Core 32.
 
-`warnings` is the same string array as `getblockchaininfo` ([`COMPAT.md`](../COMPAT.md)). Proposal validates without connecting and returns Core reject needles (`bad-cb-missing`, `bad-cb-amount`, `bad-txns-premature-spend-of-coinbase`, `bad-txns-nonfinal` for BIP113 and BIP68, `bad-version`, `bad-diffbits`, `time-too-old`, …). `version` is `--block-version` when set (regtest only), else `VERSIONBITS_TOP_BITS`: no deployment is signalled.
+`warnings` is the same string array as `getblockchaininfo` ([`COMPAT.md`](../COMPAT.md)). Proposal validates without connecting and returns Core reject needles (`bad-cb-missing`, `bad-cb-amount`, `bad-txns-premature-spend-of-coinbase`, `bad-txns-nonfinal` for BIP113 and BIP68, `bad-version`, `bad-diffbits`, `time-too-old`, …). `version` is `VERSIONBITS_TOP_BITS`: no deployment is signalled.
 
-A locked-in `testdummy` sets bit 28 on an overridden version too. `longpollid` is Core's 64-hex tip followed by the mempool update counter, and waits until either changes. One whose first 64 characters are not a hash is `-8`.
+`longpollid` is Core's 64-hex tip followed by the mempool update counter, and waits until either changes. One whose first 64 characters are not a hash is `-8`.
 
 A non-string one waits on the current tip. Stop during the wait is `-9` `Shutting down`. On mainnet a template needs a peer (`-9`) and a node out of IBD (`-10`).
 

@@ -2,6 +2,7 @@
 
 use crate::cache::BlockCache;
 use crate::chain::{AcceptOutcome, ChainHub};
+use crate::codec::Wire;
 use crate::error::NetError;
 use crate::peer::{
     connect_and_handshake_timed, inbound_connect_and_handshake, peer_session_with,
@@ -12,7 +13,6 @@ use crate::peers::{
     DialRequest, DialTarget, IncompleteInbound, LivePeer, PeerConnType, PeerEndpoint, PeerHub,
 };
 use crate::v2::{V2Reader, V2Writer};
-use bitcoin::p2p::Magic;
 use bitcoin::Block;
 use bitcoin::BlockHash;
 use rbitcoin_consensus::{ChainParams, Milestone};
@@ -32,7 +32,7 @@ pub struct P2PNode {
     pub query: Arc<Query>,
     pub hub: Arc<ChainHub>,
     pub local_addr: SocketAddr,
-    pub magic: Magic,
+    pub wire: Wire,
     pub shutdown: Arc<AtomicBool>,
     /// Live outbound tip-follow sessions (inc/dec inside session task).
     pub follow_live: Arc<AtomicUsize>,
@@ -165,7 +165,7 @@ impl P2PNode {
         redial: Duration,
         hold_inbound: bool,
     ) -> Result<Self, NetError> {
-        let magic = magic_for_params(&params);
+        let wire = Wire::new(&params);
         let hub = ChainHub::into_arc(ChainHub::new(query, params, milestone));
         hub.ensure_genesis()?;
         let cache = hub.cache.clone();
@@ -205,7 +205,7 @@ impl P2PNode {
                 hub.clone(),
                 peers.clone(),
                 user_agent.clone(),
-                magic,
+                &wire,
                 max_inbound.max(1),
                 inbound_sem.clone(),
                 shutdown.clone(),
@@ -217,6 +217,7 @@ impl P2PNode {
         let follow_live = Arc::new(AtomicUsize::new(0));
         let dial_hub = hub.clone();
         let dial_peers = peers.clone();
+        let dial_wire = wire.clone();
         let dial_ua = user_agent.clone();
         let dial_live = follow_live.clone();
         let dial_shutdown = shutdown.clone();
@@ -241,11 +242,12 @@ impl P2PNode {
                 let ua = dial_ua.clone();
                 let live = dial_live.clone();
                 let d = dialer_task.clone();
+                let wire = dial_wire.clone();
                 let h = tokio::spawn(async move {
                     let _ = run_outbound_session(
                         req.target,
                         req.in_flight,
-                        magic,
+                        &wire,
                         local_addr,
                         hub,
                         peers,
@@ -294,7 +296,7 @@ impl P2PNode {
             query,
             hub,
             local_addr,
-            magic,
+            wire,
             shutdown,
             follow_live,
             tasks,
@@ -313,8 +315,8 @@ impl P2PNode {
         self.dialer.clone()
     }
 
-    pub fn magic(&self) -> Magic {
-        self.magic
+    pub fn wire(&self) -> &Wire {
+        &self.wire
     }
 
     pub fn user_agent(&self) -> &str {
@@ -331,7 +333,7 @@ impl P2PNode {
             self.hub.clone(),
             self.peers.clone(),
             self.user_agent.clone(),
-            self.magic,
+            &self.wire,
             self.max_inbound,
             self.inbound_sem.clone(),
             self.shutdown.clone(),
@@ -367,7 +369,7 @@ impl P2PNode {
             hub: self.hub.clone(),
             peers: self.peers.clone(),
             user_agent: self.user_agent.clone(),
-            magic: self.magic,
+            wire: self.wire.clone(),
             max_inbound: self.max_inbound,
             inbound_sem: self.inbound_sem.clone(),
             shutdown: self.shutdown.clone(),
@@ -442,7 +444,7 @@ impl P2PNode {
         let prepared = prepare_outbound_session(
             target,
             None,
-            self.magic,
+            &self.wire,
             self.local_addr,
             self.hub.clone(),
             self.peers.clone(),
@@ -571,7 +573,7 @@ struct InboundService {
     hub: Arc<ChainHub>,
     peers: Arc<PeerHub>,
     user_agent: String,
-    magic: Magic,
+    wire: Wire,
     max_inbound: usize,
     inbound_sem: Arc<tokio::sync::Semaphore>,
     shutdown: Arc<AtomicBool>,
@@ -664,7 +666,7 @@ impl InboundService {
             let tip_rx = service.hub.subscribe_tips();
             let handshake = inbound_connect_and_handshake(
                 stream,
-                service.magic,
+                &service.wire,
                 endpoint,
                 height,
                 &service.user_agent,
@@ -706,7 +708,7 @@ impl InboundService {
                 tip_at_handshake,
             };
             let _ =
-                peer_session_with(reader, writer, service.magic, service.hub, tip_rx, meta).await;
+                peer_session_with(reader, writer, &service.wire, service.hub, tip_rx, meta).await;
             service.peers.unregister(id);
         });
         push_session_task(&self.session_tasks, task);
@@ -721,7 +723,7 @@ pub fn spawn_inbound_accept(
     hub: Arc<ChainHub>,
     peers: Arc<PeerHub>,
     user_agent: String,
-    magic: Magic,
+    wire: &Wire,
     max_inbound: usize,
     inbound_sem: Arc<tokio::sync::Semaphore>,
     shutdown: Arc<AtomicBool>,
@@ -732,7 +734,7 @@ pub fn spawn_inbound_accept(
         hub,
         peers,
         user_agent,
-        magic,
+        wire: wire.clone(),
         max_inbound,
         inbound_sem,
         shutdown,
@@ -785,7 +787,7 @@ pub fn default_user_agent() -> String {
 #[doc(hidden)]
 pub struct PreparedOutbound {
     pub peer_hint: SocketAddr,
-    pub magic: Magic,
+    pub wire: Wire,
     pub hub: Arc<ChainHub>,
     pub peers: Arc<PeerHub>,
     pub follow_live: Arc<AtomicUsize>,
@@ -853,7 +855,7 @@ impl Drop for ProvisionalOutbound<'_> {
 pub async fn prepare_outbound_session(
     peer: DialTarget,
     in_flight: Option<crate::peers::DialInFlight>,
-    magic: Magic,
+    wire: &Wire,
     local: SocketAddr,
     hub: Arc<ChainHub>,
     peers: Arc<PeerHub>,
@@ -941,7 +943,7 @@ pub async fn prepare_outbound_session(
     let (ver, reader, writer, counters, tcp_shutdown) = connect_and_handshake_timed(
         HANDSHAKE_TIMEOUT,
         stream,
-        magic,
+        wire,
         local,
         peer_hint,
         height,
@@ -974,7 +976,7 @@ pub async fn prepare_outbound_session(
     registration.hand_over();
     Ok(PreparedOutbound {
         peer_hint,
-        magic,
+        wire: wire.clone(),
         hub,
         peers,
         follow_live,
@@ -999,7 +1001,7 @@ pub async fn run_prepared_outbound(prepared: PreparedOutbound) -> Result<(), Net
     let out = peer_session_with(
         prepared.reader.into(),
         prepared.writer.into(),
-        prepared.magic,
+        &prepared.wire,
         prepared.hub,
         tip_rx,
         meta,
@@ -1011,7 +1013,7 @@ pub async fn run_prepared_outbound(prepared: PreparedOutbound) -> Result<(), Net
 
 async fn feeler_dial(
     peer_addr: SocketAddr,
-    magic: Magic,
+    wire: &Wire,
     local: SocketAddr,
     hub: &ChainHub,
     peers: &PeerHub,
@@ -1035,14 +1037,14 @@ async fn feeler_dial(
         return Err(NetError::Protocol("banned"));
     }
     let height = hub.tip_height().map(|h| h as i32).unwrap_or(0);
-    crate::peer::run_feeler(stream, magic, local, peer_addr, height, user_agent, peers).await
+    crate::peer::run_feeler(stream, wire, local, peer_addr, height, user_agent, peers).await
 }
 
 #[allow(clippy::too_many_arguments)] // call-site args stay unbundled
 pub async fn run_outbound_session(
     peer: DialTarget,
     in_flight: Option<crate::peers::DialInFlight>,
-    magic: Magic,
+    wire: &Wire,
     local: SocketAddr,
     hub: Arc<ChainHub>,
     peers: Arc<PeerHub>,
@@ -1055,7 +1057,7 @@ pub async fn run_outbound_session(
         let DialTarget::Socket(addr) = peer else {
             return Err(NetError::Encode("feeler requires ip:port target".into()));
         };
-        let out = feeler_dial(addr, magic, local, &hub, &peers, &user_agent, &dialer).await;
+        let out = feeler_dial(addr, wire, local, &hub, &peers, &user_agent, &dialer).await;
         peers.note_dial_result(crate::NetAddr::from_socket(addr), out.as_ref().err());
         return out;
     }
@@ -1063,7 +1065,7 @@ pub async fn run_outbound_session(
     let prepared = prepare_outbound_session(
         peer,
         in_flight,
-        magic,
+        wire,
         local,
         hub,
         Arc::clone(&peers),
@@ -1075,12 +1077,4 @@ pub async fn run_outbound_session(
     .await;
     peers.note_dial_result(peer_net, prepared.as_ref().err());
     run_prepared_outbound(prepared?).await
-}
-
-/// Resolve P2P message magic.
-pub fn magic_for_params(params: &ChainParams) -> Magic {
-    if let Some(sidechain) = &params.sidechain {
-        return Magic::from_bytes(sidechain.magic);
-    }
-    Magic::from(params.network)
 }

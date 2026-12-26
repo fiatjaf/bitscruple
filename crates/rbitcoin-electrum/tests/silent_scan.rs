@@ -1,5 +1,4 @@
 use bitcoin::secp256k1::Secp256k1;
-use bitcoin::Network;
 use rbitcoin_electrum::silent_scan::*;
 use serde_json::json;
 
@@ -42,14 +41,12 @@ fn official_vectors_labeled_receiving() {
             let spend = hex_encode(PublicKey::from_secret_key(&secp, &spend).serialize());
             let default_sub = parse_sub(
                 &json!([given["key_material"]["scan_priv_key"], spend]),
-                Network::Regtest,
                 Some(0),
                 &no_times,
             )
             .unwrap();
             let sub = parse_sub(
                 &json!([given["key_material"]["scan_priv_key"], spend, 0, labels]),
-                Network::Regtest,
                 Some(0),
                 &no_times,
             )
@@ -61,7 +58,6 @@ fn official_vectors_labeled_receiving() {
                     0,
                     [0, 1, 2, 3, 4, 5, 6, 7, 1337, 1001337]
                 ]),
-                Network::Regtest,
                 Some(0),
                 &no_times,
             )
@@ -129,7 +125,7 @@ fn official_vectors_labeled_receiving() {
 
 #[test]
 fn parse_sub_indexes_a_non_string_param() {
-    match parse_sub(&json!([1, "02"]), Network::Regtest, Some(0), &no_times) {
+    match parse_sub(&json!([1, "02"]), Some(0), &no_times) {
         Err(err) => assert_eq!(err, "param 0 expected string"),
         Ok(_) => panic!("a non-string scan key must fail"),
     }
@@ -137,12 +133,7 @@ fn parse_sub_indexes_a_non_string_param() {
 
 #[test]
 fn parse_sub_rejects_short_scan_key() {
-    let err = match parse_sub(
-        &json!(["00", "02".repeat(33)]),
-        Network::Regtest,
-        Some(0),
-        &no_times,
-    ) {
+    let err = match parse_sub(&json!(["00", "02".repeat(33)]), Some(0), &no_times) {
         Err(e) => e,
         Ok(_) => panic!("expected error"),
     };
@@ -151,12 +142,11 @@ fn parse_sub_rejects_short_scan_key() {
 }
 
 #[test]
-fn parse_sub_labels_start_and_networks() {
+fn parse_sub_labels_and_start() {
     let scan = "0f694e068028a717f8af6b9411f9a133dd3565258714cc226594b34db90c1f2c";
     let spend = "025cc9856d6f8375350e123978daac200c260cb5b5ae83106cab90484dcd8fcf36";
     let sub = parse_sub(
         &json!([scan, spend, "12-20", [0, 1, 1]]),
-        Network::Bitcoin,
         Some(100),
         &no_times,
     )
@@ -168,90 +158,37 @@ fn parse_sub_labels_start_and_networks() {
         sub.address,
         "sp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc9pkqwv"
     );
-    let tsp = parse_sub(&json!([scan, spend]), Network::Signet, Some(3), &no_times).unwrap();
-    assert!(tsp.address.starts_with("tsp1"), "{}", tsp.address);
-    let t4 = parse_sub(&json!([scan, spend]), Network::Testnet4, Some(3), &no_times).unwrap();
-    assert!(t4.address.starts_with("tsp"), "{}", t4.address);
-    let tn = parse_sub(&json!([scan, spend]), Network::Testnet, Some(3), &no_times).unwrap();
-    assert!(tn.address.starts_with("tsp"), "{}", tn.address);
-    let no_tip = parse_sub(&json!([scan, spend, 50]), Network::Regtest, None, &no_times).unwrap();
-    // Regtest is a test network: the same payload under `tsp`.
-    assert_eq!(
-        no_tip.address,
-        "tsp1qqgste7k9hx0qftg6qmwlkqtwuy6cycyavzmzj85c6qdfhjdpdjtdgqjuexzk6murw56suy3e0rd2cgqvycxttddwsvgxe2usfpxumr70xc3wk4yh"
-    );
+    let no_tip = parse_sub(&json!([scan, spend, 50]), None, &no_times).unwrap();
     assert_eq!(no_tip.start, 50);
-    let null_start = parse_sub(
-        &json!([scan, spend, null]),
-        Network::Regtest,
-        Some(3),
-        &no_times,
-    )
-    .unwrap();
+    let null_start = parse_sub(&json!([scan, spend, null]), Some(3), &no_times).unwrap();
     assert_eq!(null_start.start, 0);
     // The requested history is honored: no start is moved toward the tip.
-    let genesis = parse_sub(
-        &json!([scan, spend, 0]),
-        Network::Regtest,
-        Some(1_000),
-        &no_times,
-    )
-    .unwrap();
+    let genesis = parse_sub(&json!([scan, spend, 0]), Some(1_000), &no_times).unwrap();
     assert_eq!(genesis.start, 0);
-    let unset = parse_sub(
-        &json!([scan, spend]),
-        Network::Regtest,
-        Some(1_000),
-        &no_times,
-    )
-    .unwrap();
+    let unset = parse_sub(&json!([scan, spend]), Some(1_000), &no_times).unwrap();
     assert_eq!(unset.start, 0);
-    let old = parse_sub(
-        &json!([scan, spend, 1]),
-        Network::Regtest,
-        Some(10_000),
-        &no_times,
-    )
-    .unwrap();
+    let old = parse_sub(&json!([scan, spend, 1]), Some(10_000), &no_times).unwrap();
     assert_eq!(old.start, 1);
     assert_eq!(subscribe_result(&old)["start_height"], 1);
-    let bad_spend = match parse_sub(&json!([scan, "02"]), Network::Regtest, Some(0), &no_times) {
+    let bad_spend = match parse_sub(&json!([scan, "02"]), Some(0), &no_times) {
         Err(e) => e,
         Ok(_) => panic!("spend"),
     };
     assert!(!bad_spend.is_empty(), "{bad_spend}");
     let many = json!([scan, spend, 0, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]]);
-    let too = match parse_sub(&many, Network::Regtest, Some(0), &no_times) {
+    let too = match parse_sub(&many, Some(0), &no_times) {
         Err(e) => e,
         Ok(_) => panic!("labels"),
     };
     assert!(too.contains("too many"), "{too}");
     let r = subscribe_result(&sub);
     assert_eq!(r["start_height"], 12);
-    let plain = parse_sub(
-        &json!([scan, spend, "12", ["x", 2]]),
-        Network::Regtest,
-        Some(20),
-        &no_times,
-    )
-    .unwrap();
+    let plain = parse_sub(&json!([scan, spend, "12", ["x", 2]]), Some(20), &no_times).unwrap();
     assert_eq!(plain.start, 12);
     assert_eq!(plain.labels, vec![0, 2]);
-    let clamp = parse_sub(
-        &json!([scan, spend, 100]),
-        Network::Regtest,
-        Some(3),
-        &no_times,
-    )
-    .unwrap();
+    let clamp = parse_sub(&json!([scan, spend, 100]), Some(3), &no_times).unwrap();
     assert_eq!(clamp.start, 3);
-    let at_cap = parse_sub(
-        &json!([scan, spend, 500_000_000]),
-        Network::Regtest,
-        Some(3),
-        &no_times,
-    )
-    .unwrap();
+    let at_cap = parse_sub(&json!([scan, spend, 500_000_000]), Some(3), &no_times).unwrap();
     assert_eq!(at_cap.start, 3);
 }
 
@@ -262,7 +199,6 @@ fn start_that_is_not_a_height_is_refused() {
     let parse = |start: serde_json::Value| {
         parse_sub(
             &json!([SYNTH_SCAN, SYNTH_SPEND, start]),
-            Network::Regtest,
             Some(100),
             &no_times,
         )
@@ -290,13 +226,7 @@ fn start_that_is_not_a_height_is_refused() {
 fn tx_matches_bip352_simple_send() {
     let scan = "0f694e068028a717f8af6b9411f9a133dd3565258714cc226594b34db90c1f2c";
     let spend = "025cc9856d6f8375350e123978daac200c260cb5b5ae83106cab90484dcd8fcf36";
-    let sub = parse_sub(
-        &json!([scan, spend, 0, [0, 1]]),
-        Network::Regtest,
-        Some(0),
-        &no_times,
-    )
-    .unwrap();
+    let sub = parse_sub(&json!([scan, spend, 0, [0, 1]]), Some(0), &no_times).unwrap();
     let tweak = rbitcoin_primitives::hex_decode(
         "024ac253c216532e961988e2a8ce266a447c894c781e52ef6cee902361db960004",
     )
@@ -403,7 +333,6 @@ fn pruned_scan_returns_a_sealed_payment() {
             hex_encode(scan_sk.secret_bytes()),
             hex_encode(spend_pk.serialize())
         ]),
-        Network::Regtest,
         Some(0),
         &no_times,
     )
@@ -427,7 +356,6 @@ fn timestamp_start_resolves_to_a_height() {
     let start_for = |start: serde_json::Value| {
         parse_sub(
             &json!([SYNTH_SCAN, SYNTH_SPEND, start]),
-            Network::Regtest,
             Some(1_000),
             &time_at,
         )
@@ -441,7 +369,6 @@ fn timestamp_start_resolves_to_a_height() {
     assert_eq!(start_for(json!((T0 + 500 * 600).to_string())), 488);
     let sub = parse_sub(
         &json!([SYNTH_SCAN, SYNTH_SPEND, T0 + 500 * 600]),
-        Network::Regtest,
         Some(1_000),
         &time_at,
     )
@@ -454,20 +381,13 @@ fn timestamp_start_resolves_to_a_height() {
     // The nLockTime boundary itself is still a height.
     let at_boundary = parse_sub(
         &json!([SYNTH_SCAN, SYNTH_SPEND, 500_000_000]),
-        Network::Regtest,
         Some(1_000),
         &no_times,
     )
     .unwrap();
     assert_eq!(at_boundary.start, 1_000);
     // No chain yet: nothing to resolve against.
-    let empty = parse_sub(
-        &json!([SYNTH_SCAN, SYNTH_SPEND, T0]),
-        Network::Regtest,
-        None,
-        &no_times,
-    )
-    .unwrap();
+    let empty = parse_sub(&json!([SYNTH_SCAN, SYNTH_SPEND, T0]), None, &no_times).unwrap();
     assert_eq!(empty.start, 0);
 }
 
@@ -484,7 +404,6 @@ fn timestamp_start_covers_a_block_with_an_early_time() {
     };
     let sub = parse_sub(
         &json!([SYNTH_SCAN, SYNTH_SPEND, birthday]),
-        Network::Regtest,
         Some(1_000),
         &time_at,
     )
@@ -497,7 +416,6 @@ fn timestamp_start_covers_a_block_with_an_early_time() {
 fn timestamp_start_reports_a_header_that_cannot_be_read() {
     let err = match parse_sub(
         &json!([SYNTH_SCAN, SYNTH_SPEND, 1_600_000_000]),
-        Network::Regtest,
         Some(10),
         &no_times,
     ) {
@@ -686,7 +604,7 @@ impl SpChain {
 #[test]
 fn sp_chain_fixture_pays_the_synthetic_keys() {
     let chain = SpChain::new("el-sp-fixture", 300, &[7]);
-    let sub = parse_sub(&chain.sub(json!(0)), Network::Regtest, Some(300), &no_times).unwrap();
+    let sub = parse_sub(&chain.sub(json!(0)), Some(300), &no_times).unwrap();
     assert_eq!(sub.start, 0);
     let hits = scan_hits(&chain.q, &sub, 0, 300).unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
@@ -699,7 +617,6 @@ fn range_start_is_a_closed_range() {
     let parse = |start: &str| {
         parse_sub(
             &json!([SYNTH_SCAN, SYNTH_SPEND, start]),
-            Network::Regtest,
             Some(100),
             &no_times,
         )
@@ -720,22 +637,10 @@ fn range_start_is_a_closed_range() {
     assert!(err("a-9").contains("integer"), "{}", err("a-9"));
     assert!(err("3-").contains("integer"), "{}", err("3-"));
     // A height alone runs to the tip and on.
-    let open = parse_sub(
-        &json!([SYNTH_SCAN, SYNTH_SPEND, 12]),
-        Network::Regtest,
-        Some(100),
-        &no_times,
-    )
-    .unwrap();
+    let open = parse_sub(&json!([SYNTH_SCAN, SYNTH_SPEND, 12]), Some(100), &no_times).unwrap();
     assert_eq!((open.start, open.end), (12, None));
     // No chain: no tip to exceed.
-    let empty = parse_sub(
-        &json!([SYNTH_SCAN, SYNTH_SPEND, "3-9"]),
-        Network::Regtest,
-        None,
-        &no_times,
-    )
-    .unwrap();
+    let empty = parse_sub(&json!([SYNTH_SCAN, SYNTH_SPEND, "3-9"]), None, &no_times).unwrap();
     assert_eq!((empty.start, empty.end), (3, Some(9)));
 }
 
@@ -746,7 +651,6 @@ fn labels_are_u32_and_capped_while_read() {
     let parse = |labels: serde_json::Value| {
         parse_sub(
             &json!([SYNTH_SCAN, SYNTH_SPEND, 0, labels]),
-            Network::Regtest,
             Some(100),
             &no_times,
         )

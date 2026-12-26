@@ -218,7 +218,7 @@ impl Mirror {
     }
 
     fn header(&self, params: serde_json::Value) -> Result<Option<(u32, [u8; 32])>, String> {
-        let reply = self.config.call("get_headers", params)?;
+        let reply = self.config.node.call("get_headers", params)?;
         let headers = reply["headers"]
             .as_array()
             .ok_or("scruple node: bad reply to get_headers")?;
@@ -233,6 +233,7 @@ impl Mirror {
     fn block(&self, height: u32) -> Result<SlotBlock, String> {
         let reply = self
             .config
+            .node
             .call("drivechain_block", json!({ "height": height }))?;
         SlotBlock::from_json(&reply, self.config.slot)
             .filter(|block| block.height == u64::from(height))
@@ -369,8 +370,12 @@ pub(crate) mod tests {
         let db = Database::builder()
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .unwrap();
-        let network = rbitcoin_primitives::Network::Regtest;
-        let config = Config::new(network, 1, None, Some("/nonexistent".into())).unwrap();
+        let config = Config {
+            node: crate::ScrupleNode::new(None, Some("/nonexistent".into())),
+            network: scruple::params::Network::Devnet,
+            slot: 1,
+            block_time: 600,
+        };
         let mirror = Mirror::open(config, Arc::new(db)).unwrap();
         let blocks = (0..).zip(events).map(|(h, e)| (hash(h), e)).collect();
         mirror.write(0, blocks).unwrap();

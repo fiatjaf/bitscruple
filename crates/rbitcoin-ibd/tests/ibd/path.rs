@@ -262,7 +262,7 @@ fn resume_seed_notes_stored_headers_on_the_milestone_path() {
             version: Version::from_consensus(4),
             prev_blockhash: prev,
             merkle_root: bitcoin::TxMerkleNode::from_byte_array([n as u8; 32]),
-            time: 1_600_000_000 + n,
+            time: 1_600_000_000 + 600 * n,
             bits: CompactTarget::from_consensus(0x207f_ffff),
             nonce: n,
         };

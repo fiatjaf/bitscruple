@@ -72,7 +72,7 @@ fn live_batch_matches_window_and_reaches_tip() {
     let (_dir, q) = tiny_query_labeled("idx-live");
     enable(&q);
     go_live(&q);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -142,7 +142,7 @@ fn live_batch_matches_window_and_reaches_tip() {
 fn far_watermark_does_not_advance() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
     let (_dir, q) = tiny_query_labeled("idx-gap");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -171,7 +171,7 @@ fn far_watermark_does_not_advance() {
 fn startup_seals_a_short_gap_then_the_batch_appends() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
     let (_dir, q) = tiny_query_labeled("idx-repair");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -192,7 +192,7 @@ fn startup_seals_a_short_gap_then_the_batch_appends() {
 fn startup_repairs_each_fitting_index() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
     let (_dir, q) = tiny_query_labeled("idx-split");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -245,7 +245,7 @@ fn seal_pruned_spend(
     let body_len = std::fs::metadata(q.store().path().join("seqsigwit.body"))
         .unwrap()
         .len();
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -350,7 +350,7 @@ fn pruned_ibd_seals_tweaks_from_the_wire() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
     let (_dir, q, origin, expect, mut prev, mut time, body_len) =
         seal_pruned_spend("idx-prune-wire");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let pad = Query::SEQSIGWIT_KEEP_HEIGHTS + 1;
     let mut blocks = Vec::with_capacity(pad as usize);
@@ -774,7 +774,7 @@ fn tip_entry_builds_beside_live_append_and_advertises_when_caught_up() {
     assert!(idle.spawn);
     assert!(!idle.advertise_filters);
 
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     accept_and_connect_block(&q, &params, Height(0), &genesis, ms).unwrap();
@@ -798,7 +798,7 @@ fn tip_entry_builds_beside_live_append_and_advertises_when_caught_up() {
 #[test]
 fn a_failed_live_append_is_finished_by_the_builder() {
     let (_dir, q) = tiny_query_labeled("idx-lapse");
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::height(u32::MAX);
     let genesis = genesis_block(&params);
     q.set_sptweaks_enabled(true, Height(0)).unwrap();

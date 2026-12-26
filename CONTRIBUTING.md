@@ -46,17 +46,17 @@ Same flag the required `windows` / `macos` CI jobs run:
 
 ```bash
 # Unix — datadir is disposable
-./target/dev/debug/rbitcoin-node --smoke --network regtest \
-  --datadir /tmp/rb-smoke --no-seeds --log-level error
+./target/dev/debug/rbitcoin-node --smoke \
+  --datadir /tmp/rb-smoke --log-level error
 ```
 
 ```bat
 REM Windows cmd (adjust path if you did not set CARGO_TARGET_DIR)
-target\dev\debug\rbitcoin-node.exe --smoke --network regtest --datadir %TEMP%\rb-smoke --no-seeds --log-level error
+target\dev\debug\rbitcoin-node.exe --smoke --datadir %TEMP%\rb-smoke --log-level error
 ```
 
 Do **not** point `--datadir` at a mainnet tree for this. Next: first-hour
-regtest (mine → Electrum → Esplora) in [`docs/operator/operations.md`](./docs/operator/operations.md#first-hour-regtest)
+a first hour (mine → Electrum → Esplora) in [`docs/operator/operations.md`](./docs/operator/operations.md#first-hour)
 using this cargo binary (not the musl `target/release/` install).
 
 ### What works on each OS
@@ -184,7 +184,7 @@ engineering.
    or by deleting unreachable lines, not by adding a private-helper test.
 4. Target is **production server-side** node software (wallet backends, etc.).
    Tip-mode mempool and tx relay are **in scope**. `--prune-seqsigwit`
-   (a 288-block witness window, not Core `-prune`) and regtest `generate`
+   (a 288-block witness window, not Core `-prune`) and the tests' `generate`
    are in scope. Core `-prune`, a GUI, an end-user wallet, and pool mining
    need an explicit plan change.
 5. Store durability / tip commit: [`docs/crash-recovery.md`](./docs/crash-recovery.md)

@@ -687,6 +687,15 @@ fn prevout_map_for_block(
     Ok(map)
 }
 
+/// Only Bitcoin's own genesis block has a subsidy. All other coins are deposits.
+fn subsidy_at(height: Height) -> i64 {
+    if height.0 == 0 {
+        50_0000_0000
+    } else {
+        0
+    }
+}
+
 fn stats_for_stamped(
     ctx: &RpcContext,
     height: Height,
@@ -694,8 +703,7 @@ fn stats_for_stamped(
     want: &[String],
 ) -> Result<BlockStats, Value> {
     let mediantime = median_time_past_header(ctx, &stamped.rec)?;
-    let params = &ctx.chain.params;
-    let subsidy = rbitcoin_consensus::block_subsidy(height.0, params);
+    let subsidy = subsidy_at(height);
     let outputs = StampedOutputs::read(
         ctx.query.as_ref(),
         height.0,
@@ -750,8 +758,7 @@ fn stats_for_connected(
     parents: &PrevoutMap,
 ) -> Result<BlockStats, Value> {
     let mediantime = median_time_past_header(ctx, rec)?;
-    let params = &ctx.chain.params;
-    let subsidy = rbitcoin_consensus::block_subsidy(height.0, params);
+    let subsidy = subsidy_at(height);
     compute_block_stats(height.0, block, mediantime, subsidy, |op| {
         parents.get(op).cloned()
     })

@@ -72,7 +72,7 @@ fn mature_chain(
     if spend_index {
         q.set_spend_index(true);
     }
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let maturity = params.coinbase_maturity();
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
@@ -90,7 +90,7 @@ fn mature_chain(
 fn mature_spend_seed() -> &'static MatureSpendSeed {
     static SEED: OnceLock<MatureSpendSeed> = OnceLock::new();
     SEED.get_or_init(|| {
-        let params = ChainParams::regtest();
+        let params = ChainParams::fake();
         let end_h = params.coinbase_maturity() + 2;
         let (dir, q, params, ms, maturity, c1, c2, tip, tip_time) =
             mature_chain("spend-durable-seed", true, end_h);
@@ -368,7 +368,7 @@ fn confirms_past_eight_batches_wait_for_an_explicit_checkpoint() {
     let tip_h = q.header_at_height(Height(9)).unwrap().unwrap().1;
     let mut tip = BlockHash::from_byte_array(tip_h.hash);
     let mut tip_time = tip_h.timestamp;
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     assert!(
         !q.store()
@@ -393,7 +393,7 @@ fn confirms_past_eight_batches_wait_for_an_explicit_checkpoint() {
 /// the spend, or a later block can spend the same output again.
 #[test]
 fn rerun_without_archive_plan_annotates_a_spend_of_a_run_create() {
-    let maturity = ChainParams::regtest().coinbase_maturity();
+    let maturity = ChainParams::fake().coinbase_maturity();
     let (_dir, q, params, ms, maturity, c1, _c2, mut tip, mut tip_time) =
         mature_chain("spend-rerun", false, maturity + 1);
     let hx = maturity + 2;
@@ -470,7 +470,7 @@ fn rerun_without_archive_plan_annotates_a_spend_of_a_run_create() {
 #[test]
 fn failed_post_tip_stage_does_not_let_the_next_block_respend() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
-    let maturity = ChainParams::regtest().coinbase_maturity();
+    let maturity = ChainParams::fake().coinbase_maturity();
     let (_dir, q, params, ms, maturity, c1, _c2, tip, tip_time) =
         mature_chain("spend-post-tip", false, maturity + 1);
     let hy = maturity + 2;
@@ -510,7 +510,7 @@ fn failed_post_tip_stage_does_not_let_the_next_block_respend() {
 #[test]
 fn checkpoint_after_reorg_does_not_skip_the_reconnected_spends() {
     let _gate = rbitcoin_consensus::script_pool::steal_test_gate();
-    let maturity = ChainParams::regtest().coinbase_maturity();
+    let maturity = ChainParams::fake().coinbase_maturity();
     let (_dir, q, params, ms, maturity, c1, _c2, mut tip, mut tip_time) =
         mature_chain("spend-reorg-snapshot", false, maturity + 1);
     let hy = maturity + 2;
@@ -836,7 +836,7 @@ fn replay_rejects_coinbase_edge_on_a_non_coinbase() {
 
 fn chain_at_height(label: &str, height: u32) -> (rbitcoin_query::testutil::TempDir, Query) {
     let (dir, q) = rbitcoin_query::testutil::tiny_query_labeled(label);
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let genesis = rbitcoin_consensus::testutil::regtest_genesis();
     accept_and_connect_block(&q, &params, Height::GENESIS, &genesis, ms).unwrap();
@@ -868,7 +868,7 @@ fn checkpoint_disconnect_before_gen_sample_does_not_publish() {
         move |_store| {
             accept_and_connect_block(
                 &on_sync,
-                &ChainParams::regtest(),
+                &ChainParams::fake(),
                 Height(2),
                 &replacement,
                 Milestone::NONE,
@@ -901,7 +901,7 @@ fn checkpoint_disconnect_inside_sync_does_not_publish() {
         during.disconnect_tip().unwrap();
         accept_and_connect_block(
             &during,
-            &ChainParams::regtest(),
+            &ChainParams::fake(),
             Height(2),
             &replacement,
             Milestone::NONE,
@@ -932,7 +932,7 @@ fn checkpoint_append_above_snapshot_still_publishes() {
     rbitcoin_store::testutil::checkpoint_spend_through_between(q.store(), 2, move |_store| {
         accept_and_connect_block(
             &during,
-            &ChainParams::regtest(),
+            &ChainParams::fake(),
             Height(3),
             &next,
             Milestone::NONE,
@@ -1501,7 +1501,7 @@ fn restore_delta_and_assert_replayed_respend(
     respend: (u32, u64),
     msgs: (&str, &str, &str),
 ) {
-    let params = ChainParams::regtest();
+    let params = ChainParams::fake();
     let ms = Milestone::NONE;
     let delta = store.join(rbitcoin_store::spend_delta::SPEND_DELTA_DIR);
     std::fs::remove_dir_all(&delta).unwrap();
@@ -1593,7 +1593,8 @@ fn stale_delta_behind_the_marker_rejects_the_respend() {
 /// so the next open does not replay the tail.
 #[test]
 fn spend_free_tail_does_not_replay_on_open() {
-    let (_dir, q, params, ms, h_spend, c1, block, mut tip_time) = sealed_spend_chain();
+    let (_dir, q, params, ms, h_spend, c1, block, _) = sealed_spend_chain();
+    let mut tip_time = block.header.time;
     q.store().checkpoint_spend_through(h_spend).unwrap();
     let mut tip = block.block_hash();
     let end = h_spend + 3;

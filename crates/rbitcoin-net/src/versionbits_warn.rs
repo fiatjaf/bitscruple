@@ -1,12 +1,11 @@
 //! Unknown-versionbits activation warnings (Core `WarningBitsConditionChecker`).
 //!
-//! Mainnet: period 2016, threshold 1815 (90%). Regtest: period 144,
-//! threshold 75% of it. This node assigns no bit itself. When a completed
+//! Period 2016, threshold 1815 (90%). This node assigns no bit itself. When a completed
 //! period has ≥threshold blocks signalling a bit with BIP9 top bits,
 //! the next tip reports `Unknown new rules activated (versionbit N)`.
 
 use rbitcoin_consensus::versionbits::signals;
-use rbitcoin_primitives::{Height, Network};
+use rbitcoin_primitives::Height;
 use rbitcoin_query::Query;
 use std::sync::Mutex;
 
@@ -14,13 +13,9 @@ use std::sync::Mutex;
 /// BIP 323: only bits 0–4 can warn. Bits 5–28 are reserved and stay quiet.
 pub const VERSIONBITS_NUM_BITS: i32 = 5;
 
-/// Period / threshold for unknown-bit warnings.
-pub fn warn_period_threshold(network: Network) -> (u32, u32) {
-    match network {
-        Network::Mainnet => (2016, 1815),
-        Network::Regtest => (144, 144 * 3 / 4),
-    }
-}
+/// Blocks per period, and how many of them have to signal a bit.
+pub const WARN_PERIOD: u32 = 2016;
+pub const WARN_THRESHOLD: u32 = 1815;
 
 /// Format Core's unknown-rules warning for `bit`.
 pub fn unknown_rules_warning(bit: i32) -> String {
@@ -53,12 +48,11 @@ impl UnknownBitsScan {
         }
     }
 
-    pub fn active_bits(&mut self, query: &Query, network: Network) -> Vec<i32> {
+    pub fn active_bits(&mut self, query: &Query) -> Vec<i32> {
         let Some(tip) = query.tip_height() else {
             return Vec::new();
         };
-        let (period, threshold) = warn_period_threshold(network);
-        self.advance(query, tip.0, period, threshold)
+        self.advance(query, tip.0, WARN_PERIOD, WARN_THRESHOLD)
     }
 
     #[doc(hidden)]
@@ -118,11 +112,11 @@ pub fn period_boundary_height(periods: u32, period: u32) -> u32 {
 }
 
 /// Unknown-version-bit warnings. This is the list `-alertnotify` watches.
-pub fn versionbit_warning_strings(query: &Query, network: Network) -> Vec<String> {
+pub fn versionbit_warning_strings(query: &Query) -> Vec<String> {
     static SCAN: Mutex<UnknownBitsScan> = Mutex::new(UnknownBitsScan::new());
     SCAN.lock()
         .unwrap_or_else(|e| e.into_inner())
-        .active_bits(query, network)
+        .active_bits(query)
         .into_iter()
         .map(unknown_rules_warning)
         .collect()

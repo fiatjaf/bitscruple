@@ -502,9 +502,7 @@ impl Session {
         let template_id = self.templates.last_id;
         // sv2-spec 07 §7.3: a template on a new prev hash is future, then activated.
         let new_prev = self.templates.current_prev != Some(t.prev_hash);
-        // §7.4: nBits comes once per prev hash. On min-difficulty networks the
-        // build's bits follow the clock; a solution on this template is hashed
-        // with the bits the client was sent.
+        // §7.4: nBits comes once per prev hash.
         if let Some((n_bits, target)) = self.templates.sent_bits.filter(|_| !new_prev) {
             t.n_bits = n_bits;
             t.target = target;
@@ -582,29 +580,26 @@ impl Session {
             bits: CompactTarget::from_consensus(r.t.n_bits),
             nonce: m.nonce,
         };
-        if !rbitcoin_consensus::sidechain::headers_pow_ok(&[header]) {
+        if !rbitcoin_consensus::headers_pow_ok(&self.chain.params, &[header]) {
             rbitcoin_log::info!(
                 "sv2: SubmitSolution {} misses the template target",
                 header.block_hash()
             );
             return Ok(());
         }
-        // nBits was pinned when this prev hash was sent. A timestamp past the
-        // min-difficulty gap needs the pow-limit bits instead, and rewriting
-        // them would change the hash the miner found.
+        // A template that is no longer on its parent expects other bits.
         let bits_chain = Arc::clone(&self.chain);
         let prev = header.prev_blockhash;
-        let stamp = header.time;
         let pinned = header.bits;
         let other_bits = tokio::task::spawn_blocking(move || {
             let _g = BlockingRegion::enter();
-            submit_timestamp_needs_other_bits(&bits_chain, prev, stamp, pinned)
+            submit_needs_other_bits(&bits_chain, prev, pinned)
         })
         .await
         .map_err(io::Error::other)?;
         if other_bits {
             rbitcoin_log::info!(
-                "sv2: SubmitSolution {} timestamp needs different bits; dropping",
+                "sv2: SubmitSolution {} needs different bits; dropping",
                 header.block_hash()
             );
             return Ok(());
@@ -638,14 +633,9 @@ impl Session {
     }
 }
 
-/// `true` when `header_time` at `prev`'s child expects compact bits other
-/// than the ones pinned on the template.
-fn submit_timestamp_needs_other_bits(
-    chain: &ChainHub,
-    prev: BlockHash,
-    header_time: u32,
-    pinned: CompactTarget,
-) -> bool {
+/// `true` when `prev`'s child expects compact bits other than the ones
+/// pinned on the template.
+fn submit_needs_other_bits(chain: &ChainHub, prev: BlockHash, pinned: CompactTarget) -> bool {
     let Ok(Some(parent)) = chain.query.height_of_hash(&prev.to_byte_array()) else {
         return false;
     };
@@ -656,7 +646,6 @@ fn submit_timestamp_needs_other_bits(
         chain.query.as_ref(),
         &chain.params,
         rbitcoin_primitives::Height(next),
-        header_time,
     ) else {
         return false;
     };
