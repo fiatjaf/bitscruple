@@ -569,17 +569,6 @@ pub fn gbt_template(ctx: &RpcContext) -> Result<Value, Value> {
     })
 }
 
-/// Build a block template directly from the node's chain and mempool hubs
-/// (Esplora internal block-template route without constructing an `RpcContext`).
-pub fn gbt_template_from_hub(
-    chain: &rbitcoin_net::ChainHub,
-    mempool: &rbitcoin_net::MempoolHub,
-    blocksonly: bool,
-) -> Result<Value, Value> {
-    let warnings = || rbitcoin_net::versionbit_warning_strings(chain.query.as_ref());
-    gbt_template_inner(&chain.query, chain, mempool, blocksonly, warnings)
-}
-
 /// A per-template position index trades one hash table entry per selected
 /// transaction for a single lookup per input when rendering `depends`.
 fn gbt_render(

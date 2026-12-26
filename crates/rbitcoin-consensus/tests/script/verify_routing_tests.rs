@@ -623,7 +623,7 @@ fn p2pkh_fast_path_matches_interpreter_including_hash_collision() {
 }
 
 /// A job is refused when it is built, not when it runs: a prevout list that
-/// is not one per input (finding 028), and a wire slot past the parent's
+/// is not one per input, and a wire slot past the parent's
 /// output count.
 #[test]
 fn script_job_build_rejects_unusable_prevouts() {

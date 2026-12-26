@@ -1,8 +1,7 @@
-use rbitcoin_primitives::{write_uleb128, Fk};
+use rbitcoin_primitives::Fk;
 use rbitcoin_store::file::FILE_HEADER_LEN;
 use rbitcoin_store::tx_table::{
-    class_a_skew_apply_truncate, decode_body_meta_v17, ClassASkewStems, OutputRecord, TxRecord,
-    BODY_META_V17_LAYOUT17, BODY_META_V17_LOCKTIME_ZERO, BODY_META_V17_VER_1,
+    class_a_skew_apply_truncate, ClassASkewStems, OutputRecord, TxRecord,
 };
 use rbitcoin_store::{IdxBodyJob, StoreError};
 
@@ -47,12 +46,6 @@ fn pending_inserts_report_empty_and_the_latest_fk() {
     assert_eq!(q.queued_fk(&[3u8; 32]), None);
 }
 
-fn v17_input_count(nin: u64) -> Vec<u8> {
-    let mut buf = vec![BODY_META_V17_LAYOUT17 | BODY_META_V17_VER_1 | BODY_META_V17_LOCKTIME_ZERO];
-    write_uleb128(&mut buf, nin);
-    buf
-}
-
 /// A 16-bit head has 65536 slots. With no segment, the first unsynced create
 /// is 1, and the pending insert list is not full.
 #[test]
@@ -69,9 +62,9 @@ fn tiny_head_reports_slots_unsynced_fk_and_an_open_pending_list() {
 
 /// One create leaves a witness input and a txstat row. Clear drops the
 /// witness. A fill does not replace a range the job already holds. Skew to
-/// zero drops the txstat row. Input count 2^32−1 decodes; one past that does not.
+/// zero drops the txstat row.
 #[test]
-fn witness_clear_fill_and_v17_input_count_follow_the_create() {
+fn witness_clear_and_fill_follow_the_create() {
     let dir = tempfile_dir("witness-clear");
     let t = create_tiny(&dir);
     let fks = t.put_full_batch_indexed(&[one_tx(1)], true).unwrap();
@@ -101,10 +94,6 @@ fn witness_clear_fill_and_v17_input_count_follow_the_create() {
     let header = FILE_HEADER_LEN as u64;
     class_a_skew_apply_truncate(&stems, 0, 0, header, header, header, false).unwrap();
     assert_eq!(t.txstat.count(), 0);
-
-    let ok = decode_body_meta_v17(&v17_input_count(u64::from(u32::MAX))).unwrap();
-    assert_eq!(ok.0.input_count, u32::MAX);
-    assert!(decode_body_meta_v17(&v17_input_count(u64::from(u32::MAX) + 1)).is_err());
 }
 
 fn table_with_one(

@@ -19,186 +19,44 @@ transit per peer; a 16 MiB payload cap stops one peer holding 64 large bodies.
 
 ## Build
 
-Portable **static musl** binary (runs on ordinary Linux without Nix):
+The scruple crate is a path dependency, so its repository has to sit next to
+this one, as `../scruple`:
 
 ```bash
-nix build .#rbitcoin-musl
-mkdir -p target/release
-install -m 755 result/bin/rbitcoin-node result/bin/rbitcoin-cli target/release/
+cargo build --release -p rbitcoin-node -p rbitcoin-cli
 ./target/release/rbitcoin-node --help
 ```
 
-Do not use `cargo build --release` under `nix-shell` for the operator binary.
-It produces a Nix-glibc dynamic link that fails outside the store. Release on
-Linux is always musl static. Compiling the tree as a contributor (rustup, no
-Nix, macOS/Windows): [`CONTRIBUTING.md`](../../CONTRIBUTING.md). See
-[`docs/reproducible-builds.md`](../../docs/reproducible-builds.md).
-
-### NixOS service
-
-The flake exports `nixosModules.default` and `nixosModules.rbitcoin`. Import
-either module into a NixOS configuration:
-
-```nix
-{
-  inputs.rbitcoin.url = "github:rbitcoin-org/rbitcoin";
-
-  outputs =
-    {
-      nixpkgs,
-      rbitcoin,
-      ...
-    }:
-    {
-      nixosConfigurations.example = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
-        modules = [
-          rbitcoin.nixosModules.default
-          {
-            services.rbitcoin = {
-              enable = true;
-              dataDir = "/var/lib/rbitcoin-mainnet";
-            };
-          }
-        ];
-      };
-    };
-}
-```
-
-The service defaults to mainnet, uses the flake's static musl operator package,
-and leaves the firewall closed. It creates the configured data directory for
-the `rbitcoin` service account without changing ownership below that directory.
-Importing the module does not replace or overlay the NixOS system's `nixpkgs`.
-
-Use the store-native glibc build instead when wanted:
-
-```nix
-({ pkgs, ... }: {
-  services.rbitcoin.package =
-    rbitcoin.packages.${pkgs.stdenv.hostPlatform.system}.rbitcoin-glibc;
-})
-```
-
-This selects the glibc build from rbitcoin's pinned `nixpkgs`; it does not
-rebuild the package against the NixOS system's `nixpkgs`.
-
-RPC, Electrum, and Esplora listeners are disabled by default. Their module
-options bind to loopback unless changed. Enabling Electrum or Esplora also
-enables the required scripthash index.
-
-`p2p.openFirewall`, `electrum.openFirewall`, and `esplora.openFirewall` are
-separate opt-ins. `p2p.openFirewall` does not open a `v1` `netPermissionBind`
-port. Open that port on the interface with
-`networking.firewall.interfaces.<name>.allowedTCPPorts`.
-
-JSON-RPC has no firewall option; expose it only through an explicitly managed
-firewall or tunnel.
-
-`health.enable` binds `--health-listen` (default `127.0.0.1:9332`) for
-`/healthz`, `/readyz`, and `/progress`. `metrics` adds `--metrics` on that
-listener and, when `services.prometheus.enable` is set, a scrape job for the
-health address. Leave `health.openFirewall` off: the listener is
-unauthenticated.
-
-The default module is a validating listener. `services.rbitcoin.trustPeer`
-is the one-peer option (`docs/operator/operations.md`).
+### TLS
 
 The daemon does not terminate TLS. Keep its application listeners on loopback
-and compose them with a proxy. This example serves Esplora and RPC over HTTPS,
-and Electrum as TLS-wrapped TCP on port 50002, using one ACME certificate:
+and put a proxy in front. With nginx, Esplora and RPC go over HTTPS and
+Electrum is TLS-wrapped TCP on port 50002:
 
-```nix
-{
-  services.rbitcoin = {
-    rpc.enable = true;
-    electrum.enable = true;
-    esplora.enable = true;
-  };
-
-  security.acme = {
-    acceptTerms = true;
-    defaults.email = "operator@example.com";
-  };
-
-  services.nginx = {
-    enable = true;
-    recommendedProxySettings = true;
-    virtualHosts."node.example.com" = {
-      enableACME = true;
-      forceSSL = true;
-      locations."/" = {
-        proxyPass = "http://127.0.0.1:3000";
-      };
-      locations."/rpc/".proxyPass = "http://127.0.0.1:8332/";
-    };
-    streamConfig = ''
-      server {
-        listen 50002 ssl;
-        proxy_pass 127.0.0.1:50001;
-        ssl_certificate /var/lib/acme/node.example.com/fullchain.pem;
-        ssl_certificate_key /var/lib/acme/node.example.com/key.pem;
-      }
-    '';
-  };
-
-  networking.firewall.allowedTCPPorts = [ 80 443 50002 ];
+```nginx
+http {
+  server {
+    listen 443 ssl;
+    server_name node.example.com;
+    ssl_certificate /etc/ssl/node.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/node.example.com/key.pem;
+    location / { proxy_pass http://127.0.0.1:3000; }
+    location /rpc/ { proxy_pass http://127.0.0.1:8332/; }
+  }
+}
+stream {
+  server {
+    listen 50002 ssl;
+    proxy_pass 127.0.0.1:50001;
+    ssl_certificate /etc/ssl/node.example.com/fullchain.pem;
+    ssl_certificate_key /etc/ssl/node.example.com/key.pem;
+  }
 }
 ```
 
-Replace the hostname and email, then apply authentication and network policy to
-RPC for your deployment. nginx `virtualHosts` proxy HTTP; `streamConfig`
-proxies the Electrum TCP protocol.
+Apply authentication and network policy to RPC for your deployment.
 
-Use `coldDataDir` to place the append-only store (`seqsigwit`, `txstat`,
-`input`, and the block-filter and tweak indexes) on another volume. The service
-creates the directory but does not mount or size the volume. Set `datadirHdd`
-when the main datadir is spinning rust. Use `environment` for documented
-advanced `RBITCOIN_*` settings.
-
-The module options cover the operator flags in [`operations.md`](operations.md).
-A null number omits the flag and leaves the node default. A bool that defaults
-on passes `=0` when set false (`proxyRandomize`, `mempool.persist`,
-`mempool.prefillCompact`, `netPermissionRelay`). `p2p.maxInbound` defaults to
-200 and omits `--max-inbound` at that value.
-
-`electrum.hiddenService` and `esplora.hiddenService` (and their `i2p` twins)
-default off and pass only the positive flag. An onion flag with `tor.control`
-unset enables `services.tor`, opens `127.0.0.1:9051`, and writes a
-group-readable `/run/tor/control.authcookie`. An explicit `tor.control` is left
-to the operator's daemon.
-
-`rpc.unixSocket` passes `--rpc` for `{dataDir}/rpc.sock` without TCP. `extraArgs`
-remains for `--conf`, test knobs (`--smoke`, `--max-run-secs`), and the two secrets that
-stay off the unit (`--tor-control-password`, `--sv2-tp-authority-sec`; use
-`tor.controlCookie` and `sv2.tp.authoritySecretFile`). `extraArgs` is appended
-last.
-
-**GitHub Release** (`v*.*.*` tags) is the operator snapshot: Linux musl
-(x86_64 and aarch64) + Windows CRT-static PE + Darwin aarch64 binaries +
-SHA256SUMS, and the [container image](#container-image). Cut, merge,
-tag, and `vX.Y.x` / `.99` follow-up: [`docs/releases.md`](../../docs/releases.md).
-
-```bash
-./scripts/release-post.sh --dry-run   # after the ship version is on the branch
-./scripts/release.sh --dry-run
-```
-
-Retry from Actions → **release** → Run workflow (artifacts only, no tag). PR
-`ci` **windows** / **macos** jobs run `./scripts/ci-os-smoke.sh` (native store
-IO, mmap sealed fuse, a few-block query confirm, `--smoke`); they do not upload
-binaries. Local Linux `target/release/` install is still
-`nix build .#rbitcoin-musl` on a clean master tree. Windows IoRing is not
-supported. Darwin/Windows are not Nix packages — see
-[`docs/reproducible-builds.md`](../reproducible-builds.md).
-
-**Darwin Gatekeeper:** the Darwin binaries are ad-hoc signed (`codesign -s -`), not
-notarized. If Finder or a browser sets quarantine and the binary is killed
-on launch:
-
-```bash
-xattr -d com.apple.quarantine rbitcoin-node rbitcoin-cli
-```
+### Files
 
 **Windows store files** are opened `FILE_FLAG_OVERLAPPED` (IOCP). Header
 create/open/grow use positional `ReadFile`/`WriteFile` +
@@ -209,63 +67,11 @@ Default `--datadir` is cwd-relative `datadir` via
 `PathBuf::from(".").join("datadir")` (`./datadir` on Unix, `.\datadir` on
 Windows).
 
-### Container image
-
-Each `v*.*.*` tag publishes `ghcr.io/rbitcoin-org/rbitcoin` for
-`linux/amd64` and `linux/arm64`, and Docker Hub `reardencode/rbitcoin` once
-the maintainers enable it ([`releases.md`](../releases.md)). The image is
-the Release musl binaries on `FROM scratch`: no shell, no libc, no base
-image. Tags are `X.Y.Z`, `X.Y` (newest patch on that line), and `latest`
-(newest release). A patch on an older line does not move `latest`.
-
-Each night the master tip is also published to the same registries as
-`nightly` and `nightly-YYYYMMDD` (UTC date). A nightly is not a release:
-it skips the release gates, and it can migrate the datadir to a schema an
-older binary refuses ([schema upgrade](./storage.md#schema-upgrade)). The
-dated tag is the last nightly published that day; a second one that day
-replaces it. To hold one build, pin its digest
-(`ghcr.io/rbitcoin-org/rbitcoin@sha256:…`).
-
-```bash
-docker volume create rbitcoin
-docker run -d --name rbitcoin --stop-timeout 300 \
-  -v rbitcoin:/data -p 8333:8333 \
-  ghcr.io/rbitcoin-org/rbitcoin:X.Y.Z \
-  --listen 0.0.0.0:8333 --rpc-listen 127.0.0.1:8332
-docker logs -f rbitcoin
-docker exec rbitcoin rbitcoin-cli getblockchaininfo
-```
-
-- **Datadir.** The image runs as uid 10001 in `/data`, so the default
-  `./datadir` is `/data/datadir`, and `docker exec … rbitcoin-cli` finds the
-  RPC token with no `--datadir`. A new named volume takes that ownership. A
-  bind mount must be writable by 10001 (`chown -R 10001:10001 /srv/rbitcoin`).
-- **Arguments** after the image name go to `rbitcoin-node` unchanged.
-  Network, indexes, and listeners are the same flags as anywhere else.
-- **Stop.** The node flushes the store on SIGTERM. Docker's default stop
-  timeout is 10 s. Use `--stop-timeout 300` (compose:
-  `stop_grace_period: 5m`), the same budget as the NixOS unit.
-- **Listeners.** The loopback address inside a container is the
-  container's own. P2P binds `127.0.0.1` when `--listen` is omitted, so
-  inbound peers need `--listen 0.0.0.0:<port>` and the same port published;
-  without it `-p 8333:8333` reaches nothing and the node is outbound-only.
-  RPC, Electrum, Esplora, and health are opt-in. To reach one from the host,
-  bind it to `0.0.0.0` inside and publish it on host loopback only:
-  `--rpc-listen 0.0.0.0:8332 -p 127.0.0.1:8332:8332`. The health listener
-  is unauthenticated; treat it the same way.
-- **Store IO.** Docker's default seccomp profile blocks `io_uring`. The
-  store logs `completion session unavailable` and uses the `pread` fallback
-  ([`io-modality.md`](../io-modality.md)). A seccomp profile that allows the
-  `io_uring_*` syscalls restores it. Do not run `seccomp=unconfined`.
-- **Verify** the image binaries against the Release checksums:
-  [`reproducible-builds.md`](../reproducible-builds.md).
-
 ### Stop timeout
 
 A stop flushes the store and can take tens of seconds during catch-up
-([`mainnet.md`](mainnet.md)). The NixOS unit allows 5 minutes. A systemd unit
-you write yourself should set the same, because the default is 90 s and a
-kill on timeout is a `kill -9`:
+([`mainnet.md`](mainnet.md)). A systemd unit should allow 5 minutes, because
+the default is 90 s and a kill on timeout is a `kill -9`:
 
 ```ini
 [Service]
@@ -300,19 +106,7 @@ IOWeight=10
 IOSchedulingClass=idle
 ```
 
-Apply it at a planned service restart. The equivalent NixOS override composes
-with the shipped module:
-
-```nix
-{
-  systemd.services.rbitcoin.serviceConfig = {
-    Nice = 19;
-    CPUWeight = 10;
-    IOWeight = 10;
-    IOSchedulingClass = "idle";
-  };
-}
-```
+Apply it at a planned service restart.
 
 These controls cover different layers:
 
@@ -350,7 +144,7 @@ other workloads.
 
 #### Select the block-device I/O scheduler
 
-Identify every physical device that backs `dataDir` and `coldDataDir`. Layered
+Identify every physical device that backs `--datadir` and `--datadir-cold`. Layered
 storage such as LVM, RAID, dm-crypt, or multi-device filesystems may involve
 more than the mount's immediate block device:
 
@@ -394,16 +188,7 @@ ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", \
 
 Check the property first with
 `udevadm info --query=property --name=/dev/nvme0n1`. Use another stable property
-such as `ID_SERIAL` if the device exports no `ID_WWN`. NixOS can persist the
-same exact-device rule:
-
-```nix
-{
-  services.udev.extraRules = ''
-    ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ENV{ID_WWN}=="<device-WWN>", ATTR{queue/scheduler}="mq-deadline"
-  '';
-}
-```
+such as `ID_SERIAL` if the device exports no `ID_WWN`.
 
 Re-check `/sys/block/<device>/queue/scheduler` after reboot. See the kernel
 documentation for [block I/O priorities](https://docs.kernel.org/block/ioprio.html),
@@ -413,5 +198,4 @@ plus systemd's
 [`systemd.exec`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 and
 [`systemd.resource-control`](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html)
-manuals for the enforcement boundaries. The shipped `nixosModules` unit does
-not apply these settings.
+manuals for the enforcement boundaries.

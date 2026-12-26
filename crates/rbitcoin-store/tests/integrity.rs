@@ -709,8 +709,8 @@ fn on_disk_hwm(path: &std::path::Path) -> u64 {
     u64::from_le_bytes(buf)
 }
 
-/// A delta commit syncs Class A and names its creates, so open keeps them. An
-/// older binary's datadir has no sync mark: open cuts a create no block range
+/// A delta commit syncs Class A and names its creates, so open keeps them. With no
+/// sync mark, open cuts a create no block range
 /// names, though a committed delta spend of its output, by a spender still on
 /// the chain, may remain. The delta is clipped to the cut `spent.body` end,
 /// so the next create at the same offsets reads unspent.
@@ -977,7 +977,7 @@ fn loc_cut_across_a_window_below_a_sealed_tip_refuses() {
         rbitcoin_store::file::FILE_HEADER_LEN as u64 + 1023 * rbitcoin_store::create_loc::SLOT;
     write_hwm(&dir.join("create.loc"), short);
 
-    // Height 1 names creates 1024 and 1025: only an older binary cuts them.
+    // Height 1 names creates 1024 and 1025: only lost writes cut them.
     assert_refuses_committed_cut(&dir, 0);
 }
 

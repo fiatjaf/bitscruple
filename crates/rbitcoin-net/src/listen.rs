@@ -1,4 +1,4 @@
-//! TCP listen sockets for every server (P2P, RPC, Electrum, Esplora, health, SV2).
+//! TCP listen sockets for every server (P2P, RPC, Electrum, Esplora, health).
 
 use std::io;
 use std::net::{Ipv6Addr, SocketAddr};

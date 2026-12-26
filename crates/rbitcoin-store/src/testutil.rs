@@ -255,6 +255,42 @@ pub fn create_tiny_with_spend_policy(dir: &Path, policy: crate::spend_delta::Pol
         .expect("create tiny store")
 }
 
+/// Close `t`, fill its `spent.body` out to the published end, and commit every
+/// whole page that holds a slot as one a fold wrote.
+pub fn fold_spent_body(dir: &Path, t: crate::tx_table::TxTable) {
+    use crate::spend_delta::{SpendPageLog, SpentBody, SPEND_DELTA_DIR};
+    use crate::StoreError;
+    struct Body(Vec<u8>);
+    impl SpentBody for Body {
+        fn published_len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read(&self, abs: u64, buf: &mut [u8]) -> Result<(), StoreError> {
+            buf.copy_from_slice(&self.0[abs as usize..][..buf.len()]);
+            Ok(())
+        }
+        fn write(&mut self, _abs: u64, _bytes: &[u8]) -> Result<(), StoreError> {
+            Err(StoreError::Corrupt("the planted body is read-only"))
+        }
+        fn sync(&mut self) -> Result<(), StoreError> {
+            Ok(())
+        }
+    }
+    let end = t.spent.body_published_len() as usize;
+    drop(t);
+    let path = dir.join("spent.body");
+    let mut bytes = std::fs::read(&path).expect("read spent.body");
+    if bytes.len() < end {
+        bytes.resize(end, 0);
+        std::fs::write(&path, &bytes).expect("fill spent.body");
+    }
+    bytes.truncate(end);
+    std::fs::remove_dir_all(dir.join(SPEND_DELTA_DIR)).expect("remove spent.delta");
+    SpendPageLog::create(dir)
+        .and_then(|log| log.mark_body_folded(&Body(bytes)))
+        .expect("commit the folded pages");
+}
+
 /// Zero the slot pages of every unsealed `tx.head` segment under `root`,
 /// keeping each file's length, its trailing layout footer, and the synced
 /// `meta`. A power loss leaves this when `meta` was synced after an insert

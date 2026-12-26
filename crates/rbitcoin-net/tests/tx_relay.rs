@@ -1955,11 +1955,12 @@ fn open_reads_each_confirmed_parent_once_for_its_spent_outputs() {
 }
 
 #[test]
-fn open_recomputes_unknown_sigops_and_drops_unresolvable() {
+fn recheck_recomputes_sigops_and_drops_unresolvable() {
     let (_store, q, cbs) = pad_cbs(12);
     let spk = op_true_script();
-    // Unknown sigop cost (schema-2 migrate): open recomputes it from
-    // chain coins and drops the entry whose input is not a coin.
+    // The startup recheck recomputes a stored sigop cost from chain coins
+    // and never offers the entry whose input is not a coin. The purge at
+    // tip entry drops that one.
     let mp = tmp();
     // OP_CHECKSIG output: one legacy sigop, cost 4.
     let ok = spend_true(cbs[0], 1_000, ScriptBuf::from_bytes(vec![0xac]));
@@ -1982,6 +1983,8 @@ fn open_recomputes_unknown_sigops_and_drops_unresolvable() {
         .map(|(_, s)| (s.txid, s.sigop_cost))
         .collect();
     assert_eq!(picked, vec![(ok.compute_txid(), 4)]);
+    hub.purge_confirmed_on_chain();
+    assert!(hub.contains(&ok.compute_txid()));
     assert!(
         !hub.contains(&gone.compute_txid()),
         "unresolvable input evicted"

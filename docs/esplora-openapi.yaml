@@ -346,21 +346,6 @@ paths:
         "200": { $ref: "#/components/responses/TxList" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
-  /block-template:
-    get:
-      tags: [blocks]
-      summary: getblocktemplate JSON (opt-in)
-      description: Only with `--esplora-block-template`; otherwise 404. Same JSON as RPC `getblocktemplate {"rules":["segwit"]}`. `Cache-Control no-store`; cached for 15 s.
-      responses:
-        "200":
-          description: Block template
-          headers: { X-Bitcoin-Chain-Tip: { $ref: "#/components/headers/ChainTip" }, X-Bitcoin-Chain-Tip-Height: { $ref: "#/components/headers/ChainTipHeight" }, X-Powered-By: { $ref: "#/components/headers/PoweredBy" } }
-          content:
-            application/json:
-              schema: { type: object }
-        "404": { $ref: "#/components/responses/NotFound" }
-        "503": { $ref: "#/components/responses/Unavailable" }
-
   /tx/{txid}:
     get:
       tags: [transactions]
@@ -861,7 +846,7 @@ paths:
     get:
       tags: [mempool]
       summary: All mempool txids
-      description: Shared per `mempool_sequence` and bounded with `/block-template` by a 64 MiB reply-byte budget; answers 503 if the budget stays spent for 30 s.
+      description: Shared per `mempool_sequence` and bounded by a 64 MiB reply-byte budget; answers 503 if the budget stays spent for 30 s.
       responses:
         "200":
           description: Txids

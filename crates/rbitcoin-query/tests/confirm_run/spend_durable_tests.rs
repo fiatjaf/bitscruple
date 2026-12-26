@@ -766,7 +766,7 @@ fn input_body_off(q: &Query, spend_fk: rbitcoin_primitives::Fk) -> u64 {
 }
 
 /// The input locator fell back below the sealed spend block. The barrier
-/// syncs it before the seal, so only an older binary leaves this image:
+/// syncs it before the seal, so only lost writes leave this image:
 /// open refuses and asks for a reindex rather than free the spend's number.
 #[test]
 fn short_input_hwm_below_the_sealed_tip_refuses() {

@@ -1,6 +1,0 @@
-crates/rbitcoin-consensus/src/id_map.rs	1
-crates/rbitcoin-ibd/src/ibd/state.rs	1
-crates/rbitcoin-net/src/peers.rs	2
-crates/rbitcoin-query/src/testutil.rs	3
-crates/rbitcoin-store/src/bdz.rs	3
-crates/rbitcoin-store/src/store_secret.rs	1

@@ -733,7 +733,7 @@ fn clean_datadir_without_the_synced_mark_opens_whole() {
     assert!(q.sh_is_tip_ready());
 }
 
-/// An older binary's backfill named a create whose block range never
+/// A backfill named a create whose block range never
 /// committed, then the process died. That datadir has no `class_a.synced`,
 /// so open cuts the create while `include_hwm` still names it. The index is
 /// past the archive: the next finalize deletes it and recollects from Class
@@ -809,7 +809,7 @@ fn index_past_the_archive_is_dropped_with_the_index_off() {
 }
 
 /// Collect the unsorted keys, and with `posts` the postings, through the
-/// whole archive, then reopen as after an older binary: no synced mark, so
+/// whole archive, then reopen with no synced mark, so
 /// open cuts every create no block range committed.
 fn collect_then_reopen_without_the_synced_mark(q: Query, posts: bool) -> Query {
     use rbitcoin_store::scripthash_materialize as sm;
@@ -829,7 +829,7 @@ fn collect_then_reopen_without_the_synced_mark(q: Query, posts: bool) -> Query {
     Query::open_or_create_tiny(&path).unwrap()
 }
 
-/// An older binary collected keys through a create no block range named, then
+/// A run collected keys through a create no block range named, then
 /// stopped before the pack. Open cuts that create and the next block reuses
 /// its number. Start must drop the collect before Direct catchup appends:
 /// resuming it would skip the new create, and its confirmed output would
@@ -875,7 +875,7 @@ fn collect_past_the_archive_is_recollected() {
     assert!(q.scripthash_history(&cut).unwrap_or_default().is_empty());
 }
 
-/// Collect marks an older binary left past the archive must not reach
+/// Collect marks left past the archive must not reach
 /// `include_hwm` or SEAL on the next finalize.
 #[test]
 fn collect_marks_past_the_archive_do_not_publish() {

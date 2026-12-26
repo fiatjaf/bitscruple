@@ -54,8 +54,6 @@ pub const POST_DONE_NAME: &str = "DONE.post";
 pub const KEYS_DONE_MAGIC: &[u8; 8] = b"SHKEYS02";
 #[doc(hidden)]
 pub const POST_DONE_MAGIC: &[u8; 8] = b"SHPOST02";
-#[doc(hidden)]
-pub const LEGACY_DONE_NAME: &str = "DONE";
 
 #[doc(hidden)]
 pub const KEY16_LEN: usize = SH_HEAD_KEY_LEN;
@@ -68,9 +66,11 @@ pub const KEYS_SPILL_HDR: usize = 16;
 #[doc(hidden)]
 pub const KEYS_COLLECT_BYTES_PER_KEY: u64 = 64;
 #[doc(hidden)]
-pub const INDEX_REFUSE_KEYS_LEFTOVER: &str = "scripthash unsorted keys leftover from an older extract; wipe store/scripthash.unsorted and rematerialize";
+pub const INDEX_REFUSE_KEYS_LEFTOVER: &str =
+    "scripthash unsorted keys spill unreadable; wipe store/scripthash.unsorted and rematerialize";
 #[doc(hidden)]
-pub const INDEX_REFUSE_POST_LEFTOVER: &str = "scripthash unsorted post leftover from an older extract; wipe store/scripthash.unsorted and rematerialize";
+pub const INDEX_REFUSE_POST_LEFTOVER: &str =
+    "scripthash unsorted post spill unreadable; wipe store/scripthash.unsorted and rematerialize";
 /// Inner loc/body batch inside a static worker fk span.
 pub const CLASS_A_CHUNK_FKS: u64 = 1 << 16;
 /// One posts-body codec. Anything else is leftover (refuse, do not open).
@@ -166,10 +166,6 @@ pub fn check_cancel(cancel: Option<&AtomicBool>, what: &'static str) -> Result<(
 
 pub fn unsorted_shard_dir(store_dir: &Path) -> PathBuf {
     store_dir.join(UNSORTED_SHARD_DIR)
-}
-
-pub fn unsorted_shard_path(dir: &Path, shard: usize) -> PathBuf {
-    dir.join(format!("{shard:02x}"))
 }
 
 pub fn unsorted_keys_path(dir: &Path, shard: usize) -> PathBuf {
@@ -345,28 +341,6 @@ pub fn unsorted_marks_last_fk(dir: &Path, n_shards: usize) -> u64 {
     .map(|d| d.last_fk)
     .max()
     .unwrap_or(0)
-}
-
-#[doc(hidden)]
-pub fn leftover_legacy_unsorted(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    if dir.join(LEGACY_DONE_NAME).is_file() {
-        return true;
-    }
-    for i in 0..256 {
-        if unsorted_shard_path(dir, i).is_file() {
-            return true;
-        }
-        if unsorted_keys_path(dir, i).is_file() {
-            return true;
-        }
-        if unsorted_post_path(dir, i).is_file() {
-            return true;
-        }
-    }
-    false
 }
 
 #[doc(hidden)]
@@ -1567,11 +1541,6 @@ pub fn collect_unsorted_covering_txs(
     let last = txs.settled_count();
     // `DONE.keys` names creates through `last`; they reach the device first.
     txs.sync_class_a_named(last)?;
-    if leftover_legacy_unsorted(dir)
-        && read_phase_done(dir, KEYS_DONE_NAME, KEYS_DONE_MAGIC, n_shards).is_none()
-    {
-        clear_unsorted_shard_dir(dir);
-    }
     let done = read_phase_done(dir, KEYS_DONE_NAME, KEYS_DONE_MAGIC, n_shards);
     let keys_present = any_unsorted_keys(dir, n_shards);
     let action = plan_unsorted_collect(

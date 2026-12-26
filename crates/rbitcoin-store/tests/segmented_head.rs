@@ -81,7 +81,7 @@ fn old_segment_without_the_mlt_bit_loads_an_empty_map() {
 }
 
 #[test]
-fn sealed_segment_missing_mlt_is_corrupt_not_a_refuse() {
+fn sealed_segment_missing_mlt_is_corrupt() {
     let dir = tmp("seghead");
     let layout = HeadLayout::new(8).unwrap();
     let h = SegmentedTxHead::create(&dir, layout).unwrap();
@@ -93,13 +93,8 @@ fn sealed_segment_missing_mlt_is_corrupt_not_a_refuse() {
     std::fs::remove_file(rbitcoin_store::tx_head_mphf::mlt_path(&base)).unwrap();
     drop(h);
     match SegmentedTxHead::open(&dir) {
-        Err(e) => {
-            assert!(!is_index_open_refuse(&e), "{e}");
-            match e {
-                StoreError::Corrupt(m) => assert!(m.contains("mlt"), "{m}"),
-                other => panic!("{other}"),
-            }
-        }
+        Err(StoreError::Corrupt(m)) => assert!(m.contains("mlt"), "{m}"),
+        Err(other) => panic!("{other}"),
         Ok(_) => panic!("a sealed segment with the bit and no .mlt opened"),
     }
 }
@@ -110,46 +105,6 @@ fn probe_candidates_batch_empty_is_empty() {
     let layout = HeadLayout::new(10).unwrap();
     let h = SegmentedTxHead::create(&dir, layout).unwrap();
     assert!(h.probe_candidates_batch(&[]).unwrap().is_empty());
-}
-
-#[test]
-fn refuses_flat_head_layout_on_open() {
-    let dir = tmp("seghead");
-    let layout = HeadLayout::new(10).unwrap();
-    {
-        let h = SegmentedTxHead::create(&dir, layout).unwrap();
-        let mut entries = Vec::new();
-        for i in 0..50u64 {
-            entries.push((mixed(i + 1), Fk(i + 1)));
-        }
-        h.insert_many(&mut entries).unwrap();
-        h.flush().unwrap();
-    }
-    assert!(dir.join("tx.head").join("meta").is_file());
-    // Flatten to legacy flat paths.
-    let root = dir.join("tx.head");
-    std::fs::rename(root.join("meta"), dir.join("tx.head.meta")).unwrap();
-    for ent in std::fs::read_dir(&root).unwrap().flatten() {
-        let name = ent.file_name();
-        let s = name.to_string_lossy();
-        if s == "meta" || s == "meta.tmp" {
-            continue;
-        }
-        let dst = dir.join(format!("tx.head.{s}"));
-        std::fs::rename(ent.path(), &dst).unwrap();
-    }
-    assert!(dir.join("tx.head.meta").is_file());
-    assert!(!dir.join("tx.head").join("meta").exists());
-
-    match SegmentedTxHead::open(&dir) {
-        Err(StoreError::Corrupt(m)) => {
-            assert_eq!(m, INDEX_REFUSE_FLAT_HEAD);
-            assert!(m.contains("Class A kept"), "{m}");
-        }
-        Ok(_) => panic!("flat tx.head.meta must refuse open"),
-        Err(other) => panic!("expected INDEX_REFUSE_FLAT_HEAD, got {other}"),
-    }
-    assert!(dir.join("tx.head.meta").is_file());
 }
 
 /// Class A can hold bodies the head never gets (a write that appends and
@@ -373,7 +328,6 @@ fn seal_mphf_one_candidate_bip30_unlinks_oa() {
     let sealed = dir.join("tx.head").join("000000");
     assert!(!sealed.is_file(), "sealed OA file must be unlinked");
     assert!(rbitcoin_store::tx_head_mphf::TxHeadMphf::exists(&sealed));
-    assert!(!rbitcoin_store::tx_head_mphf::rel_path(&sealed).is_file());
     assert_eq!(
         &std::fs::read(rbitcoin_store::tx_head_mphf::mphf_path(&sealed)).unwrap()[0..4],
         b"BDZ2"
@@ -588,9 +542,9 @@ fn open_discards_leftover_oa_for_sealed_segment() {
     assert!(cands.iter().any(|f| f.0 == 1), "cands={cands:?}");
 }
 
-/// One seal pad, then a v1 fuse file written the way seal names `.fuse8`.
+/// One seal pad, then a fuse file of another version.
 #[test]
-fn v1_fuse_and_mono_head_refuse_open() {
+fn other_fuse_version_refuses_open_and_count_only_roll() {
     let dir = tmp("seghead");
     let layout = HeadLayout::new(10).unwrap();
     // 0.8 * 1024 = 819 → seal at 820.
@@ -609,7 +563,7 @@ fn v1_fuse_and_mono_head_refuse_open() {
         );
     }
 
-    // Same pad: leftover v1 fuse refuses open.
+    // Same pad: a version 1 fuse refuses open.
     let fuse_path = dir.join("tx.head").join("000000.fuse8");
     let mut raw = Vec::from(*b"BF8R");
     raw.extend_from_slice(&1u32.to_le_bytes());
@@ -617,15 +571,13 @@ fn v1_fuse_and_mono_head_refuse_open() {
     std::fs::write(&fuse_path, &raw).unwrap();
     match SegmentedTxHead::open(&dir) {
         Err(StoreError::Corrupt(m)) => {
-            assert_eq!(m, rbitcoin_store::fuse8_filter::INDEX_REFUSE_FUSE8_V1);
-            assert!(m.contains("wipe store/tx.head"), "{m}");
-            assert!(m.contains("Class A kept"), "{m}");
+            assert_eq!(m, "tx.head fuse version");
         }
         Ok(_) => panic!("v1 fuse must refuse SegmentedTxHead::open"),
-        Err(other) => panic!("expected INDEX_REFUSE_FUSE8_V1, got {other}"),
+        Err(other) => panic!("expected a fuse version refusal, got {other}"),
     }
 
-    // Same suite budget: count-only roll + mono refuse without extra full pads.
+    // Same suite budget: count-only roll without extra full pads.
     let dir_roll = tmp("seghead");
     let layout_roll = HeadLayout::new(8).unwrap();
     let h_roll = SegmentedTxHead::create(&dir_roll, layout_roll).unwrap();
@@ -645,17 +597,7 @@ fn v1_fuse_and_mono_head_refuse_open() {
         .iter()
         .any(|f| f.0 == 220));
 
-    let dir_mono = tmp("seghead");
-    std::fs::write(dir_mono.join("tx.head"), b"legacy").unwrap();
-    let layout_mono = HeadLayout::new(10).unwrap();
-    let err = SegmentedTxHead::create(&dir_mono, layout_mono)
-        .err()
-        .expect("must refuse mono head");
-    let s = format!("{err}");
-    assert!(s.contains("legacy") || s.contains("reindex"), "{s}");
-
     let _ = std::fs::remove_dir_all(&dir_roll);
-    let _ = std::fs::remove_dir_all(&dir_mono);
 }
 
 /// Roll opens the next OA and returns without joining BDZ/fuse. The sealing

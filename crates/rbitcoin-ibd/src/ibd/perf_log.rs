@@ -1293,10 +1293,6 @@ pub struct TipPerfLog {
     pub serve_tx: u64,
     pub serve_avg_us: u64,
     pub serve_max_us: u64,
-    pub sv2_checks: u64,
-    pub sv2_builds: u64,
-    pub sv2_build_avg_us: u64,
-    pub sv2_build_max_us: u64,
 }
 
 /// `tip: perf` body. Compact JSON, `ts` is unix milliseconds.

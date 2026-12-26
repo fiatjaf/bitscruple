@@ -20,7 +20,6 @@ rbitcoin-store = { workspace = true }
 bitcoin = { workspace = true }
 
 [features]
-mutants = []
 # Test-only hooks (`testutil` module). Kept off in release builds.
 testutil = []
 

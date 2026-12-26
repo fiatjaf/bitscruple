@@ -5,7 +5,7 @@ use crate::error::NodeError;
 use crate::health::{run_health, NodeStatus, Phase};
 use bitcoin::consensus::Encodable;
 use rbitcoin_electrum::{run_electrum, ElectrumConfig, ElectrumHandle, TipNotify};
-use rbitcoin_esplora::{run_esplora, BlockTemplateFn, EsploraConfig, EsploraHandle, EsploraListen};
+use rbitcoin_esplora::{run_esplora, EsploraConfig, EsploraHandle, EsploraListen};
 use rbitcoin_ibd::{
     read_platform_rss, read_platform_rss_fast, tip_perf_json, IbdConfig, Peerless, RssCadence,
     TipPerfLog, PEERLESS_REDIAL_CAP,
@@ -20,10 +20,9 @@ use rbitcoin_net::{
 use rbitcoin_primitives::P2P_PORT;
 use rbitcoin_query::connect::ShWritebehind;
 use rbitcoin_query::{spawn_sh_writebehind, Query, SpendSync};
-use rbitcoin_rpc::{gbt_template_from_hub, run_rpc, RpcConfig, RpcHandle};
+use rbitcoin_rpc::{run_rpc, RpcConfig, RpcHandle};
 use rbitcoin_store::durability::Durable as _;
 use rbitcoin_store::StoreError;
-use rbitcoin_sv2::{run_sv2_tp, Sv2TpConfig, Sv2TpHandle};
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -1414,9 +1413,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
         start_esplora_if_ready(
             sh_tip_ready,
             config.listen.esplora.clone(),
-            config
-                .esplora_block_template
-                .then_some(config.mempool.blocksonly),
             config.esplora_max_inflight,
             config.esplora_max_conn_per_source,
             config.wallet_trusted_proxies.clone(),
@@ -1442,15 +1438,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     }
     if let Some(h) = esplora_handles.first() {
         publish_listener_addr(config.datadir.path(), "esplora", h.local_addr);
-    }
-    let sv2_tp = if shutdown.requested() {
-        None
-    } else {
-        shutdown.or_fail(start_sv2_tp(&config, &node.hub).await)
-    };
-    let sv2_stats = sv2_tp.as_ref().map(Sv2TpHandle::stats);
-    if let Some(s) = &sv2_stats {
-        status.attach_sv2(Arc::clone(s));
     }
     let mut i2p_wallet = Vec::new();
     if !shutdown.requested() {
@@ -1579,9 +1566,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                         start_esplora_if_ready(
                             true,
                             config.listen.esplora.clone(),
-                            config
-                                .esplora_block_template
-                                .then_some(config.mempool.blocksonly),
                             config.esplora_max_inflight,
                             config.esplora_max_conn_per_source,
                             config.wallet_trusted_proxies.clone(),
@@ -1714,9 +1698,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                 let (esp_n, esp_us, esp_max) = rbitcoin_esplora::sample_reset_perf();
                 let (el_n, el_us, el_max) = rbitcoin_electrum::sample_reset_perf();
                 let serve = sample_reset_serve_perf();
-                let sv2 = sv2_stats
-                    .as_ref()
-                    .map(|s| (s.fee_checks.take_window().0, s.builds.take_window()));
                 let blks = std::mem::take(&mut window_blocks);
                 if log_enabled(Level::Debug, Category::Tip) {
                     let live = match mempool_blocking(&mempool, MempoolHub::live_count).await {
@@ -1733,9 +1714,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                         .unwrap_or(mp.accept_us);
                     let esp_avg = esp_us.checked_div(esp_n).unwrap_or(0);
                     let el_avg = el_us.checked_div(el_n).unwrap_or(0);
-                    let (sv2_checks, sv2_builds, sv2_build_us, sv2_build_max_us) = sv2
-                        .map(|(checks, (n, us, max))| (checks, n, us, max))
-                        .unwrap_or((0, 0, 0, 0));
                     let line = tip_perf_json(&TipPerfLog {
                         rss: if rss_cadence.deep_due(std::time::Instant::now()) {
                             read_platform_rss()
@@ -1769,10 +1747,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
                         serve_tx: serve.tx_count,
                         serve_avg_us: serve.wall_ns.checked_div(serve.n).unwrap_or(0) / 1_000,
                         serve_max_us: serve.max_ns / 1_000,
-                        sv2_checks,
-                        sv2_builds,
-                        sv2_build_avg_us: sv2_build_us.checked_div(sv2_builds).unwrap_or(0),
-                        sv2_build_max_us,
                     });
                     debug!(Tip, "perf {line}");
                 }
@@ -1886,9 +1860,6 @@ pub async fn run_p2p(config: NodeConfig) -> Result<(), NodeError> {
     }
     for e in esplora_handles {
         e.shutdown().await;
-    }
-    if let Some(h) = sv2_tp {
-        h.shutdown().await;
     }
     if let Some(h) = rpc_handle {
         if h.stop.load(Ordering::SeqCst) {
@@ -3165,8 +3136,6 @@ pub async fn start_electrum_if_ready(
 pub async fn start_esplora_if_ready(
     sh_tip_ready: bool,
     listen: Option<EsploraListen>,
-    // `Some(blocksonly)` turns on `/block-template`. `None` leaves it off.
-    block_template: Option<bool>,
     // Requests in flight across the listener (`--esplora-max-inflight`).
     max_inflight: usize,
     // Connections one source address may hold (`--esplora-max-conn-per-source`).
@@ -3193,18 +3162,6 @@ pub async fn start_esplora_if_ready(
     ecfg.limits.max_connections_per_source = max_conn_per_source;
     ecfg.limits.trusted_proxies = trusted_proxies;
     ecfg.min_drain_rate = min_drain_rate;
-    if let Some(blocksonly) = block_template {
-        let mp = Arc::clone(mempool);
-        let chain = Arc::clone(&hub);
-        ecfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
-            gbt_template_from_hub(&chain, &mp, blocksonly).map_err(|v| {
-                v.get("message")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("block-template")
-                    .to_string()
-            })
-        })));
-    }
     let max_conn = ecfg.limits.max_connections;
     let max_body = ecfg.limits.max_request_bytes;
     let idle_secs = ecfg.limits.idle_timeout.as_secs();
@@ -3222,41 +3179,6 @@ pub async fn start_esplora_if_ready(
         idle_secs
     );
     Ok(vec![h])
-}
-
-pub async fn start_sv2_tp(
-    config: &NodeConfig,
-    hub: &Arc<ChainHub>,
-) -> Result<Option<Sv2TpHandle>, NodeError> {
-    let (Some(listen), Some(authority_secret)) =
-        (config.sv2_tp_listen, config.sv2_tp_authority_sec)
-    else {
-        return Ok(None);
-    };
-    let authority_secret = authority_secret.0;
-    let cfg = Sv2TpConfig {
-        listen,
-        chain: Arc::clone(hub),
-        authority_secret,
-        cert_validity: Duration::from_secs(config.sv2_tp_cert_validity_secs),
-        stale_grace: config.sv2_tp_stale_grace,
-        setup_timeout: rbitcoin_sv2::SETUP_TIMEOUT,
-        idle_timeout: (!config.sv2_tp_idle_timeout.is_zero()).then_some(config.sv2_tp_idle_timeout),
-        write_timeout: rbitcoin_sv2::WRITE_TIMEOUT,
-        fee_delta: config.sv2_tp_fee_delta,
-        template_interval: config.sv2_tp_template_interval,
-        constraints_cooldown: config.sv2_tp_constraints_cooldown,
-        netgroup_sessions: config.sv2_tp_netgroup_sessions,
-    };
-    let h = run_sv2_tp(cfg)
-        .await
-        .map_err(|e| NodeError::Config(format!("sv2 start: {e}")))?;
-    info!(
-        "sv2 TP on {} (authority pubkey {})",
-        h.local_addr,
-        h.authority_key()
-    );
-    Ok(Some(h))
 }
 
 /// Result of post-IBD tip entry: follow/mempool gates vs Electrum SH gate.

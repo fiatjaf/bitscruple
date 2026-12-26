@@ -71,32 +71,6 @@ fn open_rejects_bad_body_size() {
 }
 
 #[test]
-fn open_renames_leftover_spenders_body_to_spent_ovf() {
-    let dir = std::env::temp_dir().join(format!(
-        "rbitcoin-spender-legacy-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    {
-        let t = SpenderTable::create(&dir).unwrap();
-        t.append(Fk(7), 9, Fk::NULL).unwrap();
-        t.flush().unwrap();
-    }
-    std::fs::rename(dir.join("spent.ovf"), dir.join("spenders.body")).unwrap();
-    assert!(!dir.join("spent.ovf").exists());
-    let t = SpenderTable::open(&dir).unwrap();
-    assert!(dir.join("spent.ovf").exists());
-    assert!(!dir.join("spenders.body").exists());
-    assert_eq!(t.count(), 1);
-    assert_eq!(t.get(Fk(1)).unwrap(), (Fk(7), 9, Fk::NULL));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn append_fk_or_vin_overflow_is_corrupt() {
     let dir = std::env::temp_dir().join(format!(
         "rbitcoin-spender-ovf-cap-{}",
@@ -305,18 +279,4 @@ fn a_flush_waits_for_a_flush_in_progress() {
         !overlapped.load(Ordering::SeqCst),
         "a second flush ran inside the first"
     );
-}
-
-/// Neighborhood of `spent_ovf_path` when both schema-17 names exist.
-#[test]
-fn spent_ovf_path_drops_leftover_legacy_when_both_exist() {
-    let dir = rbitcoin_store::testutil::TempDir::labeled("spender-both").unwrap();
-    let t = SpenderTable::create(dir.path()).unwrap();
-    t.append(Fk(1), 0, Fk::NULL).unwrap();
-    t.flush().unwrap();
-    drop(t);
-    std::fs::write(dir.path().join(LEGACY_SPENDERS_BODY), b"stale").unwrap();
-    let t = SpenderTable::open(dir.path()).unwrap();
-    assert_eq!(t.count(), 1);
-    assert!(!dir.path().join(LEGACY_SPENDERS_BODY).exists());
 }

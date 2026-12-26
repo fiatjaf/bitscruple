@@ -140,7 +140,7 @@ pub fn block_mutated_without_coinbase(block: &Block) -> bool {
 
 /// Decode consensus-encoded block bytes and run archive-structure checks.
 ///
-/// Junk / truncated wire returns `Err`. Must not panic — fuzz entry.
+/// Junk / truncated wire returns `Err`. Must not panic.
 #[cfg(feature = "testutil")]
 pub fn check_block_wire(data: &[u8]) -> Result<(), ConsensusError> {
     use bitcoin::consensus::encode::deserialize;
@@ -715,25 +715,6 @@ pub fn check_bip34_coinbase(coinbase: &Transaction, height: u32) -> Result<(), C
         return crate::trust::soften(ConsensusError::BadBlock("bip34 height encoding"));
     }
     Ok(())
-}
-
-/// The coinbase `nLockTime` and input `nSequence` a block template gives a
-/// miner for a block at `height`. With BIP 54 they are the ones
-/// [`reject_bip54_coinbase`] accepts. Otherwise the coinbase is not
-/// timelocked.
-#[must_use]
-pub fn template_coinbase_timelock(
-    params: &ChainParams,
-    height: u32,
-) -> (bitcoin::absolute::LockTime, bitcoin::Sequence) {
-    if params.enforce_bip54 {
-        (
-            bitcoin::absolute::LockTime::from_consensus(height.saturating_sub(1)),
-            bitcoin::Sequence::ENABLE_LOCKTIME_NO_RBF,
-        )
-    } else {
-        (bitcoin::absolute::LockTime::ZERO, bitcoin::Sequence::MAX)
-    }
 }
 
 /// Serialize `height` the same way Core pushes it into the coinbase scriptSig.
@@ -1517,8 +1498,7 @@ pub const SEQUENCE_LOCKTIME_TYPE_FLAG: u32 = 1 << 22;
 /// BIP68 / CSV version gate: Core compares `nVersion` as **unsigned**
 /// (`uint32_t >= 2`). rust-bitcoin exposes `Version(i32)`; cast explicitly so
 /// `0xFFFFFFFF` enforces locks (not signed `-1 < 2`).
-/// See **RB-001** in `docs/rust-bitcoin-limitations.md` and
-/// `docs/external_findings/003-bip68-version-signedness-consensus-split.md`.
+/// See **RB-001** in `docs/rust-bitcoin-limitations.md`.
 #[inline]
 pub fn bip68_active_for_tx(tx: &Transaction) -> bool {
     (tx.version.0 as u32) >= 2

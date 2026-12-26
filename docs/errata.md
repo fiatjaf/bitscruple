@@ -2,8 +2,7 @@
 
 Known limitations that are **not** treated as current must-fix bugs.
 Durable confirm still uses TipOnly (connected instance). See
-[`invariants.md`](./invariants.md) leftover identity and
-[`017-duplicate-txid-unconnected-instance.md`](./external_findings/017-duplicate-txid-unconnected-instance.md).
+[`invariants.md`](./invariants.md) leftover identity.
 
 ## RAM leftover maps: one fk per txid
 
@@ -49,8 +48,7 @@ on the encoded bytes full-block `getdata` returns. Not checked: `getblock`
 verbosity 1, whose only witness bytes are the coinbase's reserved value and
 whose body read would be reachable unauthenticated through REST
 `block/notxdetails`; `getrawtransaction`; and Electrum. A refused block still
-needs a reindex: the check stops bad data being served, it does not repair it
-([106](./external_findings/106-historical-bitrot.md)).
+needs a reindex: the check stops bad data being served, it does not repair it.
 
 Closing this needs the height, so a commitment can be required at or above
 segwit activation. Do not key the check on witness presence instead: storage

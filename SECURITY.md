@@ -14,9 +14,8 @@ In-tree is **0.10.99** (pre-0.11.0). **0.10.x** (latest tag 0.10.4) is the publi
 line. **`v0.10.x`** is the patch line. **0.9.x** (latest tag 0.9.2) is the
 previous published line.
 
-Occupied **0.6.x** stores refuse (wipe and sync again). A 0.7, 0.8, or 0.9
-directory opens in place. The upgrade is one way: an older binary then refuses
-the directory ([`docs/operator/storage.md`](./docs/operator/storage.md)).
+A directory written with another schema version is refused: wipe it and sync
+again ([`docs/operator/storage.md`](./docs/operator/storage.md)).
 
 The runbook is [`docs/operator/mainnet.md`](./docs/operator/mainnet.md).
 Day-to-day flags are [`docs/operator/`](./docs/operator/).
@@ -66,8 +65,7 @@ line before the details are public.
 
 Please include when possible:
 
-1. Affected **commit** (or release tag) and how the binary was built (e.g. musl
-   static via `nix build .#rbitcoin-musl`)
+1. Affected **commit** (or release tag) and how the binary was built
 2. Slot, and scruple network
 3. Impact: consensus acceptance or rejection, remote denial of service
    (P2P, RPC, Electrum, Esplora, health), Electrum integrity, crash under
@@ -92,7 +90,7 @@ service), or Electrum/query integrity.
   (`--max-inbound`, default 200; peers that relay transactions hold at most
   half), per-session message/byte rate windows, misbehavior score disconnect.
   Peer AEAD is `chacha20-poly1305` 0.1, which crates.io `bip324` 0.11 links
-  (`Cargo.toml`). `noise_sv2` uses the renamed `chacha20poly1305` crate. No
+  (`Cargo.toml`). No
   version bump until upstream publishes one.
 - **Electrum and Esplora:** plain TCP/HTTP; TLS is an operator reverse-proxy
   concern. Wallet clients and electrs HTTP (except address-prefix)
@@ -166,7 +164,7 @@ xAI), under the direction and prompting of **Brandon Black**
 That does **not** change how to report bugs or how seriously we take
 consensus/P2P integrity. It **does** mean:
 
-- Independent review and fuzzing continue. A consensus split on mainnet is
+- Independent review continues. A consensus split on mainnet is
   vanishingly unlikely. Further hardening and signed release binaries are
   what 1.0 is for.
 - Security reports remain welcome. Send them to

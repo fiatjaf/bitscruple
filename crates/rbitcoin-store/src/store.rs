@@ -7,9 +7,7 @@ use crate::point_table::{self, PointRecord};
 use crate::scripthash::ScriptHashTable;
 use crate::spender_table::SpenderTable;
 use crate::tx_table::{InputRecord, OutputRecord, TxRecord, TxTable};
-use rbitcoin_primitives::{
-    schema_file_openable, DisjointBits, Fk, Height, SCHEMA_VERSION, STORE_MAGIC,
-};
+use rbitcoin_primitives::{DisjointBits, Fk, Height, SCHEMA_VERSION, STORE_MAGIC};
 use std::path::{Path, PathBuf};
 
 /// Drop strong bits whose create is not on the best chain at or below `limit`.
@@ -254,57 +252,6 @@ impl StoreLayout {
 }
 
 #[doc(hidden)]
-pub fn rename_legacy_pairs(dir: &Path, pairs: &[(&str, &str)]) -> Result<(), StoreError> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    for (old, new) in pairs {
-        let from = dir.join(old);
-        let to = dir.join(new);
-        if !from.exists() {
-            continue;
-        }
-        if to.exists() {
-            return Err(StoreError::Layout(format!(
-                "{} and {} both exist; keep only {}",
-                from.display(),
-                to.display(),
-                new
-            )));
-        }
-        std::fs::rename(&from, &to).map_err(|e| StoreError::io(&from, e))?;
-    }
-    Ok(())
-}
-
-pub fn rename_legacy_input_files(dir: &Path) -> Result<(), StoreError> {
-    rename_legacy_pairs(
-        dir,
-        &[
-            ("inputs.loc", "input.loc"),
-            ("inputs.off", "input.off"),
-            ("inputs.body", "input.body"),
-        ],
-    )
-}
-
-pub fn rename_legacy_inwit_files(dir: &Path) -> Result<(), StoreError> {
-    rename_legacy_pairs(
-        dir,
-        &[
-            ("inwit.body", "seqsigwit.body"),
-            ("inwit.loc", "seqsigwit.loc"),
-            ("inwit.off", "seqsigwit.off"),
-            ("inwit.loc.ovf", "seqsigwit.loc.ovf"),
-            ("inwit.idx", "seqsigwit.idx"),
-            ("inwit.reloc", "seqsigwit.reloc"),
-            ("inwit.prune", "seqsigwit.prune"),
-            ("inwit.window", "seqsigwit.window"),
-        ],
-    )
-}
-
-#[doc(hidden)]
 pub fn refuse_cold_index_dirs(hot: &Path, cold: &Path) -> Result<(), StoreError> {
     for name in COLD_INDEX_DIRS {
         let on_hot = hot.join(name);
@@ -336,9 +283,6 @@ pub fn seqsigwit_files_present(dir: &Path) -> bool {
     if dir.join("seqsigwit.loc").exists() {
         return true;
     }
-    if dir.join("seqsigwit.idx").exists() {
-        return true;
-    }
     false
 }
 
@@ -352,8 +296,6 @@ pub fn seqsigwit_reloc_path(hot: &Path) -> PathBuf {
 /// (not `Corrupt`).
 #[doc(hidden)]
 pub fn resolve_seqsigwit_dir(layout: &StoreLayout) -> Result<PathBuf, StoreError> {
-    rename_legacy_inwit_files(&layout.dir)?;
-    rename_legacy_input_files(&layout.dir)?;
     if !layout.is_split() {
         if seqsigwit_reloc_path(&layout.dir).exists() {
             return Err(StoreError::Layout(format!(
@@ -363,8 +305,6 @@ pub fn resolve_seqsigwit_dir(layout: &StoreLayout) -> Result<PathBuf, StoreError
         return Ok(layout.dir.clone());
     }
     let cold = layout.seqsigwit_dir();
-    rename_legacy_inwit_files(cold)?;
-    rename_legacy_input_files(cold)?;
     if !cold.exists() {
         std::fs::create_dir_all(cold).map_err(|e| StoreError::io(cold, e))?;
     } else if !cold.is_dir() {
@@ -775,34 +715,20 @@ impl Store {
         if !path.is_dir() {
             return Err(StoreError::NotDirectory(path));
         }
-        let meta_ver = check_meta(&path)?;
+        check_meta(&path)?;
         restore_open_marks(&layout)?;
-        open_layout_refuse_old(&path, meta_ver)?;
-        open_layout_rewrite_spend_delta(&path, meta_ver)?;
-        drop_unread_store_leftovers(&path);
         let (scripthash, header_txs) =
             open_or_create_scripthash_header_txs(&path, layout.head_scale)?;
         let confirmed = ConfirmedTable::open(&path)?;
-        let hole_cut = crate::integrity::cut_or_refuse_confirmed_hole(&path, &confirmed)?;
+        crate::integrity::cut_or_refuse_confirmed_hole(&path, &confirmed)?;
         let height_fence = HeightFence::from_confirmed(&confirmed, &header_txs)?;
-        drop_leftover_tx_height(&path);
-        crate::scripthash::unlink_scripthash_run_leftovers(&path)?;
-        open_layout_rewrite_before_spend_delta(&path, meta_ver)?;
         let seqsigwit_dir = resolve_seqsigwit_dir(&layout)?;
         if layout.is_split() {
             refuse_cold_index_dirs(&path, &seqsigwit_dir)?;
         }
         let committed = committed_create_count(&header_txs)?;
-        let txs = TxTable::open_seqsigwit(
-            &path,
-            &seqsigwit_dir,
-            layout.open_opts(),
-            Some(crate::tx_table::OpenedFromStore {
-                committed,
-                schema: meta_ver,
-            }),
-        )?;
-        finish_spend_delta_adoption(&path, meta_ver, &confirmed, hole_cut)?;
+        let txs =
+            TxTable::open_seqsigwit(&path, &seqsigwit_dir, layout.open_opts(), Some(committed))?;
         if layout.is_split() {
             write_seqsigwit_reloc(&path)?;
         }
@@ -2039,7 +1965,7 @@ impl Store {
         }
         let tip = self.confirmed.tip_height().map(|t| t.0);
         let metas: Vec<(u32, bool, Fk, u32)> = match body_range {
-            // `body_range` here is the create's **spent.body** span (schema 15).
+            // `body_range` here is the create's **spent.body** span.
             Some((off, len)) => self.txs.get_output_spender_metas_at(off, len, vouts)?,
             None => {
                 let (off, len) = self.txs.spent_range(create_tx_fk)?;
@@ -3305,10 +3231,7 @@ fn creation_has_chain(layout: &StoreLayout) -> bool {
 }
 
 fn incomplete_create_corrupt(msg: &str) -> bool {
-    !(msg.starts_with("index refuses")
-        || msg.contains("store.secret")
-        || msg == PRE22_WIPE
-        || msg.contains("pre-schema-15"))
+    !msg.contains("store.secret")
 }
 
 fn replaces_incomplete_first_creation(err: &StoreError) -> bool {
@@ -3326,36 +3249,14 @@ fn replaces_incomplete_first_creation(err: &StoreError) -> bool {
 
 /// Publish store `meta` at the current [`SCHEMA_VERSION`] by a synced rename.
 ///
-/// The first create writes it last, and a schema rewrite replaces it. Either
-/// way a crash leaves the old name or the whole new file, never a short one.
-/// The rename survives a crash before a witness cut: a 26 `meta` next to an
-/// empty witness locator is what an older binary truncates.
+/// The first create writes it last, so a crash leaves no `meta` or the whole
+/// file, never a short one.
 #[doc(hidden)]
 pub fn write_meta(dir: &Path) -> Result<(), StoreError> {
-    write_meta_at(dir, SCHEMA_VERSION)
-}
-
-/// [`write_meta`] at `version`.
-fn write_meta_at(dir: &Path, version: u16) -> Result<(), StoreError> {
     let mut bytes = Vec::with_capacity(STORE_MAGIC.len() + 2);
     bytes.extend_from_slice(&STORE_MAGIC);
-    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&SCHEMA_VERSION.to_le_bytes());
     crate::file::write_synced_tmp_rename(&dir.join("meta"), &bytes)
-}
-
-#[doc(hidden)]
-pub fn unlink_leftover_spent_off(dir: &Path) -> Result<(), StoreError> {
-    let path = dir.join("spent.off");
-    if !path.exists() {
-        return Ok(());
-    }
-    if path.is_dir() {
-        std::fs::remove_dir_all(&path).map_err(|e| StoreError::io(&path, e))?;
-    } else {
-        std::fs::remove_file(&path).map_err(|e| StoreError::io(&path, e))?;
-    }
-    rbitcoin_log::warn!("store: dropping leftover spent.off (schema 22 uses create.loc)");
-    Ok(())
 }
 
 /// Copy armed page images back before trim or the tip walk. Every mark lives
@@ -3363,12 +3264,7 @@ pub fn unlink_leftover_spent_off(dir: &Path) -> Result<(), StoreError> {
 /// need none. The header marks are replayed by the header table open.
 #[doc(hidden)]
 pub fn restore_open_marks(layout: &StoreLayout) -> Result<(), StoreError> {
-    restore_hot_marks(&layout.dir)
-}
-
-fn restore_hot_marks(path: &Path) -> Result<(), StoreError> {
-    crate::page_guard::restore_store_group(path, crate::page_guard::CLASS_C_MARK)?;
-    crate::scripthash::retire_leftover_sh_marks(path)?;
+    crate::page_guard::restore_store_group(&layout.dir, crate::page_guard::CLASS_C_MARK)?;
     Ok(())
 }
 
@@ -3397,40 +3293,6 @@ fn open_scripthash(path: &Path, scale: HeadScale) -> Result<ScriptHashTable, Sto
     }
 }
 
-#[doc(hidden)]
-pub fn open_layout_refuse_old(path: &Path, meta_ver: u16) -> Result<(), StoreError> {
-    // Only meta 24/25 names 96-byte rows. The conversion renames the
-    // rewritten body into place before any meta write.
-    if (24..=25).contains(&meta_ver) {
-        HeaderTable::rewrite_v24_body_to_88(path)?;
-    }
-    unlink_leftover_spent_off(path)?;
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn drop_unread_store_leftovers(path: &Path) {
-    let leftover_epoch = path.join("archive_epoch");
-    if leftover_epoch.exists() {
-        rbitcoin_log::warn!(
-            "store: dropping leftover archive_epoch (unread dual-path leftover; schema 17 does not keep it)"
-        );
-        let _ = std::fs::remove_file(&leftover_epoch);
-    }
-    let leftover_wire = path.join("wire");
-    if leftover_wire.exists() {
-        rbitcoin_log::warn!("store: dropping leftover store/wire (unused; body queue is RAM-only)");
-        let _ = std::fs::remove_dir_all(&leftover_wire);
-        let _ = std::fs::remove_file(&leftover_wire);
-    }
-    if crate::sp_tweaks::SpTweaksTable::discard_legacy_files(path) {
-        rbitcoin_log::warn!(
-            "store: dropping leftover sp_tweaks.idx/body files \
-             (schema 17 uses segmented dirs; --sp-tweaks backfill regenerates)"
-        );
-    }
-}
-
 /// Open `scripthash` and `header_txs`, creating either one when its body
 /// file is missing.
 fn open_or_create_scripthash_header_txs(
@@ -3446,83 +3308,9 @@ fn open_or_create_scripthash_header_txs(
     Ok((scripthash, header_txs))
 }
 
-/// Runs right after the spend delta published its adoption of a pre-30
-/// `spent.body` (#2038). Before it a crash opens as pre-30 and adopts
-/// again. After it no schema-29 binary may open the datadir: its spend
-/// writes would land in a page log the published delta ignores. The 29
-/// files go once `meta` 30 is durable.
-///
-/// `meta` is current before the hole cut's flush arms the first mark.
-/// Only after the adoption: before it, a 31 `meta` beside a populated
-/// `spent.body` with no `spent.delta/` refuses.
-fn finish_spend_delta_adoption(
-    path: &Path,
-    meta_ver: u16,
-    confirmed: &ConfirmedTable,
-    hole_cut: bool,
-) -> Result<(), StoreError> {
-    open_layout_rewrite_current(path, meta_ver)?;
-    crate::spend_pages_v29::remove(path)?;
-    if hole_cut {
-        confirmed.flush()?;
-    }
-    Ok(())
-}
-
+/// Validate store magic + schema. Any version but [`SCHEMA_VERSION`] refuses.
 #[doc(hidden)]
-pub fn drop_leftover_tx_height(path: &Path) {
-    let leftover_h = path.join("tx_height.body");
-    if leftover_h.exists() {
-        eprintln!(
-            "store: dropping leftover tx_height.body (schema 16 uses a RAM fence from header_txs)"
-        );
-        let _ = std::fs::remove_file(&leftover_h);
-    }
-}
-
-/// The last schema before the spend delta. Open moves an older `meta` here
-/// before any table rewrite, so every binary older than that refuses the
-/// datadir, and to [`SCHEMA_VERSION`] only once the spend delta has adopted
-/// the old `spent.body` ([`open_layout_rewrite_current`]).
-const SCHEMA_BEFORE_SPEND_DELTA: u16 = 29;
-
-/// `meta` 30 to [`SCHEMA_VERSION`] before open writes anything else. A 30
-/// store already has its spend delta, so nothing waits on an adoption, and
-/// no page-guard mark is ever on disk beside a `meta` a 30 binary opens.
-/// Older `meta` reaches the current schema after the adoption
-/// ([`open_layout_rewrite_current`]); open arms no mark before that.
-fn open_layout_rewrite_spend_delta(path: &Path, meta_ver: u16) -> Result<(), StoreError> {
-    if meta_ver == 30 {
-        write_meta(path)?;
-    }
-    Ok(())
-}
-
-/// `meta` to [`SCHEMA_BEFORE_SPEND_DELTA`] when it is older.
-#[doc(hidden)]
-pub fn open_layout_rewrite_before_spend_delta(
-    path: &Path,
-    meta_ver: u16,
-) -> Result<(), StoreError> {
-    if meta_ver < SCHEMA_BEFORE_SPEND_DELTA {
-        write_meta_at(path, SCHEMA_BEFORE_SPEND_DELTA)?;
-    }
-    Ok(())
-}
-
-/// `meta` to [`SCHEMA_VERSION`] when it is older. Runs after the tx table
-/// opened, so the spend delta's adoption of a pre-30 body is published.
-#[doc(hidden)]
-pub fn open_layout_rewrite_current(path: &Path, meta_ver: u16) -> Result<(), StoreError> {
-    if meta_ver < SCHEMA_VERSION {
-        write_meta(path)?;
-    }
-    Ok(())
-}
-
-/// Validate store magic + schema. Returns on-disk version when openable.
-#[doc(hidden)]
-pub fn check_meta(dir: &Path) -> Result<u16, StoreError> {
+pub fn check_meta(dir: &Path) -> Result<(), StoreError> {
     let path = dir.join("meta");
     let bytes = std::fs::read(&path).map_err(|e| StoreError::io(&path, e))?;
     if bytes.len() < 6 {
@@ -3532,14 +3320,8 @@ pub fn check_meta(dir: &Path) -> Result<u16, StoreError> {
         return Err(StoreError::BadMagic);
     }
     let ver = u16::from_le_bytes([bytes[4], bytes[5]]);
-    if ver < 22 {
-        return Err(StoreError::Corrupt(PRE22_WIPE));
-    }
-    if !schema_file_openable(ver) {
+    if ver != SCHEMA_VERSION {
         return Err(StoreError::BadSchema(ver));
     }
-    Ok(ver)
+    Ok(())
 }
-
-/// One wipe-and-IBD line for every store `meta` older than schema 22.
-pub const PRE22_WIPE: &str = "schema before 22 refuses this datadir; wipe datadir and redo IBD";

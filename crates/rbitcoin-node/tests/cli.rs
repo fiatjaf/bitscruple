@@ -206,20 +206,10 @@ fn operator_conf_and_argv() {
         "--prune-seqsigwit-ram-threshold-bytes",
         "--sp-tweaks",
         "--sp-tweaks-dust",
-        "--esplora-block-template",
         "--electrum-onion",
         "--esplora-onion",
         "--electrum-i2p",
         "--esplora-i2p",
-        "--sv2-tp-listen",
-        "--sv2-tp-authority-sec",
-        "--sv2-tp-authority-sec-file",
-        "--sv2-tp-cert-validity",
-        "--sv2-tp-stale-grace",
-        "--sv2-tp-idle-timeout",
-        "--sv2-tp-fee-delta",
-        "--sv2-tp-template-interval",
-        "--sv2-tp-netgroup-sessions",
         "--rpc",
         "--rpc-listen",
         "--rest",
@@ -647,7 +637,7 @@ fn operator_conf_and_argv() {
 #[test]
 fn cli_and_conf_numeric_and_overlay_flag_bounds() {
     check_numeric_defaults_and_esplora();
-    check_sv2_electrum_and_per_source_bounds();
+    check_electrum_and_per_source_bounds();
     check_sh_caps_overlay_and_read_budget();
 }
 
@@ -671,8 +661,6 @@ fn check_numeric_defaults_and_esplora() {
         (
             def.esplora_max_inflight,
             def.esplora_min_drain_rate,
-            def.sv2_tp_idle_timeout,
-            def.sv2_tp_netgroup_sessions,
             def.electrum_max_sp_subs,
             def.electrum_idle_timeout,
             def.electrum_max_subs,
@@ -680,8 +668,6 @@ fn check_numeric_defaults_and_esplora() {
         (
             rbitcoin_electrum::DEFAULT_MAX_CONNECTIONS,
             rbitcoin_esplora::DEFAULT_MIN_DRAIN_RATE,
-            Duration::ZERO,
-            4,
             rbitcoin_electrum::DEFAULT_MAX_SP_SUBS,
             Duration::from_secs(600),
             rbitcoin_electrum::DEFAULT_MAX_SCRIPTHASH_SUBS,
@@ -694,7 +680,6 @@ fn check_numeric_defaults_and_esplora() {
             def.wallet_trusted_proxies.is_empty(),
             def.max_sh_creates,
             def.heavy_sh_creates,
-            def.esplora_block_template,
             def.store_read_budget,
         ),
         (
@@ -703,7 +688,6 @@ fn check_numeric_defaults_and_esplora() {
             true,
             rbitcoin_query::DEFAULT_MAX_SH_CREATES,
             rbitcoin_query::DEFAULT_HEAVY_SH_CREATES,
-            false,
             None,
         )
     );
@@ -750,33 +734,9 @@ fn check_numeric_defaults_and_esplora() {
     );
 }
 
-fn check_sv2_electrum_and_per_source_bounds() {
+fn check_electrum_and_per_source_bounds() {
     use std::time::Duration;
     let mut c = NodeConfig::default();
-
-    // SV2 TP idle timeout and netgroup sessions.
-    assert_eq!(
-        ready(&["--sv2-tp-idle-timeout", "90"]).sv2_tp_idle_timeout,
-        Duration::from_secs(90)
-    );
-    assert_eq!(
-        ready(&["--sv2-tp-idle-timeout=0"]).sv2_tp_idle_timeout,
-        Duration::ZERO
-    );
-    assert_eq!(
-        ready(&["--sv2-tp-netgroup-sessions", "8"]).sv2_tp_netgroup_sessions,
-        8
-    );
-    for (flag, bad) in [
-        ("--sv2-tp-idle-timeout", "86401"),
-        ("--sv2-tp-idle-timeout", "-1"),
-        ("--sv2-tp-idle-timeout", "x"),
-        ("--sv2-tp-netgroup-sessions", "0"),
-        ("--sv2-tp-netgroup-sessions", "9"),
-        ("--sv2-tp-netgroup-sessions", "x"),
-    ] {
-        assert_cli_exit2(&[flag, bad]);
-    }
 
     // Electrum subscriptions and idle timeout.
     assert_eq!(
@@ -893,13 +853,10 @@ fn check_sv2_electrum_and_per_source_bounds() {
 
 fn check_sh_caps_overlay_and_read_budget() {
     let mut c = NodeConfig::default();
-    // SH create caps, block-template switch, and wallet overlay switches.
+    // SH create caps and wallet overlay switches.
     assert_eq!(ready(&["--max-sh-creates", "42"]).max_sh_creates, 42);
     assert_eq!(ready(&["--max-sh-creates=9"]).max_sh_creates, 9);
     assert_eq!(ready(&["--heavy-sh-creates", "500"]).heavy_sh_creates, 500);
-    assert!(ready(&["--esplora-block-template"]).esplora_block_template);
-    assert!(ready(&["--esplora-block-template=1"]).esplora_block_template);
-    assert!(!ready(&["--esplora-block-template=0"]).esplora_block_template);
     for (base, extra, want) in [
         (
             "--tor-control",

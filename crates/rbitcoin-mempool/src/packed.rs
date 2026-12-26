@@ -1,11 +1,5 @@
-//! MEM_SCHEMA 4 packed live records
+//! Packed live records
 //! (`fee‖weight‖sigops‖accept_secs‖txid‖wtxid‖tx‖vin aux`).
-//!
-//! Schema 3 had no `accept_secs` and schema 2 had no `sigops` either;
-//! [`decode_packed_live_v3`] / [`decode_packed_live_v2`] read them for the soft
-//! migrate. Every upgraded record takes the migrate time as its accept time.
-//! Schema 3 keeps its sigop cost; schema ≤ 2 writes [`SIGOP_COST_UNKNOWN`]
-//! until the hub recomputes.
 //!
 //! Vin codec mirrors Class A packed flags/witness but always writes
 //! `prev_txid`, then `create_fk` when an aux has one. Outputs reuse
@@ -29,12 +23,9 @@ pub const VIN_HAS_CREATE_FK: u8 = 1 << 3;
 #[doc(hidden)]
 pub const VIN_HAS_SCRIPT_HASH: u8 = 1 << 4;
 
-/// `sigops` value for a record migrated from schema ≤ 2 (cost not yet known).
-#[doc(hidden)]
-pub const SIGOP_COST_UNKNOWN: u64 = u64::MAX;
-/// Byte offset of `sigops` in a schema-3 or schema-4 record.
+/// Byte offset of `sigops` in a record.
 pub const SIGOP_COST_OFF: usize = 16;
-/// Byte offset of `accept_secs` in a schema-4 record.
+/// Byte offset of `accept_secs` in a record.
 pub const ACCEPT_SECS_OFF: usize = SIGOP_COST_OFF + 8;
 
 /// Per-vin aux persisted with the packed body (SH index / tip-entry purge).
@@ -46,15 +37,14 @@ pub struct VinAux {
     pub create_fk: Option<Fk>,
 }
 
-/// One LIVE body payload (schema 4).
+/// One LIVE body payload.
 #[derive(Debug, Clone)]
 pub struct PackedLive {
     pub fee_sat: u64,
     pub weight: u64,
-    /// Full sigop cost; `None` for a record migrated from schema ≤ 2.
-    pub sigop_cost: Option<u64>,
-    /// Node-time seconds at accept (Core `nTime`). A record read from schema
-    /// ≤ 3 has none and reads 0; the migrate stamps it.
+    /// Full sigop cost.
+    pub sigop_cost: u64,
+    /// Node-time seconds at accept (Core `nTime`).
     pub accept_secs: u64,
     pub txid: Txid,
     pub wtxid: Wtxid,
@@ -69,7 +59,7 @@ pub fn encode_packed_live(
     wtxid: &Wtxid,
     fee_sat: u64,
     weight: u64,
-    sigop_cost: Option<u64>,
+    sigop_cost: u64,
     accept_secs: u64,
     vins: &[VinAux],
 ) -> Result<Vec<u8>, MempoolError> {
@@ -79,8 +69,7 @@ pub fn encode_packed_live(
     let mut out = Vec::with_capacity(80 + tx.input.len() * 80 + tx.output.len() * 40);
     out.extend_from_slice(&fee_sat.to_le_bytes());
     out.extend_from_slice(&weight.to_le_bytes());
-    let sigops = sigop_cost.unwrap_or(SIGOP_COST_UNKNOWN);
-    out.extend_from_slice(&sigops.to_le_bytes());
+    out.extend_from_slice(&sigop_cost.to_le_bytes());
     out.extend_from_slice(&accept_secs.to_le_bytes());
     out.extend_from_slice(txid.as_byte_array());
     out.extend_from_slice(wtxid.as_byte_array());
@@ -99,57 +88,24 @@ pub fn encode_packed_live(
 }
 
 pub fn decode_packed_live(buf: &[u8]) -> Result<PackedLive, MempoolError> {
-    decode_packed(buf, true, true)
-}
-
-/// Schema-3 record (no `accept_secs` field) for the 3 → 4 soft migrate.
-pub fn decode_packed_live_v3(buf: &[u8]) -> Result<PackedLive, MempoolError> {
-    decode_packed(buf, true, false)
-}
-
-/// Schema-2 record (no `sigops` or `accept_secs`) for the 2 → 4 soft migrate.
-pub fn decode_packed_live_v2(buf: &[u8]) -> Result<PackedLive, MempoolError> {
-    decode_packed(buf, false, false)
-}
-
-#[doc(hidden)]
-pub fn decode_packed(
-    buf: &[u8],
-    has_sigops: bool,
-    has_accept: bool,
-) -> Result<PackedLive, MempoolError> {
-    let ids = 16 + if has_sigops { 8 } else { 0 } + if has_accept { 8 } else { 0 };
-    if buf.len() < ids + 32 + 32 + 8 {
+    const IDS: usize = ACCEPT_SECS_OFF + 8;
+    let Some(head) = buf
+        .first_chunk::<IDS>()
+        .filter(|_| buf.len() >= IDS + 32 + 32 + 8)
+    else {
         return Err(MempoolError::Corrupt("packed live short"));
-    }
-    let mut head = [0u8; 16];
-    head.copy_from_slice(&buf[..16]);
+    };
     let fee_sat = le_u64!(head, 0);
     let weight = le_u64!(head, 8);
-    let sigop_cost = if has_sigops {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(&buf[16..24]);
-        let v = u64::from_le_bytes(word);
-        // Above the block limit is unknown: SIGOP_COST_UNKNOWN, or a write-back
-        // that crashed after its low sector (`Mempool::set_sigop_cost`).
-        (v <= crate::graph::MAX_BLOCK_SIGOPS_COST).then_some(v)
-    } else {
-        None
-    };
-    let accept_secs = if has_accept {
-        let mut word = [0u8; 8];
-        word.copy_from_slice(&buf[ids - 8..ids]);
-        u64::from_le_bytes(word)
-    } else {
-        0
-    };
+    let sigop_cost = le_u64!(head, 16);
+    let accept_secs = le_u64!(head, 24);
     let mut txid_bytes = [0u8; 32];
-    txid_bytes.copy_from_slice(&buf[ids..ids + 32]);
+    txid_bytes.copy_from_slice(&buf[IDS..IDS + 32]);
     let mut wtxid_bytes = [0u8; 32];
-    wtxid_bytes.copy_from_slice(&buf[ids + 32..ids + 64]);
+    wtxid_bytes.copy_from_slice(&buf[IDS + 32..IDS + 64]);
     let txid = Txid::from_byte_array(txid_bytes);
     let wtxid = Wtxid::from_byte_array(wtxid_bytes);
-    let mut off = ids + 64;
+    let mut off = IDS + 64;
     let version = i32::from_le_bytes(take_arr(buf, &mut off)?);
     let lock_time = u32::from_le_bytes(take_arr(buf, &mut off)?);
     let (n_in, n) = read_compact_size(&buf[off..])?;

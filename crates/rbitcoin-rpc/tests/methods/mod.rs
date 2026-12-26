@@ -9079,8 +9079,6 @@ fn shipped_rpc_reads_cover_fallback_and_reject_arms() {
         "{gbt}"
     );
     assert_eq!(gbt["rules"], json!(["csv", "!segwit", "taproot"]), "{gbt}");
-    let from_hub = rbitcoin_rpc::gbt_template_from_hub(&hub, &ctx.mempool, false).unwrap();
-    assert_eq!(from_hub["previousblockhash"], gbt["previousblockhash"]);
     let gbt_err = |ctx: &RpcContext, req: Value| {
         let e = rpc_err(ctx, "getblocktemplate", vec![req]);
         (e["code"].as_i64().unwrap(), rpc_message(&e).to_owned())

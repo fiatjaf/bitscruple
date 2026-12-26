@@ -42,7 +42,7 @@ pub struct AcceptStageUs {
 /// Confirmed-chain unspent coin for mempool accept (content + maturity metadata).
 ///
 /// Presence implies **unspent on the confirmed chain**. Missing/`None` means
-/// unknown create or confirmed-strong spent (finding 010).
+/// unknown create or confirmed-strong spent.
 #[derive(Debug, Clone)]
 pub struct Coin {
     pub txout: TxOut,
@@ -453,7 +453,7 @@ fn kept_trust_structural(
 }
 
 /// Core `CheckTransaction`: the shape and output values, then repeated
-/// inputs before any value sum (Finding 011: phantom fee), then a
+/// inputs before any value sum (phantom fee), then a
 /// coinbase's scriptSig length (2 to 100 bytes) or, for any other tx, null
 /// prevouts.
 pub fn check_transaction(tx: &Transaction, waive: bool) -> Result<(), AcceptError> {
@@ -1572,9 +1572,7 @@ impl ActiveMempool {
                 wtxid: p.wtxid,
                 fee_sat: p.fee_sat,
                 weight: p.weight,
-                // Migrated from schema ≤ 2: unknown until
-                // [`ActiveMempool::recompute_missing_sigops`]. MAX never fits a block.
-                sigop_cost: p.sigop_cost.unwrap_or(u64::MAX),
+                sigop_cost: p.sigop_cost,
                 slot: live.slot,
                 seq,
                 height,
@@ -3850,59 +3848,6 @@ impl ActiveMempool {
         } else {
             PackageFloorCheck::BelowFloor
         }
-    }
-
-    /// Fill sigop cost for entries migrated from schema ≤ 2 (open-time pass).
-    ///
-    /// Prevouts resolve from live parents or `utxos`. Entries whose prevouts
-    /// no longer resolve, or whose cost cannot fit a block, are evicted
-    /// (with spenders). Filled costs are written back to the durable record.
-    pub fn recompute_missing_sigops(&mut self, utxos: &impl UtxoProvider) {
-        let ids: Vec<Txid> = self
-            .graph
-            .iter()
-            .filter(|(_, e)| e.sigop_cost == u64::MAX)
-            .map(|(t, _)| *t)
-            .collect();
-        for id in ids {
-            let Some(tx) = self.get_tx(&id).cloned() else {
-                continue;
-            };
-            let prevouts: Option<Vec<TxOut>> = tx
-                .input
-                .iter()
-                .map(|inp| {
-                    let op = inp.previous_output;
-                    match self.graph.creator(&op) {
-                        Some(p) => self
-                            .get_tx(&p)
-                            .and_then(|t| t.output.get(op.vout as usize))
-                            .cloned(),
-                        None => utxos.get_coin(&op).map(|c| c.txout),
-                    }
-                })
-                .collect();
-            let slot = self.graph.get(&id).map(|e| e.slot);
-            match (
-                prevouts.map(|p| block_fit_sigop_cost(&tx, &p, self.graph.block_reserved_sigops())),
-                slot,
-            ) {
-                (Some(Ok(cost)), Some(slot)) => {
-                    self.graph.set_sigop_cost(&id, cost);
-                    if let Err(e) = self.store.set_sigop_cost(slot, cost) {
-                        rbitcoin_log::warn!("mempool: sigops write-back {id}: {e}");
-                    }
-                }
-                _ => {
-                    let gone = self.unlink_tree(&id, Removal::Undo);
-                    rbitcoin_log::info!(
-                        "mempool: sigops recompute evicted {id} ({} with spenders): inputs gone or cost over block budget",
-                        gone.len()
-                    );
-                }
-            }
-        }
-        let _ = self.store.sync_deaths();
     }
 
     /// True when a live non-trust entry has no evidence covering the pool's

@@ -43,24 +43,6 @@ fn write_loc_hwm(path: &Path, logical: u64) {
     f.write_all(&logical.to_le_bytes()).unwrap();
 }
 
-fn write_legacy_create_ovf_v22(dir: &Path, rows: &[(u64, u16, u16)]) {
-    use rbitcoin_primitives::{TableKind, STORE_MAGIC};
-    let mut payload = Vec::new();
-    for &(fk, st, n) in rows {
-        payload.extend_from_slice(&fk.to_le_bytes());
-        payload.extend_from_slice(&st.to_le_bytes());
-        payload.extend_from_slice(&n.to_le_bytes());
-    }
-    let logical = FILE_HEADER_LEN as u64 + payload.len() as u64;
-    let mut blob = vec![0u8; FILE_HEADER_LEN];
-    blob[0..4].copy_from_slice(&STORE_MAGIC);
-    blob[4..6].copy_from_slice(&22u16.to_le_bytes());
-    blob[6..8].copy_from_slice(&TableKind::DeltaLoc.as_u16().to_le_bytes());
-    blob[8..16].copy_from_slice(&logical.to_le_bytes());
-    blob.extend_from_slice(&payload);
-    std::fs::write(dir.join("create.loc.ovf"), blob).unwrap();
-}
-
 /// A checkpoint write that runs out of space must not keep the overflow row
 /// from that append. The same batch connects once writes work, including
 /// after reopen.
@@ -481,72 +463,6 @@ fn create_loc_mixed_window_overflow_and_held() {
         got2[2].unwrap().txout.0,
         hdr + 3 * 8 + 65536 * IDX_STRIDE + 3 * 8
     );
-}
-
-#[test]
-fn create_loc_v22_legacy_ovf_migration_and_order() {
-    let dir = TempDir::labeled("create-ovf-v22-one").unwrap();
-    let loc = CreateLoc::create(dir.path()).unwrap();
-    loc.append(&chain(&[300], &[56])).unwrap();
-    drop(loc);
-    write_legacy_create_ovf_v22(dir.path(), &[(1, 7, 300)]);
-    let loc = CreateLoc::open(dir.path()).unwrap();
-    assert_eq!(
-        *loc.ovf_rows.read().unwrap_or_else(|e| e.into_inner()),
-        vec![(1, 7, 300)]
-    );
-    let g = loc.range_batch(&[Fk(1)]).unwrap()[0].unwrap();
-    assert_eq!((g.n_out, g.spent.1), (300, 300 * IDX_STRIDE));
-
-    let bad = TempDir::labeled("create-ovf-v22-short").unwrap();
-    drop(CreateLoc::create(bad.path()).unwrap());
-    write_legacy_create_ovf_v22(bad.path(), &[]);
-    let path = bad.path().join("create.loc.ovf");
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes.truncate(FILE_HEADER_LEN);
-    bytes.extend_from_slice(&[1, 2, 3, 4]);
-    let logical = bytes.len() as u64;
-    bytes[8..16].copy_from_slice(&logical.to_le_bytes());
-    std::fs::write(&path, &bytes).unwrap();
-    match CreateLoc::open(bad.path()) {
-        Err(StoreError::Corrupt(m)) => assert!(m.contains("ovf size"), "{m}"),
-        Ok(_) => panic!("open accepted a short v22 overflow file"),
-        Err(other) => panic!("{other}"),
-    }
-
-    let dir4 = TempDir::labeled("create-loc-ovf12").unwrap();
-    let loc4 = CreateLoc::create(dir4.path()).unwrap();
-    loc4.append(&chain(&[256, 256, 256, 256], &[8, 8, 8, 8]))
-        .unwrap();
-    drop(loc4);
-    write_legacy_create_ovf_v22(
-        dir4.path(),
-        &[(1, 1, 256), (2, 1, 256), (3, 1, 256), (4, 1, 256)],
-    );
-    assert_eq!(ovf_data_len(dir4.path()), 48);
-    let loc4 = CreateLoc::open(dir4.path()).unwrap();
-    for g in loc4.range_batch(&[Fk(1), Fk(2), Fk(3), Fk(4)]).unwrap() {
-        assert_eq!(
-            (g.unwrap().n_out, g.unwrap().spent.1),
-            (256, 256 * IDX_STRIDE)
-        );
-    }
-    assert_eq!(ovf_data_len(dir4.path()), 64);
-
-    for (label, rows) in [
-        ("create-ovf-fk0", &[(0, 1, 1)][..]),
-        ("create-ovf-order", &[(2, 1, 1), (1, 1, 1)][..]),
-    ] {
-        let d = TempDir::labeled(label).unwrap();
-        drop(CreateLoc::create(d.path()).unwrap());
-        write_legacy_create_ovf_v22(d.path(), rows);
-        let before = std::fs::read(d.path().join("create.loc.ovf")).unwrap();
-        assert!(CreateLoc::open(d.path()).is_err());
-        assert_eq!(
-            std::fs::read(d.path().join("create.loc.ovf")).unwrap(),
-            before
-        );
-    }
 }
 
 #[test]

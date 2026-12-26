@@ -1,6 +1,5 @@
 //! Every file flush (`sync_all` / `sync_data`) goes through [`Durable`].
-//! `lint/ast-grep/rules/sync-direct.yml` refuses a direct call. The one
-//! exception is the io_uring `Fsync` op behind
+//! Nothing calls them directly. The one exception is the io_uring `Fsync` op behind
 //! [`crate::file::TableFile::sync_data_all`], which checks the switch itself.
 //!
 //! A debug test binary may skip them for its whole process with

@@ -28,10 +28,10 @@ fn blob_len_bounds_and_has_witness() {
     assert!(tiny(1, 100, 1).has_witness());
 }
 
-/// Reopen counts cells past the 32-byte header, extend fills zeros, truncate
-/// never grows, and open unlinks leftover `txfixed.body`.
+/// Reopen counts cells past the 32-byte header, extend fills zeros, and
+/// truncate never grows.
 #[test]
-fn open_reopen_extend_truncate_and_leftover_txfixed_cleanup() {
+fn open_reopen_extend_truncate() {
     let dir = TempDir::labeled("txstat-reopen").unwrap();
     {
         let t = TxStat::create(&dir).unwrap();
@@ -67,17 +67,12 @@ fn open_reopen_extend_truncate_and_leftover_txfixed_cleanup() {
     t.truncate_to_count(1).unwrap();
     assert_eq!(t.count(), 1);
     assert!(t.get_cell(Fk(2)).is_err());
-
-    let left_dir = TempDir::labeled("txstat-leftover").unwrap();
-    std::fs::write(left_dir.join("txfixed.body"), b"junk").unwrap();
-    let _t = TxStat::open(&left_dir).unwrap();
-    assert!(!left_dir.join("txfixed.body").exists() && left_dir.join("txstat.body").is_file());
 }
 
 /// Appended tails are keyed by `base + 1 + i`, large batches rely on the Class
-/// A tail guard without writing `.ahead`, and open refuses legacy `.ahead`.
+/// A tail guard.
 #[test]
-fn append_batch_tails_class_a_guard_and_legacy_ahead_refusal() {
+fn append_batch_tails_and_large_batches() {
     let dir = TempDir::labeled("txstat-tails").unwrap();
     let t = TxStat::create(&dir).unwrap();
     t.extend_or_truncate_to(1).unwrap();
@@ -94,18 +89,7 @@ fn append_batch_tails_class_a_guard_and_legacy_ahead_refusal() {
     assert_eq!(t.count(), 1);
     let rows: Vec<TxStatRow> = (2..=1200u64).map(|i| tiny(i, 100, 10)).collect();
     t.append_batch(1, &rows).unwrap();
-    assert!(!guard_dir.join("txstat.body.ahead").exists());
-
-    let legacy_dir = TempDir::labeled("txstat-legacy-ahead").unwrap();
-    let t = TxStat::create(&legacy_dir).unwrap();
-    t.append_batch(0, &[tiny(1, 2, 3)]).unwrap();
-    drop(t);
-    std::fs::write(legacy_dir.join("txstat.body.ahead"), b"TTA1").unwrap();
-    match TxStat::open(&legacy_dir) {
-        Ok(_) => panic!("open accepted a legacy ahead journal"),
-        Err(StoreError::Corrupt(msg)) => assert!(msg.contains("txstat.body.ahead"), "{msg}"),
-        Err(other) => panic!("{other:?}"),
-    }
+    assert_eq!(t.count(), 1200);
 }
 
 /// The header-blob file and body each mark `pending_sync`, and interior cell
@@ -270,23 +254,6 @@ fn concurrent_header_blobs_keep_their_own_bytes() {
         .filter(|&fk| t.header_blob(Fk(fk)).unwrap() != blob_for(fk))
         .collect();
     assert!(wrong.is_empty(), "headers read another blob: {wrong:?}");
-}
-
-/// A journal entry open cannot stat is not proof it is absent. A dangling
-/// symlink at the journal name is refused like a journal.
-#[cfg(unix)]
-#[test]
-fn open_refuses_a_dangling_txstat_ahead_entry() {
-    let dir = TempDir::labeled("txstat-legacy-ahead-link").unwrap();
-    let t = TxStat::create(&dir).unwrap();
-    t.append_batch(0, &[tiny(1, 2, 3)]).unwrap();
-    drop(t);
-    std::os::unix::fs::symlink(dir.join("gone"), dir.join("txstat.body.ahead")).unwrap();
-    match TxStat::open(&dir) {
-        Ok(_) => panic!("open accepted a dangling ahead journal link"),
-        Err(StoreError::Corrupt(msg)) => assert!(msg.contains("txstat.body.ahead"), "{msg}"),
-        Err(other) => panic!("{other:?}"),
-    }
 }
 
 /// IBD overflow batches sync `txstat.ovf` once without syncing `txstat.blk`,

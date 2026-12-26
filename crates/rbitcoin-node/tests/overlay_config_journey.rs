@@ -38,14 +38,11 @@ fn fixed_tor_backend_reports_configured_tcp_collisions() {
     let mut cfg = NodeConfig::default().with_test_chain(rbitcoin_consensus::ChainParams::fake());
     cfg.apply_kv("listen_onion", "1").unwrap();
     cfg.apply_kv("tor_control", "127.0.0.1:9051").unwrap();
-    cfg.apply_kv("sv2_tp_authority_sec", &format!("{:064x}", 1))
-        .unwrap();
     for flag in [
         "rpc-listen",
         "electrum-listen",
         "esplora-listen",
         "health-listen",
-        "sv2-tp-listen",
     ] {
         let mut cfg = cfg.clone();
         for addr in ["127.0.0.1:8334", "0.0.0.0:8334"] {

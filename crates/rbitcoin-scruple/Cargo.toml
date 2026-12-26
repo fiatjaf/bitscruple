@@ -16,7 +16,6 @@ path = "src/bin/miner.rs"
 test = false
 
 [features]
-mutants = []
 # The fake scruple node.
 testutil = []
 

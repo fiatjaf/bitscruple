@@ -17,7 +17,7 @@ pub use chain::{tip_hash_height, wait_timeout_ms};
 
 /// Cap for `waitfor*` and `getblocktemplate` long-poll. Not a knob.
 pub const RPC_WAIT_TIMEOUT_MS: u64 = 120_000;
-pub use mine::{gbt_template, gbt_template_from_hub};
+pub use mine::gbt_template;
 pub use net::{parse_rpc_client_version, RPC_COMPAT_VERSION};
 
 /// HTTP methods whose connect runs on `tip-accept` and must be awaited on the
@@ -1312,7 +1312,7 @@ pub const NAMED_HELP: &[(&str, &str)] = &[
          above are not gated. Process-local: a restart starts from --log-level \
          (debug or trace: all on; otherwise all off).\n\
          Categories: \"api\" (per-call api: lines, TRACE), \"electrum\", \"i2p\", \
-         \"ibd\", \"mempool\", \"node\", \"p2p\", \"query\", \"store\", \"sv2\", \
+         \"ibd\", \"mempool\", \"node\", \"p2p\", \"query\", \"store\", \
          \"tip\", \"tor\", \"txrelay\".",
     ),
     (

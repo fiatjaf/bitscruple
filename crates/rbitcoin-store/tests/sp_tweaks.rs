@@ -372,9 +372,9 @@ fn eligible_range_holes_and_truncate_reopen() {
 }
 
 /// Meta validation (short meta, foreign idx format, origin mismatch), missing/
-/// incomplete/failed-create recovery, and legacy single-file detection/removal.
+/// incomplete/failed-create recovery.
 #[test]
-fn open_meta_format_origin_and_legacy_file_handling() {
+fn open_meta_format_and_origin_handling() {
     // 1. Open reads origin and refuses a short meta on a clean table, and refuses foreign idx format.
     let dir = tmp_dir();
     drop(SpTweaksTable::create(&dir, Height(11)).unwrap());
@@ -402,22 +402,10 @@ fn open_meta_format_origin_and_legacy_file_handling() {
         Err(StoreError::Corrupt(m)) if m.contains("idx format")
     ));
 
-    // 2. Missing files open_or_create cleanly; legacy_files_present checks either file.
+    // 2. Missing files open_or_create cleanly.
     let dir = tmp_dir();
     let t = SpTweaksTable::open_or_create(&dir, Height(5)).unwrap();
     assert_eq!((t.origin_height(), t.slot_count()), (Height(5), 0));
-
-    let dir = tmp_dir();
-    fs::write(SpTweaksTable::idx_dir(&dir), b"old-idx").unwrap();
-    assert!(SpTweaksTable::legacy_files_present(&dir));
-    fs::remove_file(SpTweaksTable::idx_dir(&dir)).unwrap();
-    fs::write(SpTweaksTable::body_dir(&dir), b"old-body").unwrap();
-    assert!(SpTweaksTable::legacy_files_present(&dir));
-    fs::write(SpTweaksTable::idx_dir(&dir), b"old-idx").unwrap();
-    let t = SpTweaksTable::open_or_create(&dir, Height(0)).unwrap();
-    assert!(!SpTweaksTable::legacy_files_present(&dir));
-    assert!(SpTweaksTable::files_present(&dir).unwrap());
-    t.put_block(Height(0), &[None]).unwrap();
 
     // 3. Incomplete dir repaired and origin mismatch rejected.
     let dir = tmp_dir();

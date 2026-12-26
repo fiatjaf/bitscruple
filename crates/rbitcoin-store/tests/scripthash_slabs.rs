@@ -50,9 +50,7 @@ fn alloc_header_rejects_a_free_head_past_bump() {
     write_alloc_header(&file, &state).unwrap();
     match read_alloc_header(&file) {
         Err(StoreError::Corrupt(_)) => {}
-        Ok((_, version)) => {
-            panic!("out-of-range free head must be Corrupt, read version {version}")
-        }
+        Ok(_) => panic!("out-of-range free head must be Corrupt"),
         Err(other) => panic!("out-of-range free head must be Corrupt, got {other}"),
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -74,7 +72,7 @@ fn alloc_header_accepts_a_free_head_that_ends_on_the_bump() {
     };
     state.free_head[0] = SH_PREFIX_PAGE as u64;
     write_alloc_header(&file, &state).unwrap();
-    let (got, _) = read_alloc_header(&file).unwrap();
+    let got = read_alloc_header(&file).unwrap();
     assert_eq!(got.free_head[0], SH_PREFIX_PAGE as u64);
     assert_eq!(got.bump, bump);
     let _ = std::fs::remove_dir_all(&dir);

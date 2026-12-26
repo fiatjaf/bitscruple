@@ -1,8 +1,0 @@
-# Stacked pull requests target the parent topic branch. CodeRabbit
-# otherwise reviews only the default branch. The default branch stays
-# included. inheritance keeps the organization review settings.
-inheritance: true
-reviews:
-  auto_review:
-    base_branches:
-      - "^prune/seqsigwit-keep-depth$"

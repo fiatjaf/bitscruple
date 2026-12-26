@@ -560,45 +560,15 @@ fn corrupt_delta_records_short_or_wrong_page_refuse_reads() {
     }
 }
 
-/// A schema-29 datadir with one confirmed create, its single spend slot at
-/// byte 16 of `spent.body`, and `meta` back at 29.
-fn schema_29_store(d: &std::path::Path) {
-    schema_29_store_with(d, |_| {});
-}
-
-/// Put a schema-29 spend slot at byte 16 of `spent.body`.
-fn write_spent_slot(d: &std::path::Path, slot: [u8; 8]) {
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(d.join("spent.body"))
-        .unwrap();
-    f.seek(SeekFrom::Start(16)).unwrap();
-    f.write_all(&slot).unwrap();
-}
-
-/// A committed 29 page log may hold spends the dense body does not. It came
-/// from a development build; refuse it instead of removing it unread.
+/// A populated `spent.body` without its `spent.delta/` refuses to open, even
+/// when the file reaches its published end.
 #[test]
-fn a_committed_schema_29_page_log_is_refused() {
-    let d = dir();
-    schema_29_store(&d);
-    std::fs::write(d.join("spend.pages"), b"image").unwrap();
-    std::fs::write(d.join("spend.pages.commit"), b"RBT1").unwrap();
-    let err = rbitcoin_store::Store::open_tiny(&d)
-        .err()
-        .expect("a committed 29 page log must refuse");
-    assert!(err.to_string().contains("development build"), "{err}");
-    assert!(d.join("spend.pages.commit").exists());
-    assert!(d.join("spend.pages").exists());
-}
-
-/// [`schema_29_store`] with `chain` run on the new store first.
-fn schema_29_store_with(d: &std::path::Path, chain: impl FnOnce(&rbitcoin_store::Store)) {
+fn a_populated_body_without_its_delta_is_refused() {
     use rbitcoin_store::header_table::HeaderRecord;
     use rbitcoin_store::tx_table::{InputRecord, OutputRecord, TxRecord};
 
-    let s = rbitcoin_store::Store::create_tiny(d).unwrap();
-    chain(&s);
+    let (_clean, d) = CleanDir::new();
+    let s = rbitcoin_store::Store::create_tiny(&d).unwrap();
     let hdr = HeaderRecord {
         prev_fk: Fk::NULL,
         version: 1,
@@ -626,168 +596,20 @@ fn schema_29_store_with(d: &std::path::Path, chain: impl FnOnce(&rbitcoin_store:
     // No block range names the create; the sync mark keeps it at open.
     s.txs.sync_class_a_named(1).unwrap();
     s.flush().unwrap();
+    let end = s.txs.spent.body_published_len();
     drop(s);
-    std::fs::remove_dir_all(delta_dir(d)).unwrap();
-    let mut meta = std::fs::read(d.join("meta")).unwrap();
-    meta[4..6].copy_from_slice(&29u16.to_le_bytes());
-    std::fs::write(d.join("meta"), meta).unwrap();
-}
-
-/// Schema-29 upgrade adoption atomicity: failure after adoption leaves meta
-/// current without legacy files; failure before adoption leaves meta at 29 so
-/// the next open re-adopts; and a schema-30 body missing `spent.delta/` always
-/// refuses open regardless of physical length.
-#[test]
-fn schema_29_upgrade_adoption_failure_and_schema_30_missing_delta() {
-    // 1. Failure after adoption already wrote SCHEMA_VERSION and removed legacy files.
-    let (_clean, d) = CleanDir::new();
-    schema_29_store(&d);
-    let meta =
-        rbitcoin_store::tx_table::encode_spent_slot(0, rbitcoin_primitives::Fk::NULL, 7).unwrap();
-    write_spent_slot(&d, meta);
-    let path = d.join("header.body");
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[..4].copy_from_slice(b"XXXX");
-    std::fs::write(&path, bytes).unwrap();
-    assert!(rbitcoin_store::Store::open_tiny(&d).is_err());
-    assert_eq!(
-        rbitcoin_store::store::check_meta(&d).unwrap(),
-        rbitcoin_primitives::SCHEMA_VERSION
-    );
-    assert!(!d.join("spend.pages.commit").exists() && !d.join("spend.pages").exists());
-
-    // 2. Failure before adoption leaves meta at 29; next open adopts dense spends.
-    let (_clean, d) = CleanDir::new();
-    schema_29_store(&d);
-    let slot =
-        rbitcoin_store::tx_table::encode_spent_slot(0, rbitcoin_primitives::Fk(9), 0).unwrap();
-    {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(d.join("spent.body"))
-            .unwrap();
-        f.seek(SeekFrom::Start(16)).unwrap();
-        f.write_all(&slot).unwrap();
-    }
-    std::fs::write(delta_dir(&d), b"x").unwrap();
-    assert!(rbitcoin_store::Store::open_tiny(&d).is_err());
-    assert_eq!(rbitcoin_store::store::check_meta(&d).unwrap(), 29);
-    std::fs::remove_file(delta_dir(&d)).unwrap();
-    drop(SpendPageLog::create(&d).unwrap());
-    let s = rbitcoin_store::Store::open_tiny(&d).unwrap();
-    assert_eq!(s.spend_directory_slot(16).unwrap(), Some(slot));
-    drop(s);
-    assert_eq!(
-        rbitcoin_store::store::check_meta(&d).unwrap(),
-        rbitcoin_primitives::SCHEMA_VERSION
-    );
-
-    // 3. Schema-30+ body without spent.delta refuses even if physical len reaches end.
-    let (_clean, d) = CleanDir::new();
-    schema_29_store(&d);
-    {
-        let s = rbitcoin_store::Store::open_tiny(&d).unwrap();
-        assert_eq!(
-            rbitcoin_store::store::check_meta(&d).unwrap(),
-            rbitcoin_primitives::SCHEMA_VERSION
-        );
-        let end = s.txs.spent.body_published_len();
-        drop(s);
-        std::fs::remove_dir_all(delta_dir(&d)).unwrap();
-        let f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(d.join("spent.body"))
-            .unwrap();
-        if f.metadata().unwrap().len() < end {
-            f.set_len(end).unwrap();
-        }
+    std::fs::remove_dir_all(delta_dir(&d)).unwrap();
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .open(d.join("spent.body"))
+        .unwrap();
+    if f.metadata().unwrap().len() < end {
+        f.set_len(end).unwrap();
     }
     let err = rbitcoin_store::Store::open_tiny(&d)
         .err()
-        .expect("a schema-30 body without spent.delta must refuse");
+        .expect("a body without spent.delta must refuse");
     assert!(err.to_string().contains("spent.delta is missing"), "{err}");
-}
-
-/// Heights `0..20` sealed at the tip, then `confirmed[16]` nulled: the
-/// crash an older binary left in the block that holds the sealed tip.
-#[cfg(debug_assertions)]
-fn sealed_chain_with_tip_block_hole(s: &rbitcoin_store::Store) {
-    use rbitcoin_primitives::{Fk, Height};
-    use rbitcoin_store::header_table::{block_header_hash, HeaderRecord};
-
-    let write = rbitcoin_store::ClassCWrite::new();
-    let mut parent = [0u8; 32];
-    let mut prev = Fk::NULL;
-    for h in 0..20u32 {
-        let mut merkle = [0u8; 32];
-        merkle[0] = h as u8;
-        let (timestamp, bits) = (h + 1, 0x207fffff);
-        let rec = HeaderRecord {
-            prev_fk: prev,
-            version: 1,
-            timestamp,
-            bits,
-            nonce: h,
-            merkle_root: merkle,
-            hash: block_header_hash(1, &parent, &merkle, timestamp, bits, h),
-            size: 0,
-            weight: 0,
-        };
-        parent = rec.hash;
-        prev = s.put_header(&rec).unwrap();
-        s.confirmed.set(&write, Height(h), prev).unwrap();
-    }
-    s.headers.flush().unwrap();
-    s.flush_class_c_tip().unwrap();
-    s.confirmed.arr.set(&write, 16, 0).unwrap();
-    s.confirmed.flush().unwrap();
-    rbitcoin_store::spend_durable::SpendDurable::new(17, 17)
-        .store(s.path())
-        .unwrap();
-}
-
-/// An upgrade that cuts a hole in the sealed tip block and stops before the
-/// spend delta adopts `spent.body` leaves `meta` at 29 and arms no mark. A
-/// mark needs `meta` 31, and a 31 datadir with a populated body and no
-/// `spent.delta/` refuses to open. The next open adopts the
-/// spends, then makes the cut durable.
-#[cfg(debug_assertions)]
-#[test]
-fn an_upgrade_stopped_after_the_tip_hole_cut_adopts_again() {
-    use rbitcoin_primitives::Height;
-
-    let (_clean, d) = CleanDir::new();
-    schema_29_store_with(&d, sealed_chain_with_tip_block_hole);
-    let slot =
-        rbitcoin_store::tx_table::encode_spent_slot(0, rbitcoin_primitives::Fk(9), 0).unwrap();
-    {
-        use std::io::{Seek, SeekFrom, Write};
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .open(d.join("spent.body"))
-            .unwrap();
-        f.seek(SeekFrom::Start(16)).unwrap();
-        f.write_all(&slot).unwrap();
-    }
-    // The stop: a `spent.delta` that is a file fails the open after the cut
-    // and before the adoption.
-    std::fs::write(delta_dir(&d), b"x").unwrap();
-    assert!(rbitcoin_store::Store::open_tiny(&d).is_err());
-    assert_eq!(
-        rbitcoin_store::store::check_meta(&d).unwrap(),
-        29,
-        "the tip hole cut published meta before the adoption"
-    );
-    std::fs::remove_file(delta_dir(&d)).unwrap();
-    let s = rbitcoin_store::Store::open_tiny(&d).unwrap();
-    assert_eq!(s.spend_directory_slot(16).unwrap(), Some(slot));
-    assert_eq!(s.confirmed.tip_height(), Some(Height(15)));
-    drop(s);
-    assert_eq!(
-        rbitcoin_store::store::check_meta(&d).unwrap(),
-        31,
-        "the reopen publishes 31 after the adoption"
-    );
 }
 
 /// The open filter checks only pages a generation wrote while sealing spends
@@ -1096,38 +918,22 @@ fn sealed_notes_far_from_slot_zero_read_back() {
     assert_eq!(log.slots_at(&abs).unwrap(), want);
 }
 
-/// Legacy commit refusal (32B earlier build & 128B layout-3), post-adopt
-/// leftover schema-29 file cleanup without re-adopting, and open-filter ring
-/// overflow scanning pages outside the ring.
+/// A commit of another length or layout is refused, and the open filter scans
+/// pages outside the ring once the ring has overflowed.
 #[test]
-fn legacy_commit_refusal_leftover_v29_cleanup_and_ring_overflow_filter() {
-    for (tag, patch_layout3, len) in [("earlier", false, 32usize), ("layout3", true, 128)] {
+fn commit_layout_refusal_and_ring_overflow_filter() {
+    for (tag, patch_layout, len) in [("short", false, 32usize), ("layout", true, 128)] {
         let d = dir();
         drop(SpendPageLog::create(&d).unwrap());
         let mut old = std::fs::read(commit_path(&d)).unwrap();
-        if patch_layout3 {
+        if patch_layout {
             old[6..8].copy_from_slice(&3u16.to_le_bytes());
         }
         old.truncate(len);
         std::fs::write(commit_path(&d), old).unwrap();
-        let err = reload(&d, 1 << 20).err().expect("old commit refuses");
-        assert!(err.to_string().contains("wipe datadir"), "{tag}: {err}");
+        let err = reload(&d, 1 << 20).err().expect("another layout refuses");
+        assert!(err.to_string().contains("commit layout"), "{tag}: {err}");
     }
-
-    let d = dir();
-    schema_29_store(&d);
-    let first =
-        rbitcoin_store::tx_table::encode_spent_slot(0, rbitcoin_primitives::Fk::NULL, 1).unwrap();
-    let second =
-        rbitcoin_store::tx_table::encode_spent_slot(0, rbitcoin_primitives::Fk::NULL, 2).unwrap();
-    write_spent_slot(&d, first);
-    drop(rbitcoin_store::Store::open_tiny(&d).unwrap());
-    write_spent_slot(&d, second);
-    std::fs::write(d.join("spend.pages"), b"leftover image").unwrap();
-    std::fs::write(d.join("spend.pages.commit"), b"leftover commit").unwrap();
-    let s = rbitcoin_store::Store::open_tiny(&d).unwrap();
-    assert_eq!(s.spend_directory_slot(16).unwrap(), Some(first));
-    assert!(!d.join("spend.pages.commit").exists() && !d.join("spend.pages").exists());
 
     let d = dir();
     let pub_len = 2 * 4096u64;
@@ -1334,7 +1140,7 @@ fn a_torn_fold_is_copied_again_at_open() {
     }
     body.fail_writes = true;
     let log = SpendPageLog::create_with(&d, SMALL).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     let mut failed = false;
     for page in 0..PAGES {
         log.note_slots(&[(page * 4096 + 16, page_meta(page, 1))])
@@ -1519,7 +1325,7 @@ fn folded_page_override_published_end_guard_and_reclaim_floors() {
 /// room in a cap this small.
 fn fill_without_folding(d: &std::path::Path, policy: Policy, body: &mut MemBody) -> SpendPageLog {
     let log = SpendPageLog::create_with(d, policy).unwrap();
-    log.adopt_v29(body).unwrap();
+    log.mark_body_folded(body).unwrap();
     let notes: Vec<(u64, [u8; 8])> = (0..PAGES)
         .map(|page| (page * 4096 + 16, page_meta(page, 1)))
         .collect();
@@ -1689,7 +1495,7 @@ fn a_record_folds_once_it_spends_half_its_page_s_unset_slots() {
         ..CARRY
     };
     let log = SpendPageLog::create_with(&d, policy).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     log.note_slots(&[folds.clone(), carried.clone(), vec![dies]].concat())
         .unwrap();
     folding_commit(&log, 1, |_| Ok(true), &mut body, None).unwrap();
@@ -1752,7 +1558,7 @@ fn a_fold_file_replays_onto_a_shorter_body() {
     }
     body.fail_writes = true;
     let log = SpendPageLog::create_with(&d, SMALL).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     for page in 0..PAGES {
         log.note_slots(&[(page * 4096 + 16, page_meta(page, 1))])
             .unwrap();
@@ -1912,7 +1718,7 @@ fn many_fold_rounds_keep_each_pages_latest_note() {
         ..Policy::DEFAULT
     };
     let log = SpendPageLog::create_with(&d, policy).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     let note = |round: u8| {
         let notes: Vec<(u64, [u8; 8])> = (0..FOLD_PAGES)
             .map(|page| (page * 4096 + 16, page_meta(page, round)))
@@ -2082,7 +1888,7 @@ fn a_page_over_zeroes_folds_without_the_page_before_it() {
     }
     body.bytes[4096 + 16..4096 + 24].fill(0);
     let log = SpendPageLog::create_with(&d, Policy::DEFAULT).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     // Page 2 spends 300 of its 512 slots: past half, so it folds when touched.
     let page2: Vec<(u64, [u8; 8])> = (0..300u64)
         .map(|i| (2 * 4096 + 8 * i, page_meta(2, 1)))
@@ -2382,7 +2188,7 @@ fn tear_blocks(path: &std::path::Path, offset: u64, len: u64) {
 #[cfg(debug_assertions)]
 /// Run `f`, which ends in one commit, then crash before that commit's
 /// rename and tear every 4 KiB block a write touched in a file that existed
-/// before `f` to zeroes: the torn page of finding 107. A length cut that
+/// before `f` to zeroes: a torn page. A length cut that
 /// ends mid-block tears that block too. Files `f` created are not torn; no
 /// commit names them.
 fn crash_tearing_writes(d: &std::path::Path, f: impl FnOnce()) {
@@ -2650,7 +2456,7 @@ fn dense_page_touch_fold_guards_and_failed_publish_retry() {
     // 1. Dense page folds on touch, writing only the new note to delta.
     let (d, mut body) = sd_body(4 * 4096);
     let log = SpendPageLog::create_with(&d, Policy::DEFAULT).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     log.note_slots(&dense_notes(1, 300, 1)).unwrap();
     reporting_commit(&log, 1, |_| Ok(true), &mut body, None).unwrap();
     log.note_slots(&[(4096 + 400 * 8, [9u8; 8])]).unwrap();
@@ -2906,10 +2712,10 @@ fn debug_publish_header_guard_landed_commit_and_rebase_retention() {
     assert_eq!(reload(&d, pub_len).unwrap().slot(a.0).unwrap(), Some(a.1));
 }
 
-/// Earlier-build layout refuses open before copying any fold file, and a sealed
+/// Another commit layout refuses open before copying any fold file, and a sealed
 /// spend is not zeroed if a reorg occurs during the merge phase.
 #[test]
-fn earlier_build_refuses_before_fold_and_sealed_spend_survives_reorg() {
+fn another_commit_layout_refuses_before_fold_and_sealed_spend_survives_reorg() {
     let d = dir();
     drop(SpendPageLog::create(&d).unwrap());
     let mut old = std::fs::read(commit_path(&d)).unwrap();
@@ -2932,7 +2738,7 @@ fn earlier_build_refuses_before_fold_and_sealed_spend_survives_reorg() {
     let err = SpendPageLog::load_with(&d, &mut body, Policy::DEFAULT)
         .err()
         .expect("layout 3 refuses");
-    assert!(err.to_string().contains("wipe datadir"), "{err}");
+    assert!(err.to_string().contains("commit layout"), "{err}");
     assert!(body.bytes.iter().all(|&b| b == 0));
 
     let d = dir();
@@ -3106,7 +2912,7 @@ fn a_fold_file_that_stays_fails_the_checkpoint() {
         body.bytes[at..at + 8].copy_from_slice(&[0xa5; 8]);
     }
     let log = SpendPageLog::create(&d).unwrap();
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     log.note_slots(&half_page(2, 1)).unwrap();
     folding_commit(&log, 1, |_| Ok(true), &mut body, None).unwrap();
     log.note_slots(&[(2 * 4096 + 300 * 8, [9u8; 8])]).unwrap();
@@ -3191,7 +2997,7 @@ fn notes_a_failed_checkpoint_sealed_still_hold_the_edge_cap() {
         ..SMALL
     };
     let log = Arc::new(SpendPageLog::create_with(&d, policy).unwrap());
-    log.adopt_v29(&body).unwrap();
+    log.mark_body_folded(&body).unwrap();
     let mut tip = 0;
     let mut failed = 0;
     while failed == 0 {
@@ -3555,7 +3361,7 @@ fn a_merge_streams_in_bounded_chunks_and_recovers_after_mid_merge_failure() {
         ..SMALL
     };
     let log2 = SpendPageLog::create_with(&d2, fold_policy).unwrap();
-    log2.adopt_v29(&fold_body).unwrap();
+    log2.mark_body_folded(&fold_body).unwrap();
     let fold_pages = [4096u64, 2 * 4096, 3 * 4096, 4 * 4096];
     log2.note_slots(&fold_pages.map(|p| (p + 16, page_meta(p / 4096, 1))))
         .unwrap();

@@ -5,9 +5,9 @@
 use crate::bulk_io::ReadOp;
 use crate::delta_loc::{
     checkpoint_prefix, create_table_file, decode_create_pair, encode_create_ovf_row,
-    load_create_ovf, loc_file_off, loc_within, migrate_create_ovf_v22_if_needed, open_table_file,
-    pack_create_pair, refuse_ovf_hole, strides_from_aligned_len, unresolved_ovf_cut, OvfLoad,
-    CREATE_OVF_HOLE, CREATE_OVF_SLOT, IDX_STRIDE, LOC_WINDOW,
+    load_create_ovf, loc_file_off, loc_within, open_table_file, pack_create_pair, refuse_ovf_hole,
+    strides_from_aligned_len, unresolved_ovf_cut, OvfLoad, CREATE_OVF_HOLE, CREATE_OVF_SLOT,
+    IDX_STRIDE, LOC_WINDOW,
 };
 use crate::error::StoreError;
 use crate::file::{TableFile, FILE_HEADER_LEN};
@@ -116,9 +116,6 @@ impl CreateLoc {
     ) -> Result<Self, StoreError> {
         let loc = open_table_file(&dir.join("create.loc"), TableKind::DeltaLoc)?;
         let ovf_path = dir.join("create.loc.ovf");
-        if ovf_path.exists() {
-            migrate_create_ovf_v22_if_needed(&ovf_path)?;
-        }
         let ovf = if ovf_path.exists() {
             open_table_file(&ovf_path, TableKind::DeltaLoc)?
         } else {

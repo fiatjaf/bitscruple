@@ -70,9 +70,8 @@ fn strong_bits_grow_past_the_old_256_mib_reservation() {
     drop(t);
 }
 
-/// Two flushes of the bit image and one store all return. Loom cannot run
-/// this: the flush lock is a real mutex, and a second waiter blocks the
-/// model thread. A store that returned is on disk once the mark is clean.
+/// Two flushes of the bit image and one store all return. A store that
+/// returned is on disk once the mark is clean.
 #[test]
 fn two_strong_flushes_keep_a_store_that_returned() {
     use std::sync::atomic::{AtomicBool, Ordering};

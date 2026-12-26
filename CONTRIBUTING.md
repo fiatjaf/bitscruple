@@ -2,162 +2,30 @@
 
 ## Getting started
 
-**Nix is not required** to clone, compile, run `--smoke`, or send a PR.
-CI pins **rustc 1.99.1**; [`rust-toolchain.toml`](./rust-toolchain.toml) makes
-[rustup](https://rustup.rs) install that channel (plus `rustfmt` and `clippy`)
-the first time you run `cargo` in this tree. [`rust-forward.toml`](./rust-forward.toml)
-is the newer compiler the `toolchains` job checks. It is not the compiler
-you develop with. Later pulls move that channel forward.
-
-Operator Linux binaries stay the musl path in [`README.md`](./README.md) /
-[`docs/operator/setup.md`](./docs/operator/setup.md). This section is **developing the tree**.
-
-### Prerequisites
-
-| Need | Why | Typical install |
-|------|-----|-----------------|
-| **Git** | Clone this repo. Do **not** `git clone --recurse-submodules` — that would pull all of Bitcoin Core. Consensus tests sparse-clone ~16 MiB via [`scripts/core-functional/init-submodule.sh`](./scripts/core-functional/init-submodule.sh). | [git-scm.com](https://git-scm.com) (Windows: Git for Windows, includes Git Bash) |
-| **Rust 1.99** via rustup | Workspace `rust-version` / CI. Distro `apt install rustc` / Homebrew `rust` will **not** honor `rust-toolchain.toml`. | [rustup.rs](https://rustup.rs) — then `cd` into the clone; `rustc --version` should print `1.99.1` |
-| **C compiler** | `rbitcoin-node` / `rbitcoin-cli` link **mimalloc** (`libmimalloc-sys` compiles it with the `cc` crate). rust-bitcoin's secp256k1 also compiles C. | Linux: `gcc` or `clang` (`build-essential` on Debian/Ubuntu). macOS: `xcode-select --install`. Windows: MSVC **Build Tools** ("Desktop development with C++"); rustup's default host is `x86_64-pc-windows-msvc` |
-| **Bash** | Helper `scripts/*.sh` and the Windows/macOS CI smoke. | Linux/macOS: `/bin/bash`. Windows: **Git Bash** (same shell CI uses). PowerShell can `cargo build` but not those scripts |
-
-First `cargo` also fetches crates.io deps. Keep several **GiB** free for `target/`.
-
-### Clone and first build
+[`rust-toolchain.toml`](./rust-toolchain.toml) pins **rustc 1.99.1**, and
+[rustup](https://rustup.rs) installs it (with `rustfmt` and `clippy`) the
+first time you run `cargo` in this tree. You also need a C compiler: the
+binaries link **mimalloc**, and secp256k1 compiles C.
 
 ```bash
-git clone https://github.com/rbitcoin-org/rbitcoin.git
-cd rbitcoin
-# rustup reads rust-toolchain.toml (1.99.1 + rustfmt + clippy)
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dev}"   # matches CI; optional
-rustc --version   # expect 1.99.1
 cargo build -p rbitcoin-node -p rbitcoin-cli
-```
-
-Windows **cmd**: `set CARGO_TARGET_DIR=target\dev` then the same `cargo build`.
-PowerShell: `$env:CARGO_TARGET_DIR = "target/dev"`. Git Bash: same `export` as above.
-
-Binaries land at `$CARGO_TARGET_DIR/debug/rbitcoin-node` (`.exe` on Windows).
-Without `CARGO_TARGET_DIR`, cargo uses `target/debug/`.
-
-### Smoke (create a tiny store, exit)
-
-Same flag the required `windows` / `macos` CI jobs run:
-
-```bash
-# Unix — datadir is disposable
-./target/dev/debug/rbitcoin-node --smoke \
-  --datadir /tmp/rb-smoke --log-level error
-```
-
-```bat
-REM Windows cmd (adjust path if you did not set CARGO_TARGET_DIR)
-target\dev\debug\rbitcoin-node.exe --smoke --datadir %TEMP%\rb-smoke --log-level error
-```
-
-Do **not** point `--datadir` at a mainnet tree for this. Next: first-hour
-a first hour (mine → Electrum → Esplora) in [`docs/operator/operations.md`](./docs/operator/operations.md#first-hour)
-using this cargo binary (not the musl `target/release/` install).
-
-### What works on each OS
-
-Linux is the **supported operator IO** target (`io_uring` when the ring opens).
-Darwin defaults to libc **pread** (`RBITCOIN_IO=pool` opts into the pool session); Windows to **IOCP** (no IoRing). Matrix:
-[`docs/io-modality.md`](./docs/io-modality.md). PR CI still smokes native store
-IO on Windows and Darwin.
-
-| You want | Linux | macOS | Windows |
-|----------|-------|-------|---------|
-| `cargo build -p rbitcoin-node -p rbitcoin-cli` | yes | yes | yes |
-| `rbitcoin-node --smoke` | yes | yes | yes |
-| `./scripts/ci-os-smoke.sh` (store platform + mmap fuse + query confirm + `--smoke`) | yes | yes — the required `macos` job runs it on the suite's binaries | **Git Bash** — this **is** the required `windows` job |
-| `cargo fmt --all` / `cargo clippy --workspace --all-targets -- -D warnings` | yes | yes | yes |
-| `cargo test --workspace` (the required `test` job runs that suite once via `./scripts/coverage.sh`; the `coverage` job checks the lcov) | yes | yes, with `--features skip-flushes` (TESTING.md). The required `macos` job runs it after the smoke. Needs `flock` (below) | use **WSL2** (Ubuntu + rustup inside the distro). Native CI does **not** run the full workspace suite |
-| `./scripts/coverage.sh` / `cargo deny` / `./scripts/ast-grep.sh` | yes (install extras below, or Nix) | possible; not the CI host | not the supported path |
-| `nix develop` / `nix-shell` | optional pin (below) | optional pin (below) — `aarch64-darwin` | no |
-
-**macOS Intel vs Apple Silicon:** rustup installs a native toolchain. CI `macos` is
-`macos-26` (aarch64). You can develop on either; Release Darwin zips are **aarch64
-only** and ad-hoc signed ([`docs/operator/setup.md`](./docs/operator/setup.md)).
-
-**WSL2:** treat it as Linux. Install rustup *inside* the distro (not the Windows
-one), clone on the Linux filesystem (`~/…`, not `/mnt/c/…`) so IO and line
-endings stay sane. If Git Bash `.sh` scripts fail with `$'\r'` / "bad
-interpreter", the clone used CRLF — `git config core.autocrlf input` and
-re-checkout.
-
-An editor with **rust-analyzer** at the repo root picks up `rust-toolchain.toml`.
-
-### Core JSON (consensus tests)
-
-`cargo test` for consensus Core vectors stages Bitcoin Core **master `f9e4b897`**
-`src/test/data/*.json` from `third_party/bitcoin`. If that tree is missing,
-tests run [`scripts/core-functional/init-submodule.sh`](./scripts/core-functional/init-submodule.sh)
-(sparse clone, ~16 MiB). The script needs **git**, **bash**, and **`flock`**:
-
-- Linux: `flock` is from util-linux (usual distro default).
-- macOS: not always present — `brew install flock` (or run the script after
-  that package is on `PATH`).
-- Windows: Git Bash often has **no** `flock`; native `Command::new` on a `.sh`
-  also fails. Populate the sparse checkout from WSL or skip to store/node smoke.
-  Do not `git submodule update --init` (full Core clone).
-
-You can also run the script yourself before the first consensus test:
-
-```bash
-./scripts/core-functional/init-submodule.sh
-```
-
-Run it again after a pull that moves the pin. The tests only check that
-the tree exists, so an older checkout stays in use and can lack the rows
-a new test reads. The script force-checks-out the pin, which discards
-tracked edits in `third_party/bitcoin`: save them first. If
-`RBITCOIN_CORE_DATA` is set, the tests read that directory instead of
-`third_party/bitcoin`, so point it at a corpus from the new pin or unset it.
-
-### Day-to-day commands
-
-```bash
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dev}"
-cargo fmt --all                            # includes nested fuzz/ crate
+cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p rbitcoin-primitives --test suite  # fast sanity
-cargo test -p rbitcoin-store --test suite        # store (tests pass Tiny at open; production default is Mainnet)
-cargo test --workspace                           # default suite — Linux / macOS; see table
-./scripts/ci-os-smoke.sh                         # Windows/macOS PR surface
+cargo test -p rbitcoin-store --test suite        # one crate
+cargo test --workspace                           # everything
 ```
 
-Suite tiers, the [suite speed budget](./TESTING.md#suite-speed-budgets-default-tier),
-and coverage: [`TESTING.md`](./TESTING.md). Design:
-[`docs/architecture.md`](./docs/architecture.md). Map: [`docs/README.md`](./docs/README.md).
-
-### Optional tools (CI extras)
-
-Not needed to compile or `--smoke`. CI installs prebuilts; locally:
-
-| Tool | Local | Job |
-|------|-------|-----|
-| **cargo-deny** | `cargo install cargo-deny --locked` then `cargo deny check` | `qc` |
-| **ast-grep** | [ast-grep.github.io](https://ast-grep.github.io) (or Nix) then `./scripts/ast-grep.sh` | `qc` |
-| **cargo-llvm-cov** | `cargo install cargo-llvm-cov --locked` + `rustup component add llvm-tools-preview` then `./scripts/coverage.sh` | `coverage` |
-
-### Optional Nix (Linux / macOS)
-
-[`flake.nix`](./flake.nix) `devShells` cover `x86_64-linux`, `aarch64-linux`, and
-`aarch64-darwin`. They pin rustc to the same `flake.lock` as musl release builds
-and set `CARGO_TARGET_DIR=target/dev` plus `RUSTFLAGS=-Dwarnings`:
+[`.github/workflows/ci.yml`](./.github/workflows/ci.yml) runs the same
+commands. To see that a build works, create a tiny store and exit:
 
 ```bash
-nix develop   # or nix-shell — both read flake.lock, not floating <nixpkgs>
+./target/debug/rbitcoin-node --smoke --datadir /tmp/rb-smoke --log-level error
 ```
 
-That is **not** the operator binary (`nix build .#rbitcoin-musl`). Details:
-[`docs/reproducible-builds.md`](./docs/reproducible-builds.md).
-
-**Release `packages` stay Linux-only** (`nix build` has no `aarch64-darwin`
-attribute). The dev shell pins tool versions and builds nothing that ships, so
-the static-musl constraint that excludes Darwin from `packages` does not apply
-to it. Darwin operator binaries come from the `macos-26` release job, not Nix.
+Suites, fixtures, and the [suite speed budget](./TESTING.md#suite-speed-budgets-default-tier):
+[`TESTING.md`](./TESTING.md). Design: [`docs/architecture.md`](./docs/architecture.md).
+Map: [`docs/README.md`](./docs/README.md). Installing a node:
+[`docs/operator/setup.md`](./docs/operator/setup.md).
 
 ## Principles
 
@@ -177,11 +45,8 @@ engineering.
    operator can trigger is removed rather than covered by a unit. A new
    or expanded default-suite test stays inside the
    [suite speed budget](./TESTING.md#suite-speed-budgets-default-tier).
-3. Every PR must keep production line coverage **≥ 92%** (`LH*100 >= LF*92`).
-   Nightly branch coverage stays ≥90% when measured. Same bar as CI via
-   `./scripts/coverage.sh`. CRAP `--fail-above 30` with the allowlist in
-   `.cargo-crap.toml`. Hold the floor by covering from the surface journey
-   or by deleting unreachable lines, not by adding a private-helper test.
+3. Cover new code from the surface journey, or delete unreachable lines. Do
+   not add a private-helper test.
 4. Target is **production server-side** node software (wallet backends, etc.).
    Tip-mode mempool and tx relay are **in scope**. `--prune-seqsigwit`
    (a 288-block witness window, not Core `-prune`) and the tests' `generate`
@@ -226,8 +91,7 @@ engineering.
    a journey.
 
    A unit is only for the cases in [Units](./TESTING.md#units). Behavior no peer, client, or operator can
-   trigger is deleted, not unit-tested. Core functional is nightly, not a
-   substitute for that journey.
+   trigger is deleted, not unit-tested.
 9. **RAM and CPU are design inputs.** This node indexes chain-scale
    structures (tens of millions of keys, hundred-MiB arrays, GiB-class
    heads). Iterating those structures is expensive. Every algorithm should
@@ -258,9 +122,7 @@ engineering.
     A replacement deletes the old branch in the same change (code-shape
     rule 9). Do not split Core-faithful opcode loops or io_uring machines
     to beat a line count. Full rules, extract policy, and clippy allows:
-    [`docs/code-shape.md`](./docs/code-shape.md). Named 0.6.0 extracts
-    (**Q-61**) are Completed; residual peels:
-    [`docs/quality.md`](./docs/quality.md) **R-10**.
+    [`docs/code-shape.md`](./docs/code-shape.md).
 11. **Crate visibility is the production graph; the suite reads it through
     `#[doc(hidden)]`.** Library tests live in `tests/suite` and link the
     normal rlib, so an item a test reaches is `pub` with `#[doc(hidden)]`.
@@ -273,8 +135,7 @@ engineering.
     intentional. rustc does not report a dead hidden item, so a change that
     removes the last caller removes the callee in the same change
     (code-shape rule 9); `#[allow(dead_code)]` is not a fix, in `src/` or in
-    a suite root. `./scripts/unused-pub.sh` fails `qc` on a `pub` item that
-    no other code names.
+    a suite root.
 
     Test hooks in production files are `#[cfg(debug_assertions)]`, and every
     debug node runs that code, so a hook is either a bounded counter (`Cell`
@@ -287,88 +148,19 @@ engineering.
 
     A `cfg(debug_assertions)` gate never covers an import or re-export that
     production code uses, and it never changes a production constant or
-    code path. The node redials, retries SAM, and defers an SV2 budget on
+    code path. The node redials and retries SAM on
     one interval each; a test that waits on that sleep passes the short
-    duration in. How CI compiles the release profile is in
-    [`TESTING.md`](TESTING.md#coverage). Tests drive the shipped function
+    duration in. Tests drive the shipped function
     (principle 8), not a second test-only wrapper or `*_for_test` backdoor.
 
     IO-shape pins prefer session/table instance stats or on-disk file state
-    over a thread-local probe. Fuzz-only `pub` is the same smell — prefer
-    the in-crate graph or the published **binary** surface (`rbitcoin-node`
-    / CLI) even if the harness pays a little extra setup, rather than
-    exporting helpers solely for `fuzz/`.
+    over a thread-local probe.
 
 ## Workflow
 
-Unreleased notes are one file per pull in [`changelog.d/`](./changelog.d/).
-Do not edit [`CHANGELOG.md`](./CHANGELOG.md) on a feature branch. The release
-cut folds those files in. Owner: [`docs/releases.md`](./docs/releases.md).
-
-Required **jobs** match [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)
-(`qc`, `test`, `windows`, `macos`, `coverage`, `pread-release`, `toolchains`).
-`qc` is fmt, ast-grep, unwrap-ratchet, hex-ratchet, page-write-ratchet, deny,
-the script self-tests, then clippy, on one runner.
-
-`pread-release` runs the Linux libc backend for `rbitcoin-store` and
-`rbitcoin-query` (`RBITCOIN_IO=pread`), then `cargo check --release` and
-`cargo doc`.
-`toolchains` is the fuzz-run self-test, then `cargo check --workspace --all-targets`,
-`cargo clippy`, `cargo doc`, and `cargo test --workspace --doc` on the channel in
-[`rust-forward.toml`](./rust-forward.toml). The workspace suite on that channel
-is nightly (`forward-suite.yml`).
-
-`pread-release`, `toolchains`, and `nixos-module-eval` wait for `qc` only.
-They read no suite artifact. `coverage` still waits for `qc` and `test`. The
-module eval does not gate `coverage`. It is not a Protected status check
-until the ruleset names `nixos-module-eval`.
-
-`macos` builds the workspace suite once on `macos-26` with
-`--features skip-flushes`, runs the smoke from those binaries, checks the
-shipped `rbitcoin-node` and `rbitcoin-cli` features with `cargo check`, then
-runs the suite. It starts with the other jobs,
-not after `qc` and `test`. The `test` job does not set `RBITCOIN_IO` and
-stays on 1.99.
-
-Label **`nixos-module-runtime`** to run the NixOS module qemu test (not
-eval). That job is not required.
-
-**Agents** open [`docs/ORIENT.md`](./docs/ORIENT.md) when the area is
-unclear, follow the agent contract in
-[`docs/how-we-plan.md`](./docs/how-we-plan.md#agent-contract), and use
-[`.agents/skills/ship-pr/SKILL.md`](./.agents/skills/ship-pr/SKILL.md) to
-open or update a pull request. Humans use ordinary git. The bot host file
-does not apply to them.
-
-Humans who want the same gates offline (Nix optional; rustup 1.99 is enough):
-
-```bash
-# nix develop   # Linux and aarch64-darwin — pin via flake.lock; or rustup + rust-toolchain.toml
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target/dev}"
-cargo fmt --all -- --check                 # includes nested fuzz/ crate
-# rustc warnings are denied via workspace.lints (+ RUSTFLAGS=-Dwarnings in the Nix shell)
-cargo build --workspace --all-targets
-cargo clippy --workspace --all-targets -- -D warnings
-cargo deny check                 # advisories + licenses (deny.toml)
-cargo build -p rbitcoin-node -p rbitcoin-cli
-cargo test --workspace
-./scripts/coverage.sh
-```
-
-To match PR CI on Windows, run `./scripts/ci-os-smoke.sh` in Git Bash instead
-of the full workspace suite. On macOS, run `./scripts/ci-os-smoke.sh` and
-`cargo test --workspace --exclude rbitcoin-bench --features skip-flushes`,
-which are the two test runs of the required `macos` job.
-
-### Release binaries (portable static, byte-identical)
-
-Do **not** treat host or nix-shell `cargo build --release` as the operator
-binary. Musl pin, `repro-build.sh` / `repro-check.sh`, and the tag/branch
-scripts: [`docs/reproducible-builds.md`](./docs/reproducible-builds.md),
-[`docs/releases.md`](./docs/releases.md). Operator install:
-[`docs/operator/setup.md`](./docs/operator/setup.md). PR `windows` / `macos` jobs smoke native store
-IO; they do not package zips. GitHub Releases:
-[`.github/workflows/release.yml`](./.github/workflows/release.yml).
+Before a commit: `cargo fmt --all`, clippy as in
+[Getting started](#getting-started), and `cargo test --workspace`.
+**Agents** open [`docs/ORIENT.md`](./docs/ORIENT.md) when the area is unclear.
 
 ## Commits
 
@@ -387,26 +179,6 @@ A security fix is the exception. Report it privately first
 ([`SECURITY.md`](./SECURITY.md)), including a remote denial of service.
 That is how a patch can land on master and on a published line before
 the details are public.
-
-### Automated review
-
-CodeRabbit reviews the pull request, then rearden-grok, then a person.
-Both of those first reviews are automated. Read each comment. Fix a
-comment that names a real wrong result. Push back when it is wrong, out
-of scope, or in conflict with a rule in this file, in
-[`TESTING.md`](./TESTING.md), or in the owner doc for the area. Pushing
-back is expected. A short reply on that comment is the answer either way.
-
-Have a good LLM review the change well before the first push. That is how the
-author gets through the CodeRabbit review and the rearden-grok review
-faster. An agent that did not write the code catches more of what those
-two will flag.
-
-The required `test` job runs on every pull request. Keep a new
-default-suite test inside the
-[suite speed budget](./TESTING.md#suite-speed-budgets-default-tier).
-That section owns the wall-time limits and the rule for a test that
-would raise them.
 
 ## Issues and reviews
 
@@ -451,8 +223,7 @@ The comment to post:
       [`TESTING.md`](./TESTING.md). For a new `#[test]`, the PR names the
       closest existing journey and says why it does not fit. A behavior no
       peer, client, or operator can trigger is deleted. No caller-of-tests,
-      no twin for the same reject. Core functional is not the PR pin
-      ([`TESTING.md`](./TESTING.md#true-journeys)). A new or expanded
+      no twin for the same reject.  A new or expanded
       default-suite test stays inside the
       [suite speed budget](./TESTING.md#suite-speed-budgets-default-tier).
 - [ ] Core-facing RPC / P2P / Electrum / Esplora: [`COMPAT.md`](./COMPAT.md)
@@ -462,17 +233,14 @@ The comment to post:
       Tests drive shipped functions, not `*_for_test` backdoors. A
       `cfg(debug_assertions)` hook is a bounded counter or opt-in, and
       gates no production import, constant, or code path. A test that
-      waits on redial, SAM retry, or the SV2 cooldown passes that duration
-      in. Fuzz does not
-      grow `pub` without considering the binary
-      surface.
+      waits on redial or SAM retry passes that duration in.
 - [ ] Store changes respect Class A/B/C and allocate-then-publish
 - [ ] Experimental / milestone honesty preserved in user-facing docs when relevant
 - [ ] No restating `//` comments. Remaining line comments name an invariant,
       protocol, `SAFETY` requirement, or library quirk the types cannot state.
 - [ ] A doc comment or attribute still sits on the item it was written
       for. A new item goes above an existing block, and a deleted item takes
-      its block with it. `./scripts/doc-attach.sh` fails `qc` otherwise.
+      its block with it.
 - [ ] Tests assert shipped behavior, not source/docs text (`include_str!` of
       production `.rs` or markdown is not a pin).
 - [ ] Hot-path algorithm is O(need) at chain scale, or the RAM/CPU trade is

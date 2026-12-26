@@ -15,8 +15,7 @@ use std::time::Instant;
 
 /// Inclusion floor for a durable SH head.
 ///
-/// Prefer `include_hwm` when present. When the HWM file is missing (legacy
-/// datadir / cold finished before the feature), fall back to SEAL — never treat
+/// Prefer `include_hwm` when present. When the HWM file is missing, fall back to SEAL — never treat
 /// missing HWM as `0` for clamp purposes.
 pub fn durable_sh_inclusion_floor(include_hwm: u64, seal: u64) -> u64 {
     if include_hwm > 0 {

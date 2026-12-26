@@ -1,5 +1,4 @@
 use crate::error::NodeError;
-use bitcoin::hex::FromHex;
 use rbitcoin_consensus::{ChainParams, Milestone};
 use rbitcoin_esplora::EsploraListen;
 use rbitcoin_net::netaddr::ExternalEndpoint;
@@ -301,16 +300,6 @@ impl std::fmt::Debug for TorControlOpts {
     }
 }
 
-/// SV2 authority secret key; `Debug` never prints it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Sv2AuthoritySecret(pub [u8; 32]);
-
-impl std::fmt::Debug for Sv2AuthoritySecret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("****")
-    }
-}
-
 /// JSON-RPC listen and auth.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RpcOpts {
@@ -563,8 +552,6 @@ pub struct NodeConfig {
     /// `--store-read-budget`. `None` is omitted. `Some(0)` uses the formula.
     /// `Some(n)` with `n >= 1` is that many API store reads.
     pub store_read_budget: Option<usize>,
-    /// Opt-in Esplora `GET /block-template` (GBT template JSON). Default off.
-    pub esplora_block_template: bool,
     /// Prometheus `GET /metrics` on the health listener. Default off.
     pub metrics: bool,
     /// ADD_ONION for `--electrum-listen` through `--tor-control`. Default off.
@@ -575,30 +562,6 @@ pub struct NodeConfig {
     pub electrum_i2p: bool,
     /// SAM destination and `STREAM FORWARD` for `--esplora-listen` through `--i2p-sam`. Default off.
     pub esplora_i2p: bool,
-    /// SV2 Template Provider bind (`--sv2-tp-listen`). Default off.
-    pub sv2_tp_listen: Option<SocketAddr>,
-    /// Authority secret key the TP signs its Noise certificates with.
-    pub sv2_tp_authority_sec: Option<Sv2AuthoritySecret>,
-    /// Validity of each per-connection Noise certificate. Default 3600 s.
-    pub sv2_tp_cert_validity_secs: u64,
-    /// How long a template on a replaced tip still answers. Default 10 s.
-    /// Conf and CLI set whole seconds; tests may set a shorter duration.
-    pub sv2_tp_stale_grace: Duration,
-    /// Drops a session that handles no frame for this long after its first
-    /// `CoinbaseOutputConstraints`. Default zero: no idle deadline.
-    pub sv2_tp_idle_timeout: Duration,
-    /// Fee gain over a session's last template that pushes a rebuild on the
-    /// same tip. Default 1000 sat.
-    pub sv2_tp_fee_delta: u64,
-    /// Minimum time from a session's last push to a fee push. Default 5 s.
-    /// Conf and CLI set whole seconds (at least 1); tests may set the floor.
-    pub sv2_tp_template_interval: Duration,
-    /// `--sv2-tp-netgroup-sessions`: sessions one netgroup may hold.
-    pub sv2_tp_netgroup_sessions: usize,
-    /// How long a changed SV2 coinbase budget waits. Default
-    /// [`rbitcoin_sv2::CONSTRAINTS_COOLDOWN`]. Not a conf key; tests that wait
-    /// on the next budget set [`rbitcoin_sv2::CONSTRAINTS_COOLDOWN_TEST`].
-    pub sv2_tp_constraints_cooldown: Duration,
     /// Skip script/prevout checks for blocks at or below this height (0 = off).
     pub milestone_height: u32,
     /// Set when conf or CLI applied `milestone` (including 0).
@@ -734,21 +697,11 @@ impl Default for NodeConfig {
             wallet_trusted_proxies: Vec::new(),
             esplora_min_drain_rate: rbitcoin_esplora::DEFAULT_MIN_DRAIN_RATE,
             store_read_budget: None,
-            esplora_block_template: false,
             metrics: false,
             electrum_onion: false,
             esplora_onion: false,
             electrum_i2p: false,
             esplora_i2p: false,
-            sv2_tp_listen: None,
-            sv2_tp_authority_sec: None,
-            sv2_tp_cert_validity_secs: 3600,
-            sv2_tp_stale_grace: Duration::from_secs(10),
-            sv2_tp_idle_timeout: Duration::ZERO,
-            sv2_tp_fee_delta: rbitcoin_sv2::FEE_DELTA,
-            sv2_tp_template_interval: rbitcoin_sv2::TEMPLATE_INTERVAL,
-            sv2_tp_netgroup_sessions: rbitcoin_sv2::MAX_SESSIONS_PER_NETGROUP,
-            sv2_tp_constraints_cooldown: rbitcoin_sv2::CONSTRAINTS_COOLDOWN,
             milestone_height: 0,
             milestone_explicit: false,
             inhibit_suspend: false,
@@ -931,17 +884,12 @@ impl NodeConfig {
         if self.test_chain.is_some() {
             return Ok(());
         }
-        let unsupported = [
-            ("milestone", self.milestone_height != 0),
-            ("sv2-tp-listen", self.sv2_tp_listen.is_some()),
-            ("esplora-block-template", self.esplora_block_template),
-        ];
-        match unsupported.iter().find(|(_, set)| *set) {
-            Some((name, _)) => Err(NodeError::Config(format!(
-                "{name} does not work on a merge-mined chain"
-            ))),
-            None => Ok(()),
+        if self.milestone_height != 0 {
+            return Err(NodeError::Config(
+                "milestone does not work on a merge-mined chain".into(),
+            ));
         }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), NodeError> {
@@ -977,12 +925,6 @@ impl NodeConfig {
         if self.rpc.rest && self.rpc.listen.is_none() && !self.rpc.socket {
             return Err(NodeError::Config(
                 "--rest needs --rpc or --rpc-listen".into(),
-            ));
-        }
-        if self.sv2_tp_listen.is_some() && self.sv2_tp_authority_sec.is_none() {
-            return Err(NodeError::Config(
-                "--sv2-tp-listen requires --sv2-tp-authority-sec or --sv2-tp-authority-sec-file"
-                    .into(),
             ));
         }
         self.validate_only_net()?;
@@ -1250,7 +1192,6 @@ impl NodeConfig {
             ("--electrum-listen", self.listen.electrum),
             ("--esplora-listen", self.listen.esplora_tcp_bind()),
             ("--health-listen", self.listen.health),
-            ("--sv2-tp-listen", self.sv2_tp_listen),
         ];
         for (flag, addr) in listeners {
             let Some(addr) = addr.filter(|addr| addr.port() == tor.port()) else {
@@ -1811,97 +1752,10 @@ impl NodeConfig {
                 }
                 self.esplora_min_drain_rate = n;
             }
-            "esplora_block_template" => {
-                self.esplora_block_template = conf_bool("esplora_block_template", val)?
-            }
             "electrum_onion" => self.electrum_onion = conf_bool("electrum_onion", val)?,
             "esplora_onion" => self.esplora_onion = conf_bool("esplora_onion", val)?,
             "electrum_i2p" => self.electrum_i2p = conf_bool("electrum_i2p", val)?,
             "esplora_i2p" => self.esplora_i2p = conf_bool("esplora_i2p", val)?,
-            "sv2_tp_listen" => {
-                self.sv2_tp_listen = Some(
-                    val.parse()
-                        .map_err(|e| NodeError::Config(format!("conf sv2_tp_listen: {e}")))?,
-                );
-            }
-            "sv2_tp_authority_sec" => {
-                self.sv2_tp_authority_sec = Some(parse_authority_sec(&key_l, val)?);
-            }
-            // Keeps the secret out of argv and the unit file.
-            "sv2_tp_authority_sec_file" => {
-                let hex = std::fs::read_to_string(val).map_err(|e| {
-                    // The path may be the key pasted into the wrong knob: never echo it.
-                    NodeError::Config(format!("conf sv2_tp_authority_sec_file: {e}"))
-                })?;
-                self.sv2_tp_authority_sec = Some(parse_authority_sec(&key_l, hex.trim())?);
-            }
-            "sv2_tp_stale_grace" => {
-                let max = rbitcoin_sv2::MAX_STALE_GRACE.as_secs();
-                let secs = val
-                    .parse()
-                    .ok()
-                    .filter(|&s: &u64| s <= max)
-                    .ok_or_else(|| {
-                        NodeError::Config(format!("conf sv2_tp_stale_grace: want seconds <= {max}"))
-                    })?;
-                self.sv2_tp_stale_grace = Duration::from_secs(secs);
-            }
-            "sv2_tp_idle_timeout" => {
-                let max = rbitcoin_sv2::MAX_IDLE_TIMEOUT.as_secs();
-                let secs = val
-                    .parse()
-                    .ok()
-                    .filter(|&s: &u64| s <= max)
-                    .ok_or_else(|| {
-                        NodeError::Config(format!(
-                            "conf sv2_tp_idle_timeout: want seconds <= {max}"
-                        ))
-                    })?;
-                self.sv2_tp_idle_timeout = Duration::from_secs(secs);
-            }
-            "sv2_tp_fee_delta" => {
-                self.sv2_tp_fee_delta = val
-                    .parse()
-                    .map_err(|_| NodeError::Config("conf sv2_tp_fee_delta: want sats".into()))?;
-            }
-            "sv2_tp_template_interval" => {
-                let max = rbitcoin_sv2::MAX_TEMPLATE_INTERVAL.as_secs();
-                let secs = val
-                    .parse()
-                    .ok()
-                    .filter(|&s: &u64| (1..=max).contains(&s))
-                    .ok_or_else(|| {
-                        NodeError::Config(format!(
-                            "conf sv2_tp_template_interval: want seconds in 1..={max}"
-                        ))
-                    })?;
-                self.sv2_tp_template_interval = Duration::from_secs(secs);
-            }
-            "sv2_tp_netgroup_sessions" => {
-                let max = rbitcoin_sv2::MAX_SESSIONS;
-                self.sv2_tp_netgroup_sessions = val
-                    .parse()
-                    .ok()
-                    .filter(|n: &usize| (1..=max).contains(n))
-                    .ok_or_else(|| {
-                        NodeError::Config(format!(
-                            "conf sv2_tp_netgroup_sessions: want a count in 1..={max}"
-                        ))
-                    })?;
-            }
-            "sv2_tp_cert_validity" => {
-                self.sv2_tp_cert_validity_secs = val
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&s| s > 0)
-                    .ok_or_else(|| {
-                        NodeError::Config(format!(
-                            "conf sv2_tp_cert_validity: want seconds in 1..={}",
-                            u32::MAX
-                        ))
-                    })?
-                    .into();
-            }
             "rpc" => self.rpc.socket = conf_bool("rpc", val)?,
             "rpc_listen" => {
                 self.rpc.socket = true;
@@ -2201,22 +2055,6 @@ pub fn is_listen_off(val: &str) -> bool {
         val.to_ascii_lowercase().as_str(),
         "0" | "false" | "off" | "no"
     )
-}
-
-/// 64 hex, or SRI `key-utils` `Secp256k1SecretKey` base58check (the raw 32 bytes).
-/// The error never echoes `val`: it is a secret.
-#[doc(hidden)]
-pub fn parse_authority_sec(key: &str, val: &str) -> Result<Sv2AuthoritySecret, NodeError> {
-    <[u8; 32]>::from_hex(val)
-        .ok()
-        .or_else(|| bitcoin::base58::decode_check(val).ok()?.try_into().ok())
-        .filter(|k| bitcoin::secp256k1::SecretKey::from_slice(k).is_ok())
-        .map(Sv2AuthoritySecret)
-        .ok_or_else(|| {
-            NodeError::Config(format!(
-                "conf {key}: want a secp256k1 secret key (64 hex or key-utils base58check)"
-            ))
-        })
 }
 
 fn conf_bool(key: &str, val: &str) -> Result<bool, NodeError> {

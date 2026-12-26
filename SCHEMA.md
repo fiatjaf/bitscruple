@@ -1,39 +1,19 @@
 # On-disk schema (current)
 
 **Version:** `SCHEMA_VERSION = 31` (`rbitcoin_primitives`).
-**Status:** 31 adds page-guard marks under `store/guard/` and changes no table. Opening a 22–30 datadir rewrites `meta` to 31, so a 30 binary refuses it. 30 replaces the `spend.pages` image log with a schema-30 spend delta that records every spend slot. `spent.body` keeps its layout but is sparse: Class A writes none of its bytes, and only a fold writes its pages. `store/spent.delta/` holds page records in capped segments, a page directory written as a base plus a log of one batch per generation, and the commit that names the snapshot. Old segments fold into `spent.body`. A 29 binary would read stale `spent.body` and miss the delta, so it refuses 30 `meta`. Opening any 22–29 datadir here rewrites `meta` to 29, publishes its dense `spent.body` as the delta's first generation, rewrites `meta` to 31, and then removes the 29 files. A 29 binary then refuses the directory. No release wrote a `spend.pages` log; a committed leftover from a development build is refused, because it may hold spends the body does not. Open that datadir once with 0.10 to adopt it. Uncommitted images name no spends and are removed. 28 rewrites `meta` only. `--prune-seqsigwit` can leave `seqsigwit` at a header while creates remain. A 26 binary treats that empty locator as damage and truncates the chain. A 27 binary refuses 28 `meta`. A 0.9.0 binary refuses it too. 26 is `header.body` 88 B (consensus fields only). Occupied 24/25
-rewrites each 96 B row down to 88 B (`header.body.grow` then rename), dropping
-the trailing `size:u32` + `weight:u32`. Block size and weight are summed from
-`txstat` for that header's create range. A 25 binary refuses 26 `meta`.
-25 is `txstat.body` 8 B/create (canonical ULEB `fee_sat`/`base`/`wit_extra`; `n_in` is `input.loc`;
-per-header remaining-byte overflow in `txstat.ovf` + `txstat.blk`). Occupied
-24 rewrites `meta` and zero-extends `txstat.body` to `create.loc` count (**no**
-`txout.body` rewrite; leftover LAYOUT17 still has uleb `input_count`). Unreleased
-leftover `txfixed.body` is unlinked. A 24
-binary refuses 25 `meta`. 24 is `header.body` 96 B (trailing `size:u32` + `weight:u32`). Occupied
-23 leaves 88 B rows as they are. SH extent last-page reserved (offset 20) is create
-count (`0` = unknown; readers walk, appender stamps on pack/append). 23 is `create.loc.ovf` 16 B (`fk:u64` + strides/`n_out`
-u32) so a consensus-valid ~1 MiB txout (and `n_out > 65535`) stores. Occupied 22
-Class A rewrites 12 B ovf rows and `meta`. 22 is `create.loc` + `seqsigwit.loc` (no
-Class A `{txout,spent,seqsigwit}.idx`), LAYOUT17 without `output_count`, and spent
-slots flags + u40 spend fk + u16 vin (still 8 bytes). `txout` amount is flags bits
-4–7 = decimal exponent (0–9) + ULEB mantissa (`sats = mantissa × 10^e`). Encoding
-is canonical compact: strip trailing tens up to `e=9` (`e<9` and mantissa
-divisible by 10 is Corrupt; zero is `e=0`, mantissa 0). Meta older than 22
-is one refuse, empty or occupied: `schema before 22 refuses this datadir;
-wipe datadir and redo IBD`. That is the last time `tx.body`, `txout.body`,
-or `inwit.body` / `seqsigwit.body` had to be deleted rather than rewritten.
-`schema_file_openable` is 22 through 31. A 23 binary refuses 24 `meta`. A 26 binary refuses 27 `meta`. A 27 binary refuses 28 `meta`. A 28 binary refuses 29 `meta`. A 29 binary refuses 30 `meta`. A 30 binary refuses 31 `meta`.
+**Status:** this is the only layout the node reads and writes. There are no
+migrations: a table header or `store/meta` with any other version is refused
+with `BadSchema` before anything is written.
 
-Operator copy-paste (which dirs to wipe; kill-9 is not a migrate):
-[`docs/operator/storage.md`](./docs/operator/storage.md#schema-upgrade).
+Operator steps (kill-9 is not a schema problem):
+[`docs/operator/storage.md`](./docs/operator/storage.md#schema-version).
 
 ## Find it fast
 
 | Question | Go to |
 |----------|-------|
-| Can this datadir open, migrate, or must it be refused? | [Changing durable bytes](#changing-durable-bytes), then [schema history](./SCHEMA_HISTORY.md) for earlier releases |
-| What do I need to wipe or rebuild as an operator? | [Schema upgrade](./docs/operator/storage.md#schema-upgrade) |
+| Can this datadir open, or is it refused? | [Changing durable bytes](#changing-durable-bytes) |
+| What do I need to wipe or rebuild as an operator? | [Schema version](./docs/operator/storage.md#schema-version) |
 | Which files make up a datadir? | [Datadir layout](#datadir-layout) |
 | Where is a transaction, header, or scripthash lookup stored? | [Class A transactions](#class-a--transactions), [hash heads](#hash-heads-headerhead-generic), [Class B scripthash](#class-b--scripthash-electrum) |
 | What is the current encoding or table geometry? | Pick the table in [Design at a glance](#design-at-a-glance), then follow its section below |
@@ -43,7 +23,7 @@ Operator copy-paste (which dirs to wipe; kill-9 is not a migrate):
 ## Contents
 
 - [Changing durable bytes](#changing-durable-bytes)
-- [Schema 17 freeze](#schema-17-freeze)
+- [Layout choices](#layout-choices)
 - [Design at a glance](#design-at-a-glance)
 - [Datadir layout](#datadir-layout)
 - [Common file header](#common-file-header-16-bytes)
@@ -61,97 +41,46 @@ Operator copy-paste (which dirs to wipe; kill-9 is not a migrate):
 
 ### Changing durable bytes
 
-A populated datadir must not be silently wiped. Pick one, and write it here
-plus [`SCHEMA_HISTORY.md`](./SCHEMA_HISTORY.md) in the **same commit** as the
-format code:
+A populated datadir must not be silently wiped, and it is never rewritten to
+another version. A byte-incompatible change bumps `SCHEMA_VERSION` and
+updates this file in the **same commit** as the format code. Every datadir
+written before that bump is then refused: wipe it and sync again.
 
-| Option | When |
-|--------|------|
-| **Soft migrate** | Payload-only: open legacy, `warn!`, rewrite on open or next seal — **not** “recreate whole table”. fuse8 v1 is **not** this (explicit refuse). |
-| **`SCHEMA_VERSION` bump** | Class A / OA / body layout change, or anything that cannot soft-open prior files |
-| **Explicit refuse** | Hard error with a one-line wipe/reindex message (which files) |
+A file that does not parse under the live version is a hard error with a
+one-line message that names what to wipe. Do not treat decode failure as
+"recreate the whole table".
 
-**Before 22:** `meta` below 22, empty or occupied, returns
-`schema before 22 refuses this datadir; wipe datadir and redo IBD` before
-any table parser runs. There is no per-version rewrite for 13–21. Layouts
-from those versions are in [`SCHEMA_HISTORY.md`](./SCHEMA_HISTORY.md); the
-code that opened them is gone.
-**Leftover index layouts a meta ≥ 22 datadir can still hit:** fuse8 **v1**,
-flat `tx.head.meta`, a file (not a directory)
-`scripthash.body`, and pack8 **Paged** (mode 10) **refuse**. Errors:
-
-```text
-index refuses fuse8 v1; wipe store/tx.head and store/scripthash* then restart (Class A kept; tx.head rebuilds, SH rematerializes with --sh-index)
-index refuses flat tx.head.meta; wipe store/tx.head then restart (Class A kept; tx.head rebuilds)
-index refuses Shared (file) scripthash.body; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)
-index refuses pack8 Paged (mode 10) scripthash heads; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)
-```  
-Table file headers **22–31** remain `schema_file_openable`. A 22 binary refuses 23 `meta`.
-**22→23 open:** occupied Class A rewrites `create.loc.ovf` 12 B rows (`fk:u64` + two u16) to 16 B (`fk:u64` + two u32) and `store/meta` to 31. Empty 22 rewrites `meta`. A 22 binary refuses 23 `meta`. Spent vin stays u16 (stripped input ≥ ~41 B ⇒ ≲24k vins in a 1 MB block; widening would bump the 8 B spent slot).
-**23→24 open** (schema 24/25 binaries): rewrote `header.body` 88 B rows to 96 B. This binary does not expand. An 88 B body stays 88 B and `meta` rewrites to 31.
-**24/25→26 open:** rewrite each 96 B `header.body` row to 88 B (drop trailing `size`/`weight`) via `header.body.grow` then rename; rewrite `meta` to 31. A body that is already 88 B is unchanged. A 25 binary refuses 26 `meta`. Crash with leftover `.grow` discards it and retries.
-**Pre-30 spend adoption:** an older `meta` first moves to 29 (synced), so every binary older than 29 refuses the datadir. Create `spent.delta/`, sync `store/`, write an empty `spent.delta/commit`, then create `seg.1`, `idx.0` and `log.0`. Then, when the opened `meta` is below 30 and `spent.body` reaches its published end, read it once: any pre-30 Class A filled it (a 22–28 store goes through this step too). A schema-30 `meta` with a populated `spent.body` and no `spent.delta/` refuses to open whatever the file's length, since a sparse schema-30 body can reach its end too. Then: each page wholly below the published end with a nonzero slot becomes a page that reads `spent.body`, with its count, and the page the end straddles becomes a record over zeroes of its nonzero slots below the end. All of it is one generation. `spent.body` is not written. A leftover `spend.pages.commit` is from a development build and is refused: its images may hold spends the body does not, so open the datadir once with 0.10 to adopt them. Uncommitted `spend.pages` images name no spends and are removed without being read. A delta that already published a generation skips the publish and only removes the 29 files. Right after that publish, rewrite `store/meta` to 31 and sync its directory, then remove `spend.pages.commit`, sync the directory, and remove the image files: a crash before the publish opens as pre-30 and adopts again, and once the delta has published no schema-29 binary can open the datadir and write spends it would not read. No Class A rewrite. A 29 binary refuses 30 `meta`.
-**27→28 open:** rewrite `store/meta` to 28 and sync its directory. No table rewrite. A 27 binary refuses 28 `meta`. That binary does not read `spend.pages`, so leaving it on 27 would let it write spends under a live log. This binary continues from 28 to 31.
-**26→27 open** (schema 27 binaries): rewrote `store/meta` to 27. No table rewrite. A 26 binary refuses 27 `meta`. The sync lands before a witness stem cut, so a crash cannot leave schema 26 beside an empty witness locator. This binary continues from 27 to 31.
-**24→25 open:** rewrite `meta` to 31; create or zero-extend `txstat.body` to `create.loc` count. Do **not** rewrite `txout.body`. Unlink leftover `txfixed.body`. A 24 binary refuses 25 `meta`.
-**Sealed scripthash `.mphf` `SHMX` footer (no `SCHEMA_VERSION` bump; stays 31):** newly written `scripthash.head/NN.mphf` and `scripthash.ovf/NNNNNN.mphf` append a 24 B `SHMX` footer (magic, version `1u32` LE, SipHash-2-4 `k0, k1` u64 LE) after the `n` tag words. Existing footerless files soft-open with a `warn!` and the legacy unkeyed `lo ^ hi` mix; a file stays footerless until the index is rebuilt, and only newly written files get `SHMX`. Older v0.10.x binaries reject a footered file as `Corrupt("sh mphf: tag length")` on clean open (fail-closed); if `scripthash.dirty` is also present after an unclean stop, `open_scripthash` wipes and rebuilds the scripthash index only (Class A is kept), and that older binary's rebuild still uses the unkeyed mix.
 **Endianness:** little-endian for all multi-byte integers.
-
-Older versions and migration notes live in [`SCHEMA_HISTORY.md`](./SCHEMA_HISTORY.md).
 
 ---
 
-## Schema 17 freeze
+## Layout choices
 
-Class A shape settled here at schema 17 and is still the live layout under
-the `SCHEMA_VERSION` at the top of this file (31). Schemas 18–31 already
-shipped. Meta 22–31 is what this binary opens (rules above). Earlier
-layouts are history in
-[`SCHEMA_HISTORY.md`](./SCHEMA_HISTORY.md). A byte-incompatible change bumps
-from that live constant
-([Changing durable bytes](#changing-durable-bytes)). It does not target
-schema 18.
-
-### What 17 locks (on-disk)
-
-| Object | Frozen choice |
+| Object | Choice |
 |--------|----------------|
-| Class A | Split `txout` / `seqsigwit` / `spent`; thin LAYOUT17 meta; kinds **0–9**; 8 B spent slots; `spent.ovf` |
-| Identity | Dense `txid.body` (32 B/fk); segmented `tx.head` (25-bit + fuse8 v2) |
-| Loc | `create.loc` (2 B/create + `create.off` + ovf) and cold `seqsigwit.loc`; leftover Class A `{txout,spent,seqsigwit}.idx/` unlinked on every open. |
-| Class B | SH runs `key_len=40` unique `(sh, create_fk)`; megakey pages ULEB deltas (`ver=1`); body **dir** (sharded). Leftover file body **refused**. Slab **class** is the byte allocation (32…2048); `used` is the fk count and may exceed the old geometric `slab_cap(class)` when the ULEB stream fits. Decode `used` fks from the payload. |
-| Class C | `confirmed[]` + `header_txs_*`; no `tx_height.body`; `strong_tx` bitset |
+| Class A | Split `txout` / `seqsigwit` / `spent`; thin LAYOUT17 meta; kinds **0–9**; 8 B spent slots; `spent.ovf` |
+| Identity | Dense `txid.body` (32 B/fk); segmented `tx.head` (25-bit + fuse8 v2) |
+| Loc | `create.loc` (2 B/create + `create.off` + ovf) and cold `seqsigwit.loc` |
+| Class B | SH runs `key_len=40` unique `(sh, create_fk)`; megakey pages ULEB deltas (`ver=1`); body **dir** (sharded). Slab **class** is the byte allocation (32…2048); `used` is the fk count and may exceed `slab_cap(class)` when the ULEB stream fits. Decode `used` fks from the payload. |
+| Class C | `confirmed[]` + `header_txs_*`; `strong_tx` bitset; create height is a RAM fence |
 | Tweaks | Segmented `sp_tweaks.idx/` + `sp_tweaks.body/` (`off:u32`, body `0`/`33`) |
 | Secret | `store.secret` XOR of scripts/witness; `mix_txid` for **open** `tx.head` page-local probes (not shard-by-txid). Sealed MPHF/fuse use the same mixed u64. |
 
-Empty / leftover prior files may be unlinked or `meta` rewritten on open as
-already listed above. A packed `tx.body` with creates, leftover schema-16 SH
-catalogs, or 16-layout Class A with creates is **refused**.
-
-### Writer / RAM policy (same schema — not a bump)
+### Writer / RAM policy (not a bump)
 
 | Policy | Choice |
 |--------|--------|
 | Loc | One loc pair per create; `seqsigwit` is the fat stem (cold) and does not force `txout` splits. `tx.head` rolls the private table at 80% slots only. |
-| `strong_tx` | Always L2. **`confirmed`** and **`header_txs_*`** stay in RAM up to 256 MiB, then fd. Open refuses a `header_txs` pair whose two lengths fall on different sides of that cap. |
+| `strong_tx` | Always L2. **`confirmed`** and **`header_txs_*`** stay in RAM up to 256 MiB, then fd. Open refuses a `header_txs` pair whose two lengths fall on different sides of that cap. |
 | `RWF_DONTCACHE` | **Not used.** Confirm notes every spend slot in the delta, and Class A writes no `spent.body` bytes; a fold writes whole pages that checkpoints soon read again. |
 
-### New script kinds without a wipe
+### New script kinds
 
-Kind nibble **10–15** is **Corrupt** on this binary (no implicit width). A new
-consensus script type does **not** force a wipe of the Class A shape settled
-at 17:
-
-| Path | On-disk | This binary | A later binary |
-|------|---------|-------------|----------------|
-| **RAW** | kind 0 + CompactSize + bytes | already decodes | same |
-| **Kind nibble** | new kind + known width; bump `SCHEMA_VERSION` | refuses the new `meta` (or unknown kind) | reads these files; writes the new version |
-
-Use RAW when the type is rare. Use a kind-nibble bump when the type is common
-enough to pay a width table. That bump is not a silent in-place rewrite of
-existing files. SeqSigWit `create_fk` Δfk (parked) is the same class: a
-`SCHEMA_VERSION` bump or an seqsigwit-only rewrite, not a silent mutate of
-existing rows.
+Kind nibble **10–15** is **Corrupt** (no implicit width). A new consensus
+script type can be stored as kind 0 **RAW** (CompactSize + bytes) with no
+bump. Use RAW when the type is rare. Give it a kind nibble with a known
+width, and bump `SCHEMA_VERSION`, when it is common enough to pay a width
+table.
 
 ### Field widths (10 years)
 
@@ -162,11 +91,11 @@ Assume ~400k–700k creates/day. Ten years ≈ +1.5e9…2.6e9 creates on top of
 |-------|-------|----------|
 | `create_fk` / `header_fk` | u64 | 1e18-class; not a 10y issue |
 | Spent spend fk | u40 | 2^40 ids ≈ 1.1e12 creates; census ~1.42e9 at h=962k. `fk ≥ 2^40` is Corrupt (no wrap) |
-| Spent vin | u16 | Consensus max inputs at 400 kWU is ~2.4k. `vin ≥ 2^16` is Corrupt |
+| Spent vin | u16 | Consensus max inputs at 400 kWU is ~2.4k. `vin ≥ 2^16` is Corrupt |
 | Height / `confirmed[]` index | u32 | ~1e6 heights now; 10y adds ~0.5e6; year 2106 is **timestamp**, not height |
-| Loc strides | u8 (create) / u16 (seqsigwit) | Overflow sidecar: `create.loc.ovf` **u32** strides + **u32** `n_out` (schema 23); `seqsigwit.loc.ovf` u32 strides. Sentinel when txout ≥ 2048 B aligned or `n_out ≥ 256`; seqsigwit ≥ 512 KiB |
+| Loc strides | u8 (create) / u16 (seqsigwit) | Overflow sidecar: `create.loc.ovf` **u32** strides + **u32** `n_out`; `seqsigwit.loc.ovf` u32 strides. Sentinel when txout ≥ 2048 B aligned or `n_out ≥ 256`; seqsigwit ≥ 512 KiB |
 | `tx.head` bits | 25-bit segments | Roll + seal; no mono-file widen |
-| SH megakey page | 4 KiB delta stream | Page chain; not a single-integer cap |
+| SH megakey page | 4 KiB delta stream | Page chain; not a single-integer cap |
 | `sp_tweaks` off | u32 per segment | Already segmented |
 | Script kind | 4 bits | 0–9 used; 10–15 reserved Corrupt; extension = RAW or a kind-nibble bump |
 
@@ -175,32 +104,25 @@ sidecar) and **Bitcoin timestamp 2106** (consensus, every node).
 
 ### What forces a schema bump
 
-A **byte-incompatible** change to Class A / OA / body / idx / SH catalog
-layout, or anything that cannot soft-open the live files. Bump from the
-live `SCHEMA_VERSION`, not from 17.
+Any **byte-incompatible** change to a Class A / OA / body / idx / SH layout:
+if this binary would misread the new files, or the new binary would misread
+these.
 
-| Change | Bump? | Notes |
-|--------|-------|-------|
-| New implicit-width script kind | Optional | RAW = no bump; nibble = next `SCHEMA_VERSION` (this binary refuses it) |
-| SeqSigWit Δfk | Yes or seqsigwit-only rewrite | Parked; cold stem |
-| Idx not stride-8 / not u32 | Yes | Would retire the 8-align pad |
-| Packed Class A again / merge stems | Yes | Wipe |
-| SH `key_len` ≠ 40 or raw-u64 pages | Yes | 17 already refuses leftovers |
-| `txid.body` not dense 32 B/fk | Yes | Soft-open only if dual-read is explicit |
-| Fuse8 envelope v3 | No | Soft-migrate like v1→v2 (log + rewrite; no wipe) |
-| Sealed SH `.mphf` `SHMX` footer | No | Soft-open footerless files with `warn!` and legacy `lo ^ hi` mix; older v0.10.x binaries fail closed on length mismatch |
-| Independent rolls / L2 strong / no DONTCACHE | No | Writer/RAM only |
+| Change | Bump? |
+|--------|-------|
+| New implicit-width script kind | RAW = no; nibble = yes |
+| SeqSigWit Δfk | Yes (parked; cold stem) |
+| Idx not stride-8 / not u32 | Yes (would retire the 8-align pad) |
+| SH `key_len` ≠ 40 or another page encoding | Yes |
+| `txid.body` not dense 32 B/fk | Yes |
+| Another fuse8 or sealed `.mphf` envelope | Yes |
+| Independent rolls / L2 strong / no DONTCACHE | No (writer/RAM only) |
 
-Parked size work that is **not** a live-layout tweak: seqsigwit Δfk; drop 8-align
-pad on empty seqsigwit / zero-out spent (needs a different idx encoding);
-`txid.body` compression. Do not chase `seqsigwit` size as an IBD **hot-set**
-win — put it on a cold volume (`--datadir-cold`). Census:
+Parked size work: seqsigwit Δfk; drop 8-align pad on empty seqsigwit /
+zero-out spent (needs a different idx encoding); `txid.body` compression. Do
+not chase `seqsigwit` size as an IBD **hot-set** win — put it on a cold
+volume (`--datadir-cold`). Census:
 [Mainnet census](#mainnet-census-this-trees-reference-datadir-2026-08-13).
-
-Process: bump `SCHEMA_VERSION`, document this file + `SCHEMA_HISTORY.md` in
-the same commit, refuse or soft-open with a one-line operator message. Do
-not treat decode failure as “recreate the whole table” unless the OA layout
-itself changed.
 
 ---
 
@@ -210,7 +132,7 @@ itself changed.
 |---------|--------|-----|
 | Class A body | **Split** `txout` (thin meta + template outs) + `seqsigwit` + `spent` (8 B×n_out) | Pin/SH read outs only; annotate isolates scripts |
 | Class A identity | Dense **`txid.body`** sidefile (32 B header + 32 B/txid by create_fk) | Fixed `fk → offset`; head-resolve multi-cand via sidefile, not body peeks |
-| Non-coinbase prevout | On-disk **`create_fk:u64` + CompactSize vout** | Smaller than `prev_txid[32]`; archive stamps fk once; wire fills soft `prev_txid` from sidefile/create |
+| Non-coinbase prevout | **`input.body`**: parent `create_fk:u40` + vout `u24` | Smaller than `prev_txid[32]`; archive stamps fk once; wire fills soft `prev_txid` from sidefile/create |
 | Txid → create | Segmented keyless **`tx.head.*`** (25-bit OA open + MPHF/fuse sealed) | Open page from `mix_txid`; seal-time value-assigned MPHF + fuse8; **txid.body** verifies identity |
 | Spentness | Annotation on **create output** (+ rare multi-list) | No multi-GiB `point.head` open-hash |
 | Electrum index | Thin **create_tx_fk only** (inline 1 / geometric slabs / megakey pages) | Packed to ~run size; expand vouts/value/height at query via Class A + Class C |
@@ -225,7 +147,7 @@ itself changed.
   store/
     meta                         # store magic + schema version
     store.secret                 # 32 B CSPRNG secret (scripts/witness XOR, head mix)
-    tip_seal                     # soft tip seal after a complete Class C barrier. No SCHEMA_VERSION bump
+    tip_seal                     # soft tip seal after a complete Class C barrier
     header.body / header.head    # Class A headers + hash index (overflow: header.head.gN; each gen has a .mlt multi-list sidecar)
     header.adopt                     # IBD checkpoint list + milestone hash (not a header-chain copy)
     block.invalid                    # blocks that failed connect, kept across restart
@@ -235,32 +157,28 @@ itself changed.
     seqsigwit.keep/                # prune window and pins: one {height}.ssw per retained height. Not a TableFile. Header rbtcssw1, then a body-relative locator
     seqsigwit.pins                   # optional pin sidecar: magic rbtcpin1, count, then height + hash. Torn when the byte length does not match the count, and a torn file fails open. A missing file means no pins: open then deletes keep files at or below the prune height. A pin lasts until unpin, or until a reorg disconnects that block. A pinned height whose keep file is missing or torn fails open. The keep file is synced, then this sidecar
     seqsigwit.reloc                  # optional: append-only files live under --datadir-cold/store
-    class_a.synced                   # optional: u64 LE create count a spend commit or scripthash mark named after a Class A sync (missing = 0). Open keeps exactly max(this, the highest `header_txs` create). No SCHEMA_VERSION bump
-    guard/class_c                    # schema 31 sidecar: forward 4 KiB images for confirmed[], header_txs first+count, and strong_tx. One mark per flush group. Open copies every named image before any Class C read. Published after meta 31. No SCHEMA_VERSION bump
-    guard/header.body                # schema 31 sidecar: empty flag armed only by the first header.body append. Open then takes an empty header.head beside body rows as that append, indexes the rows, and removes the flag once the head names them. Later appends sync rows, then length, with no mark. Published after meta 31. No SCHEMA_VERSION bump
-    guard/header.head                # schema 31 sidecar: forward 4 KiB images for one header.head generation (its .mlt appends with no mark). Open copies them before any head read. Published after meta 31. No SCHEMA_VERSION bump
-    guard/sh-*                       # not written. A leftover from an earlier development build writes scripthash.rebuild and is removed at open without being copied back. No SCHEMA_VERSION bump
+    class_a.synced                   # optional: u64 LE create count a spend commit or scripthash mark named after a Class A sync (missing = 0). Open keeps exactly max(this, the highest `header_txs` create)
+    guard/class_c                    # forward 4 KiB images for confirmed[], header_txs first+count, and strong_tx. One mark per flush group. Open copies every named image before any Class C read
+    guard/header.body                # empty flag armed only by the first header.body append. Open then takes an empty header.head beside body rows as that append, indexes the rows, and removes the flag once the head names them. Later appends sync rows, then length, with no mark
+    guard/header.head                # forward 4 KiB images for one header.head generation (its .mlt appends with no mark). Open copies them before any head read
 
-    *.ahead                          # transient write-ahead page image for the scripthash ingest head (scripthash.ovf/ingest.ahead); removed after a successful flush. Open refuses a leftover confirmed.body.ahead, header_txs_first.body.ahead, header_txs_count.body.ahead, header.head.ahead, header.head.gN.ahead, or txstat.body.ahead instead of restoring it. No SCHEMA_VERSION bump
-    scripthash.rebuild               # optional: one byte. The next start wipes and rebuilds the scripthash index; removed when that rebuild finishes. No SCHEMA_VERSION bump
-    scripthash.dirty                 # optional: one byte while scripthash writes may be unsynced. A --sh-index start that finds it refuses; a wipe removes it. No SCHEMA_VERSION bump
-    spent.body                                              # sole-spender 8 B × n_out; leftover spent.off unlinked
-    spent.delta/{seg.<id>, idx.<id>, log.<id>, commit, fold}  # schema-30 spend delta overlay
-    spend_durable                    # annotated-through A + durable-through D heights. No SCHEMA_VERSION bump
-    tx.body / tx.idx.*                              # schema ≤14 packed (refused if non-empty)
-    txid.body                                       # dense create_fk-ordered txids (schema 13+)
-    txstat.body / txstat.ovf / txstat.blk            # 8 B/create ULEB econ + per-header tails (schema 25)
+    *.ahead                          # transient write-ahead page image for the scripthash ingest head (scripthash.ovf/ingest.ahead); removed after a successful flush.
+    scripthash.rebuild               # optional: one byte. The next start wipes and rebuilds the scripthash index; removed when that rebuild finishes
+    scripthash.dirty                 # optional: one byte while scripthash writes may be unsynced. A --sh-index start that finds it refuses; a wipe removes it
+    spent.body                                              # sole-spender 8 B × n_out
+    spent.delta/{seg.<id>, idx.<id>, log.<id>, commit, fold}  # spend delta overlay
+    spend_durable                    # annotated-through A + durable-through D heights
+    txid.body                                       # dense create_fk-ordered txids
+    txstat.body / txstat.ovf / txstat.blk            # 8 B/create ULEB econ + per-header tails
     input.loc / input.off / input.body               # spender → parent edges (8 B/input) + n_in (2 B/create)
     tx.head/                     # meta + shutdown snapshot NNNNNN; sealed NNNNNN.mphf|.fuse8
-    spent.ovf                    # multi-spender overflow (was spenders.body)
+    spent.ovf                    # multi-spender overflow 
     confirmed.body               # Class C: height → header_fk
     strong_tx.body               # Class C: bitset, bit (tx_fk-1) = strong
-    # tx_height.body retired in 16 (RAM fence from confirmed + header_txs)
     header_txs_first.body        # header_fk-1 → first_tx_fk
     header_txs_count.body        # header_fk-1 → tx count
-    scripthash.body                  # 17 file variant: one shared TableFile
-    scripthash.body/NN               # 17 dir variant: one TableFile per main shard
-    scripthash.ovf/body              # dir variant: ingest + all sealed ovf
+    scripthash.body/NN               # one TableFile per main shard
+    scripthash.ovf/body              # ingest + all sealed ovf
     scripthash.head/NN.mphf + NN.val + NN.packed # Class B MPHF main; `.packed` is the pack commit (pass-1 BDZ has no mark)
     scripthash.ovf/ingest                                # global OA ingest (key16+pack8, 2^25)
     scripthash.ovf/NNNNNN[.fuse8][.idx]                  # L0 SHSR pack8
@@ -271,13 +189,12 @@ itself changed.
     scripthash.unsorted/keys/NN/  # pass 1 dir of SHKSP01 spills (000000…); merge identity-map fold + one walk to head+multi fuse, unlinks; DONE.keys=SHKEYS02 last_fk marker
     scripthash.unsorted/multi/NN.fuse8  # throwaway fuse8 of 0xFFFF keys for pass 2
     scripthash.unsorted/post/NN/  # pass 2 dir of SHPST01 spills (000000…); pack folds to one map then slot_for_key16 + 2+ body; DONE.post=SHPOST02 last_fk; unlinked after pack
-    # previous DONE / 24 B NN (SHUNSRT3) with no SHKEYS02 is wiped and pass 1 restarts; no SCHEMA_VERSION bump
-    sp_tweaks.idx/  sp_tweaks.body/   # optional BIP-352 (schema 17 dirs; leftover files unlinked)
+    sp_tweaks.idx/  sp_tweaks.body/   # optional BIP-352
     blockfilter.idx/meta              # optional BIP158 basic (`--block-filter-index`): fmt:u32=1
     blockfilter.idx/NNNNNN            # 80 B slot per height from 0: off:u32 ‖ len:u32 ‖ header_fk:u64 ‖ filter_hash[32] ‖ filter_header[32]
     blockfilter.body/NNNNNN           # filter bytes (Core `BlockFilter` content), records back to back, no prefix; new NNNNNN pair when the next start passes u32. Commit: an append with no mark (body bytes, then idx bytes, synced; then the body length, then the idx length, each synced). Open keeps the slot prefix whose records run back to back inside the body, cuts the body to its end, and drops slots whose header_fk is not confirmed[h]. Missing dirs: index off / not built
 
-  mempool/guard/flush              # one forward 4 KiB mark for a mempool flush: new LIVE slots, durable DEAD bytes, and meta (tx.body appends and publishes its length before the mark). tx.body is not renamed. No SCHEMA_VERSION bump
+  mempool/guard/flush              # one forward 4 KiB mark for a mempool flush: new LIVE slots, durable DEAD bytes, and meta (tx.body appends and publishes its length before the mark). tx.body is not renamed
 
 <datadir-cold>/                  # only when --datadir-cold is set
   store/
@@ -310,7 +227,7 @@ and cuts it). `txout`, `txstat`, `input`, block filters, and tweaks are not prun
 | Offset | Size | Field |
 |--------|------|-------|
 | 0 | 4 | Magic `RBT1` |
-| 4 | 2 | Schema version (u16) — live **31** (`SCHEMA_VERSION`). Occupied files keep the version they were written; **22–31** remain `schema_file_openable` |
+| 4 | 2 | Schema version (u16) — **31** (`SCHEMA_VERSION`). Any other value is refused |
 | 6 | 2 | Table kind (u16) |
 | 8 | 8 | Logical length (bytes), including this header |
 
@@ -320,10 +237,10 @@ and cuts it). `txout`, `txstat`, `input`, block filters, and tweaks are not prun
 |------|------|
 | 1 | meta |
 | 2 | header |
-| 3 | txout (`txout.body`; was `tx` through schema 14) |
-| 4 | input *(legacy kind id; no standalone tables)* |
-| 5 | output *(legacy kind id; no standalone tables)* |
-| 6 | point *(legacy kind id; no point.head)* |
+| 3 | txout (`txout.body`) |
+| 4 | input *(unused id; no standalone tables)* |
+| 5 | output *(unused id; no standalone tables)* |
+| 6 | point *(unused id; no point.head)* |
 | 7 | strong_tx |
 | 8 | confirmed |
 | 9 | array_link (idx files, dense arrays) |
@@ -356,11 +273,11 @@ and cuts it). `txout`, `txstat`, `input`, block filters, and tweaks are not prun
 
 ## Growable var records (`*.body` + loc)
 
-Used for Class A `txout` / `seqsigwit` / `spent` (and historically packed `tx.body`).
+Used for Class A `txout` / `seqsigwit` / `spent`.
 
 - **body:** append-oriented **unframed** payloads (no per-record length prefix).
-- **loc:** schema 22 `create.loc` (txout + `n_out`) and `seqsigwit.loc` (cold);
-  schema 23 ovf is 16 B u32 strides/`n_out`.
+- **loc:** `create.loc` (txout + `n_out`) and `seqsigwit.loc` (cold); ovf rows
+  are 16 B with u32 strides/`n_out`.
   Header hash lookup is a separate `HashHead`, not this loc.
 - Record length = loc pair (txout/spent) or `seqsigwit.loc` (seqsigwit). Last record
   uses 8-aligned published body end.
@@ -372,8 +289,7 @@ Used for Class A `txout` / `seqsigwit` / `spent` (and historically packed `tx.bo
 
 ### `header.body` record (fixed 88 bytes)
 
-Consensus fields only. Schema 24/25 stored an extra `size:u32` + `weight:u32`;
-open from those versions strips them. Block size and weight are not stored
+Consensus fields only. Block size and weight are not stored
 here. A reader sums the header's `txstat` rows (`80 + compactsize(n) + Σ size`,
 weight `4 * (80 + compactsize(n)) + Σ weight`).
 
@@ -393,9 +309,9 @@ Open-address hash head (see [Hash heads](#hash-heads-headerhead-generic)): key =
 
 **Create:** single file. Mainnet **2²²** slots (~96 MiB sparse, ~3.67 M headers at 7/8). Tiny tests use 64 slots so generation roll is exercised.
 
-**Overflow:** `header.head.g1`, `.g2`, … each twice the slots of the generation before it, so a lookup probes about log₂ generations, not one per 7/8 of the create count. Each file carries its own slot count, so older equal-size generations still open. Probe newest-first. No schema bump — same 24 B OA slot format.
+**Overflow:** `header.head.g1`, `.g2`, … each twice the slots of the generation before it, so a lookup probes about log₂ generations, not one per 7/8 of the create count. Each file carries its own slot count. Probe newest-first.
 
-**Open:** leftover `header.head/` directory (old 256-way shards) is **Layout refuse** (wipe `header.head` and `header.body`, reindex). A **single** file smaller than the create target is rewritten on open at the target slot count: write `header.head.grow`, fsync, rename over the live file (`.mlt` kept; no concurrent probes). Crash during rewrite leaves the previous undersized file. A target-sized gen0 with `occupied==0` and a non-empty `header.body` or `.mlt` is **Layout refuse** (wipe `header.head`, `header.head.mlt`, and `header.body`, reindex) — not a silent empty index.
+**Open:** a **single** file smaller than the create target is rewritten on open at the target slot count: write `header.head.grow`, fsync, rename over the live file (`.mlt` kept; no concurrent probes). Crash during rewrite leaves the previous undersized file. A target-sized gen0 with `occupied==0` and a non-empty `header.body` or `.mlt` is **Layout refuse** (wipe `header.head`, `header.head.mlt`, and `header.body`, reindex) — not a silent empty index.
 
 ### `header.adopt`
 
@@ -418,13 +334,13 @@ then     milestone hash [u8; 32] (zeros if none)
          base full-difficulty height u32 LE ‖ base full-difficulty bits u32 LE (0 if none)
 ```
 
-Each checkpoint is 285 bytes. The tail is 364 bytes. Length is exact: `12 + count × 285 + 364`. An older or shorter file does not parse, and the script skip stays off.
+Each checkpoint is 285 bytes. The tail is 364 bytes. Length is exact: `12 + count × 285 + 364`. A shorter file does not parse, and the script skip stays off.
 
 Each checkpoint is the hash, height, and total work at the end of one look-ahead reply past the download queue, plus that reply's last header, up to 11 timestamps ending there, and the difficulty period after that header. `ntimes` is how many of those 11 slots are live, oldest first. The milestone hash is the header at the anchored milestone height when the walk passed it. The base is the stored header the checkpoints were built on. On restart, if that height already has a different hash, the file is ignored. A reorg below the base deletes the file. While `block.invalid` lists a block above the saved base, or one whose height is not found within 64 headers of the best chain, a saved candidate above the confirmed tip is not restored: it may build on that block, so the walk starts again from the tip. A listed block at or below the base is on no chain that walk can take. The per-checkpoint header, timestamps, and period-start header let the next look-ahead, a fork from that hash, or a rewind onto it check `nBits` and median time without a row in `header.body`. Full-difficulty height and bits are the last header in the period whose `nBits` are not the minimum-difficulty limit, so a restart can walk testnet difficulty back. The same pair is stored again for the base, for when every checkpoint has been rewound. The tail's period fields are the walk tip. Headers between the queue and that tip are not in this file.
 
 ### `block.invalid`
 
-Sidecar of blocks that failed connect on a consensus rule, so a restart does not adopt a stored header chain through them again. Not a schema bump: missing is none. A file that does not parse is none and is replaced at the next mark. The whole file is written again (synced temp file, rename, directory sync) for each new failure and when `reconsiderblock` clears one. An IBD failure is written here before the retired walk goes to `header.adopt`. While a failure is not on disk, no walk is saved to `header.adopt` and an existing one is removed, and every later mark tries the write again. A restart while the write still fails has no record of that block and validates it again.
+Sidecar of blocks that failed connect on a consensus rule, so a restart does not adopt a stored header chain through them again. A missing file is none. A file that does not parse is none and is replaced at the next mark. The whole file is written again (synced temp file, rename, directory sync) for each new failure and when `reconsiderblock` clears one. An IBD failure is written here before the retired walk goes to `header.adopt`. While a failure is not on disk, no walk is saved to `header.adopt` and an existing one is removed, and every later mark tries the write again. A restart while the write still fails has no record of that block and validates it again.
 
 ```text
 0..8     magic b"rbtcinv1"
@@ -438,7 +354,7 @@ Length is exact: `12 + count × 32`. Oldest first. Past 4096 the oldest hash giv
 
 ## Class A — transactions
 
-### Dense identity sidefile (`txid.body`, schema 13+)
+### Dense identity sidefile (`txid.body`)
 
 ```text
 offset 0..32    — 32-byte file header (standard 16-byte TableFile header + 16 pad)
@@ -447,7 +363,7 @@ offset 32+(fk-1)*32 — txid for create_fk = fk (1-based)
 
 Append-published with Class A body/idx on the sole Class A write path. Count must match `txout` / `seqsigwit` / `spent` / `txid.body` / `txstat.body`. Head-resolve multi-cand identity peeks this file (fixed offset), **not** a body prefix.
 
-### Confirm-time econ (`txstat.body`, schema 25)
+### Confirm-time econ (`txstat.body`)
 
 ```text
 txstat.body  offset 0..32            — TableFile 16 + 16 pad
@@ -464,15 +380,12 @@ of the stream is in that header's overflow blob (`encoded[8..]` only). Missing
 tail is `Corrupt("invariant: txstat overflow missing")`. Overlong ULEB is
 Corrupt. Trailing non-zero after three fields is Corrupt. Class A append of
 placeholders is all-zero and never overflows; only a confirm stamp can emit
-tails. A cell written as four ULEBs starting with `n_in` (an unreleased
-experiment) is not detected and is not rewritten; resync that datadir.
+tails.
 Blob entries are `u16 index_in_block` +
-`u8 nrest` + rest, in block-index order. Empty header: `len=0`. Occupied 24 open
-extends zeros to loc count (~11.3 GiB at the 2026-08-13 census if fully allocated).
-Pin / SH / tweaks do **not** open these files. Unreleased leftover `txfixed.body`
-is unlinked on open.
+`u8 nrest` + rest, in block-index order. Empty header: `len=0`.
+Pin / SH / tweaks do **not** open these files.
 
-### Spender → parent edges (`input.body`, schema 25)
+### Spender → parent edges (`input.body`)
 
 ```text
 input.off   ArrayLink: per 1024 creates, u64 file offset of the next window's first input
@@ -480,9 +393,9 @@ input.loc   2 B/create: n_in as u16 LE. 0 = unstamped
 input.body  8 B × input, vin order
 ```
 
-`n_in > u16::MAX` is Corrupt (no `input.loc.ovf`). A coinbase is `n_in == 1` and one null edge. Body record: parent `create_fk` as u40 LE (`0` = coinbase), then parent vout as u24 LE. `fk ≥ 2^40` or `vout ≥ 2^24` is Corrupt. A null parent with nonzero vout is Corrupt. The spending `vin` is the record index. Prefix-sum of `n_in` from the window checkpoint is the body offset (`8 × edges before this window`). Confirm appends these rows with Class A. Open with creates, no `input.loc`, and a `seqsigwit` count that matches `create.loc` walks `seqsigwit.body` with `decode_prevout_at` (prevout only) and writes the edges. A null parent in that payload is the coinbase edge (`vout` 0). `input` and `txstat` are not pruned.
+`n_in > u16::MAX` is Corrupt (no `input.loc.ovf`). A coinbase is `n_in == 1` and one null edge. Body record: parent `create_fk` as u40 LE (`0` = coinbase), then parent vout as u24 LE. `fk ≥ 2^40` or `vout ≥ 2^24` is Corrupt. A null parent with nonzero vout is Corrupt. The spending `vin` is the record index. Prefix-sum of `n_in` from the window checkpoint is the body offset (`8 × edges before this window`). Confirm appends these rows with Class A. `input` and `txstat` are not pruned.
 
-### Split bodies (schema 15)
+### Split bodies
 
 Each create_fk has three 8-aligned var records (loc maps; independent
 stems; spent length is `8 × n_out` with `n_out ≥ 1`):
@@ -493,35 +406,27 @@ seqsigwit.body Sw:  per-input flags|seq?|script_sig?|witness?
 spent.body Ss:  8 B × n_out  (flags + u40 fk + u16 vin). Multi overflow → spent.ovf
 ```
 
-New records set flag bit 4 (`PREV_ON_INPUTS`) and do not store parent `create_fk` or vout; that edge is `input.body`. A record without bit 4 is the legacy inline prevout (`NULL_PREV`, or `create_fk:u64` plus CompactSize vout). Open backfill of a missing `input.loc` still reads those legacy records. Empty seqsigwit: **8-byte zero pad** so loc strides stay strictly monotone.
+New records set flag bit 4 (`PREV_ON_INPUTS`) and do not store parent `create_fk` or vout; that edge is `input.body`. A record without bit 4 is Corrupt. Empty seqsigwit: **8-byte zero pad** so loc strides stay strictly monotone.
 Pin / SH / Electrum tweaks read **`txout` only**. Annotate RMW is on **`spent`** (`abs = Ss + 8×vout`).
 Reconstruct zips `txout` + `seqsigwit`. First-wave Outs reads stay on the starting
 OS page unless `4+(max_need+1)×38` (LAYOUT17 meta + kind + 5 B uleb amount + P2TR;
 empty need: the loc span) is likely to spill; then the first wave is the full loc
 span. Extend still covers a missed need.
 
-Packed `tx.body` (schema 13–14: 32 B meta | inputs+witness | outputs) is **refused** if it contains creates.
+There is **no** leading magic byte and **no** leading txid in a record.
 
-### Packed body (schema 13–14, historic)
-
-There is **no** leading magic byte and **no** leading txid (schema 11–12 stored txid at `[S, S+32)`). There are **no** standalone `input.body` / `output.body` tables.
-
-**Alignment** (schema 13+): `S % 8 == 0` only. The pad exists so record starts
-match **stride-8** (`IDX_STRIDE = 8`): loc stores body lengths as stride units.
-The schema-11/12 page non-straddle rule for a leading 32-byte txid is **retired**
-— identity is **`txid.body`**, not body bytes.
+**Alignment:** `S % 8 == 0` only. The pad exists so record starts match
+**stride-8** (`IDX_STRIDE = 8`): loc stores body lengths as stride units.
 
 Decode walks meta + runs to a logical end; any remaining bytes in the loc span must be **all zeros**. Non-zero trailing garbage is corrupt.
 
-**Body meta (schema 22 LAYOUT17, variable):** first byte bit 7 = `LAYOUT17`
+**Body meta (LAYOUT17, variable):** first byte bit 7 = `LAYOUT17`
 (required). Bits 0–2 encode version 1/2/3 (else explicit i32 LE); bit 3 =
-locktime 0 (else uleb locktime). Bit 4 (`N_IN_TXSTAT`) omits the following
-uleb `input_count` (`n_in` is on `input.loc`; decode reports 0 until a
+locktime 0 (else uleb locktime). Bit 4 (`N_IN_TXSTAT`, required) says there
+is no uleb `input_count` (`n_in` is on `input.loc`; decode reports 0 until a
 reader fills from that locator). Bits 5–6 reserved (nonzero → Corrupt).
-New 25 writes omit the uleb (v2+locktime 0 is **1 B**). Leftover 24 rows
-keep the uleb (typical v2+locktime 0 is **2 B**).
-`CreateLocPair.n_out` (≥ 1) fills `TxRecord.output_count`. Schema-15 16-byte
-prefixes (v1 starts `01 00 00 00`) are not accepted. Soft `TxRecord.txid` is
+v2+locktime 0 is **1 B**.
+`CreateLocPair.n_out` (≥ 1) fills `TxRecord.output_count`. Soft `TxRecord.txid` is
 filled from the sidefile on get paths.
 
 ### Create / seqsigwit locators (`create.loc` / `seqsigwit.loc`)
@@ -550,9 +455,7 @@ One `create_loc_range_batch` yields both `(txout, spent)` and `n_out`. Lookup
 stamps both ranges; load copies the stamp; write appends loc and keeps RAM
 packs until write of the last height whose TipOnly had started at note
 (`lookup_started_hi`; just-written abs; fill of that write runs first). Write
-does not pread `create.loc`. Meta below 22
-is refused. Occupied 22 rewrites `create.loc.ovf` 12 B → 16 B. Leftover
-`{txout,spent,seqsigwit}.idx` and `spent.off` are unlinked on every open.
+does not pread `create.loc`.
 
 `spent_abs(off, vout) = off + 8×vout`.
 
@@ -560,13 +463,10 @@ is refused. Occupied 22 rewrites `create.loc.ovf` 12 B → 16 B. Leftover
 
 | Field | Encoding |
 |-------|----------|
-| flags | u8 — `SEQ_FINAL`, `EMPTY_SCRIPT`, `EMPTY_WITNESS`, `NULL_PREV`; bits 4–7 reserved (Corrupt) |
-| prev | coinbase (`NULL_PREV`): no payload; else **`create_fk:u64` LE** + CompactSize vout |
+| flags | u8 — `SEQ_FINAL`, `EMPTY_SCRIPT`, `EMPTY_WITNESS`, and bit 4 `PREV_ON_INPUTS` (required); the other bits are reserved (Corrupt) |
 | sequence | omitted if `SEQ_FINAL`; else u32 LE |
 | script_sig | omitted if empty; else CompactSize len + bytes |
 | witness | omitted if empty; else CompactSize n + (len + bytes)×n |
-
-Legacy `LOCAL_PREV` is **rejected** on decode.
 
 **Soft `prev_txid`:** RAM-only for wire rebuild; filled from **`txid.body`**
 (or the create’s known identity) when needed. Not stored in the input stream.
@@ -612,10 +512,8 @@ one code to “extension follows” and still read `e=0..=9` records).
 
 Decode expands templates to wire scripts (P2TR is `5120||32`). XOR at rest
 covers hash/data only. Spender flags live only on `spent`. A new consensus
-script type does **not** wipe the Class A shape settled at 17: encode it as
-kind 0 **RAW**, or introduce an implicit-width nibble as a
-`SCHEMA_VERSION` bump (the new binary reads these files; this binary refuses
-the new `meta` or an unknown kind). See [Schema 17 freeze](#schema-17-freeze).
+script type is stored as kind 0 **RAW**, or gets an implicit-width nibble
+with a `SCHEMA_VERSION` bump. See [Layout choices](#layout-choices).
 
 ### Sole-spender slot (`spent.body`)
 
@@ -633,7 +531,7 @@ the new `meta` or an unknown kind). See [Schema 17 freeze](#schema-17-freeze).
 
 Best-chain spentness also requires `is_confirmed_strong(spender)` (annotations may outlive reorgs).
 
-Schema 30 records every spend slot in `store/spent.delta/`. Class A writes no `spent.body` bytes: an append publishes the new end in the header and does not extend the file. `spent.body` is sparse: it holds only the pages a fold wrote, and a page no fold wrote reads zero wherever the delta holds nothing. Its header end is the published end even where the file is shorter. A fold is the only writer of `spent.body` slots. All little endian:
+The node records every spend slot in `store/spent.delta/`. Class A writes no `spent.body` bytes: an append publishes the new end in the header and does not extend the file. `spent.body` is sparse: it holds only the pages a fold wrote, and a page no fold wrote reads zero wherever the delta holds nothing. Its header end is the published end even where the file is shorter. A fold is the only writer of `spent.body` slots. All little endian:
 
 - `seg.<id>`: a 16-byte table header in a first block of its own, then records `page_off:u64 | count:u16 | count × (rel:u16, meta:[u8; 8])`, `rel` ascending, explicit zeroes included. A record holds every override its page has over its base since the page last folded. Each generation's records start on a fresh 4 KiB block past the first, or in the next segment when that leaves no room; a segment holds 16 MiB of records past its first block, then the next id starts. Records are never rewritten.
 - `idx.<id>`: a 16-byte table header, then one 12-byte entry per body page, `generation:u32 | placed:u64`. Generation zero is a page no generation wrote. `placed` is `segment:22 | offset:23 | len:12 | base:7`, high bits first: `offset` is the record's start past the first block and `len` its length, both in halves; `base` is zero for a page no fold wrote, else the page's nonzero `spent.body` slots in eights, rounded up. Segment zero names no record: a nonzero base reads `spent.body`. A base is written once, to a new file, and never again.
@@ -665,7 +563,7 @@ Contiguous assignment required: block membership is an arithmetic range.
 
 ### Optional BIP-352 thin tweaks (`sp_tweaks.*`)
 
-Schema **17** side product. Soft-open: missing dirs are empty (not `Corrupt`,
+Optional side index. Missing dirs are empty (not `Corrupt`,
 not a head recreate). Created when `--sp-tweaks` is on.
 
 **Tip / strong height only** — no `header_fk` in the idx. A reorg truncates
@@ -683,10 +581,6 @@ published start offs stay in `u32`. When the next record’s **start** would
 exceed `u32::MAX`, open a new `NNNNNN` pair (lookup is still this slot + next
 slot in that file, or that file’s HWM). `n_tx` comes from
 `header_txs_count[confirmed[h]]`.
-
-Leftover **files** `store/sp_tweaks.idx` and `store/sp_tweaks.body` (schema 14
-single-file, `header_fk` + absolute off) are unlinked on store open.
-`--sp-tweaks` backfill regenerates. Not a Class A wipe.
 
 Reorg: truncate slots above the new tip (same era as SH HWM).
 
@@ -712,14 +606,13 @@ bits-widen / shadow-resize path. Module map: [`docs/heads.md`](./docs/heads.md).
 | Default | **BITS=25**, **4 B** entries → **128 MiB** per segment (`2^25` slots) |
 | Bits | Tiny **16**, otherwise **25**. No process env. The entry is always 4 B; a footer that says 8 B **refuses** (`tx.head footer entry width`) |
 | Entry | LE u32 word `rel \| fp << bits`. Low `bits`: **relative** create id, **0 = empty**, `fk = first_fk + rel − 1`. Spare high bits: fingerprint of the mixed key, `1..=2^(32−bits)−1`; **0 = untagged**, matches every key. No fingerprint at bits 32 |
-| Meta v1 → v2 | A v1 meta **opens** (no refuse). Its unsealed slots carry fingerprint 0; open writes each slot's fingerprint from `txid.body` into the private table, writes the snapshot, then persists meta v2 with the segment `tagged`. A v1 binary refuses v2 meta (`tx.head.meta version`) and rebuilds `tx.head` from Class A. The `mlt` flag (value 4) is set when seal renames `NNNNNN.mlt`, including an empty 4-byte image. A segment without the flag and no `.mlt` is an empty multi-list. The flag set with a missing or short file is unreadable (`tx.head mlt missing` / `tx.head mlt short`) and is not an index refuse: open wipes `tx.head` and rebuilds it from `txid.body`. No meta version bump |
+| `mlt` flag | Value 4, set when seal renames `NNNNNN.mlt`, including an empty 4-byte image. A segment without the flag and no `.mlt` is an empty multi-list. The flag set with a missing or short file is unreadable (`tx.head mlt missing` / `tx.head mlt short`): open wipes `tx.head` and rebuilds it from `txid.body` |
 | Capacity | Segment ends at **80% of head slots** (`max_keys`) → open the next private table, seal the previous on a sidecar. Class A loc/body size does **not** cut `tx.head`. |
 | Seal filter | **Binary fuse8** (~9 bits/key, no false negatives, FP ≈ 0.39%) built **once on seal**; open segment has **no** filter |
-| Fuse file | `BF8R` + **version** + body. **v2** = in-tree LE layout (current). **v1** = historical xorf+bincode — **refused** (wipe `store/tx.head` and `store/scripthash*`; Class A kept) |
+| Fuse file | `BF8R` + **version** (2) + LE body |
 | Probe | Open tail: page-local double-hash (1024 slots/page) through a private slot table (no syscall); a slot whose fingerprint differs is skipped; `txid.body` verifies the rest. Sealed: RAM fuse skip, then unique 4 KiB packed BDZ `g` pages (not loaded into process heap); MPHF output is `rel−1` |
 | Insert | First empty in-page (or same relative id idempotent); second same-txid goes **deeper** |
 | Lookup | Pin by txid → **open** (every unsealed table) → each **sealed** segment newest-first; fuse-gate sealed; body-verify ([`docs/heads.md`](./docs/heads.md)) |
-| Legacy | Monolithic `tx.head` / `tx.head.new` / `tx.head.resize` / `tx.head.overflow` **refused on open** — reindex |
 
 **Publish order on seal:** open the next private table and persist
 `tx.head.meta` (two unsealed) → sidecar writes fuse8 + value-assigned MPHF → mark the
@@ -753,7 +646,7 @@ Not `tx.head` — see [`docs/heads.md`](./docs/heads.md).
 - Packed value: sole fk (high bit clear), or `MULTI_BIT | list_fk` → sibling `.mlt` (`create_fk:u64 | next:u64`, newest first).
 - Multi-list: 16 B prefix collisions and BIP30-style multiples.
 - Identity: `get_all` candidates + **body verify**.
-- Insert past **7/8** is full: `header.head` rolls a sibling generation at twice the last generation's slot count. Occupied tables are never rewritten while serving. Undersized **single-gen** files are rewritten at the create target **on open** (`header.head.grow` then rename). Target-sized empty gen0 with a non-empty body/`.mlt` is Layout refuse. Leftover 256-way `header.head/` is **Layout refuse**.
+- Insert past **7/8** is full: `header.head` rolls a sibling generation at twice the last generation's slot count. Occupied tables are never rewritten while serving. Undersized **single-gen** files are rewritten at the create target **on open** (`header.head.grow` then rename). Target-sized empty gen0 with a non-empty body/`.mlt` is Layout refuse.
 
 **Not** used for `tx.head` (keyless address) or for scripthash **create lists** (slabs; megakey page chains).
 
@@ -786,24 +679,21 @@ pays that full read.
 Cold bulk: pick the **exact** geometric class from the run-group length (or emit
 pages if `n ≥ 257`). One write per key. No half-empty 4 KiB.
 
-### Head (schema 20)
+### Head
 
 - Key = first **16 B** of `SHA256(scriptPubKey)` (Electrum hash; wire APIs still use 32 B).
 - **Main (sealed):** `scripthash.head/NN.mphf` (`BDZ3` 32 B header, packed 2-bit
   `g[m]`, occupancy bitvector `[m]`, `n` 8 B tag words, then a 24 B `SHMX` footer:
   magic `SHMX`, version `1u32` LE, and per-file SipHash-2-4 key `k0, k1` u64 LE) +
-  `NN.val` (`n × 8` pack8). Files written without the `SHMX` footer soft-open with
-  a `warn!` and the legacy unkeyed `lo ^ hi` mix. Older binaries reject a footered
-  file on `tag length`. Pass-1 `scripthash.unsorted/multi/NN.fuse8` stays on the
+  `NN.val` (`n × 8` pack8). Pass-1 `scripthash.unsorted/multi/NN.fuse8` stays on the
   deduplicated unkeyed `lo ^ hi` mix. Packed `g` is FdOnly 4 KiB pages; occupancy is a
   read-only map of the header+`g`+occ prefix (not tags; `HEADER+g` is not
   8-aligned, so rank popcounts bytes). MPHF maps into `[0, n)`; a miss fails the
   tag check (no main `.fuse8`). Record count is immutable after seal. Existing
   keys pwrite pack8 at `i×8`. New keys are **not** punched into main.
 - pack8 (LE u64): bits 63–62 mode; `00` = 1-fk `create_fk`; `01` = slab
-  `off:u40 \| used:u16 \| class:u6`; `10` = paged `last_page_off` (schema 18;
-  first page lives in the LAST page header); `11` = **extent** `last_page_off`
-  (schema 19). `SH_INLINE_CAP = 1`.
+  `off:u40 \| used:u16 \| class:u6`; `10` is refused; `11` = **extent** `last_page_off`.
+  `SH_INLINE_CAP = 1`.
 - Ingest OA, L0 `SHSR`, L1 ovf MPHF, and main MPHF all store **pack8**.
 - Sharded **64-way** on mainnet (prefix of `scripthash[0]`). Cold load writes
   packed locators (no OA image). No `scripthash.head.oa_stub`.
@@ -819,12 +709,8 @@ pages if `n ≥ 257`). One write per key. No half-empty 4 KiB.
   Body offs are not copied. Do not fold ovf locators into `scripthash.body/NN`
   except via rematerialize.
 - Lookup: **ingest OA → L0 SHSR newest→oldest (fuse) → L1 MPHF (fuse) →
-  main MPHF+val (tags)**. A leftover live OA or schema-17 `SHSR` at
-  `scripthash.head` when no packed main shard is present, and a readable
-  non-`SHSR` six-digit `ovf/NNNNNN`, are removed on open. A segment this
-  open cannot read stays. The next seal takes the id after the highest
-  six-digit name. A packed main index stays. `--sh-index` materializes the
-  head that was removed. A key has **exactly one** home.
+  main MPHF+val (tags)**. The next L0 seal takes the id after
+  the highest six-digit name. A key has **exactly one** home.
 
 At ~2.5×10⁵ new unique scripts/day, first L1 is ~2.3 years after rematerialize
 and the frozen-L1 warning is ~4.7 years. That is not a calendar guarantee.
@@ -834,29 +720,18 @@ and the frozen-L1 warning is ~4.7 years. That is not a calendar guarantee.
 | Empty | no creates | `0` |
 | Inline | 1 create_tx_fk | mode `00`, fk |
 | **Slab** | 2–256 fks | mode `01`, off/used/class |
-| **Paged** | schema-18 megakey leftover | mode `10` — **refused** on open |
-| **Extent** | ≥257 fks (new megakeys) | mode `11`, last page off |
+| **Extent** | ≥257 fks (megakeys) | mode `11`, last page off |
 
-Schema-13 slab packing (`w0` flagged, `w1` clear) still decodes as paged;
-store open refuses a durable pre-15 SH index (no dual-read of 4 KiB pages as slabs).
+### Body
 
-### Body (schema 15 layout; 17 orientation)
+One TableFile per main shard under `scripthash.body/NN`, plus one overflow
+body `scripthash.ovf/body`. A `scripthash.body` directory without
+`scripthash.ovf/body`, or the reverse, is **refused** as `Layout`: wipe
+`store/scripthash*` and rematerialize.
 
-Schema 17 had two **body orientations**. A **20** binary writes and opens only
-the directory variant. A leftover file `scripthash.body` **refuses**.
-
-| On disk | Meaning |
-|---------|---------|
-| file `scripthash.body` | **Shared (legacy):** **refused** — wipe `store/scripthash*` |
-| dir `scripthash.body/NN` + file `scripthash.ovf/body` | **Sharded:** one TableFile per main shard + one ovf body |
-| file **and** dir, or dir without `ovf/body` | **Refuse** `Layout` — wipe `store/scripthash*` and rematerialize |
-
-New `Store::create` writes the dir variant. ColdProgress `SHCOLDP1`:
-`next_shard` is the **lowest unsealed** main shard (holes after it
+ColdProgress `SHCOLDP1`: `next_shard` is the **lowest unsealed** main shard (holes after it
 stay). The per-shard pack commit is `scripthash.head/NN.packed` next to
-`.mphf`+`.val`. Pass-1 BDZ writes the MPHF and is not that mark. A complete
-head with no extract in progress and no marks is soft-migrated on open
-(marks written; missing `include_hwm` set from the create count). Overflow
+`.mphf`+`.val`. Pass-1 BDZ writes the MPHF and is not that mark. Overflow
 compact still merges **heads only** — all ovf keys share
 `scripthash.ovf/body`.
 
@@ -873,8 +748,8 @@ compact still merges **heads only** — all ovf keys share
   page off; that page holds `(extent_base, extent_n)`. Query span-reads `extent_n`
   pages then linked-walks a 4 KiB tail. Span pread is capped at 64 MiB; a larger
   or past-EOF `extent_n` falls back to the linked walk so disconnect/unlink can
-  still rewrite the chain. Mode 10 pack8 is **refused** on open.
-  `ver=0` with `n_fks>0` is a leftover raw-u64 page — rematerialize. Last-page
+  still rewrite the chain.
+  Any other `ver` is Corrupt. Last-page
   append only. Megakeys never relocate.
 - SH shard bodies and `scripthash.ovf/body` grow in **64 KiB** steps (`GrowPolicy::Align64k`).
   Class A stems keep 64–256 MiB slabs.
@@ -887,14 +762,13 @@ IBD may stage creates in **two Class A `txout` scans** under `scripthash.unsorte
 workers write `SHKSP01` spill files under `keys/NN/`
 (n_multi key16s already `0`, then first-fk-sorted uleb(delta)‖key16 singles),
 then one map-fold walk per shard into pack8 `scripthash.head/NN` and
-`multi/NN.fuse8` (`DONE.keys` = `SHKEYS02` last_fk marker). A previous
-`DONE` / 24 B `NN` layout with no valid `DONE.keys` is deleted and pass 1
+`multi/NN.fuse8` (`DONE.keys` = `SHKEYS02` last_fk marker). An extract
+with no valid `DONE.keys` is deleted and pass 1
 restarts. A spill whose magic is not `SHKSP01` is Corrupt — wipe
 `scripthash.unsorted` and rematerialize. Fuse-hit `SHPST01` post spills
 under `post/NN/` (`DONE.post` = `SHPOST02` last_fk). A `post/NN` file, or a
 spill whose magic is not `SHPST01`, is Corrupt. Pack folds those spills, then
-rewrites 2+ into body and skips 1-fk fuse FPs. Leftover schema-16 `key_len=32`
-catalogs are refused.
+rewrites 2+ into body and skips 1-fk fuse FPs.
 
 **Decision:** inline for 1-use scripts (`SH_INLINE_CAP = 1`, ~95 % of keys); geometric slabs for
 typical multi-use; page chains only for megakeys. Query expand is waved
@@ -902,8 +776,7 @@ typical multi-use; page chains only for megakeys. Query expand is waved
 `spent.body` 8 B batch peeks on the process `RBITCOIN_IO` session (not one
 serial pread per create). Megakey **extent** (`pack8` mode 11): span-read
 `extent_n` pages from `extent_base` on the last page (capped at 64 MiB; larger
-falls back to linked walk), then linked-walk any 4 KiB tail. Mode 10 leftovers
-are a linked walk (no `last = first + (n−1)×4096` guess). Cost for busy wallets
+falls back to linked walk), then linked-walk any 4 KiB tail. Cost for busy wallets
 is still dominated by
 Class A + spend joins, not SH pointer chasing.
 
@@ -923,14 +796,12 @@ Always **L2** (full `Vec` in process), even when `confirmed` / `header_txs_*`
 fall back to fd past 256 MiB. One bit per create; confirm/reorg/Electrum
 must not pread the bitset.
 
-### Create height (schema 16: RAM fence, no `tx_height.body`)
+### Create height (RAM fence)
 
-`tx_height.body` (4 B/tx) is **gone**. Create height is O(blocks): a resident
+Create height is O(blocks): a resident
 fence of `confirmed[h]` → `header_txs` `(first_fk, count)`. Point query is a
 binary search over confirmed runs. Reorg holes (orphaned Class A fks between
 two confirmed runs) return unconnected (`None`), not the neighbor height.
-
-Schema 15 leftover `tx_height.body` is unlinked on open (logged).
 
 ### Commit order (confirm)
 
@@ -956,17 +827,16 @@ data, in line with the 32 GiB increase.
 Tip **962,298**, **1,416,970,187** creates, mean packed **502.2 B/tx**,
 ~2.46 in / **2.70 out**. Exact HWM; outs ±2%; witness/in_base split ±10%.
 
-| File | Packed 13/14 | Schema 15 |
-|------|--------------|-----------|
-| `tx.body` / `txout.body` | **662.73 GiB** | **~129 GiB** (schema 15; 17 thin meta + templates cut ~18–26 GiB) |
-| `seqsigwit.body` | — | **~486 GiB** (ins + witness; cold) |
-| `spent.body` | (9 B inside packed outs, ~32 GiB) | **~32 GiB** schema 15; **~21 GiB** after 8 B slots |
-| `{stem}.idx` / loc | 5.28 GiB (`tx.idx`) | 5.28 GiB × **3** idx (schema 15–21); schema 22 is `create.loc` + `seqsigwit.loc` |
-| `txid.body` / `tx.head` | 42.23 / 8.23 GiB | unchanged |
+| File | Size |
+|------|------|
+| `txout.body` | **~105 GiB** (estimate) |
+| `seqsigwit.body` | **~486 GiB** (ins + witness; cold) |
+| `spent.body` | **~21 GiB** if every page were folded |
+| `create.loc` | ~3 GiB |
+| `txid.body` / `tx.head` | 42.23 / 8.23 GiB |
 
 Hot pin+annotate working set: **txout + spent + create.loc + txid + tx.head**
-(~129+21+3+42+8 ≈ **203 GiB**) vs packed **tx.body + idx + txid + head**
-(~663+5+42+8 ≈ **718 GiB**). Reconstruct / `getrawtransaction` also needs
+(~105+21+3+42+8 ≈ **180 GiB**). Reconstruct / `getrawtransaction` also needs
 `seqsigwit` (~486 GiB), which pin/SH/tweaks do **not** open.
 
 ---
@@ -984,7 +854,6 @@ Hot pin+annotate working set: **txout + spent + create.loc + txid + tx.head**
 | Doc | Topic |
 |-----|--------|
 | [`docs/README.md`](docs/README.md) | Documentation map |
-| [`SCHEMA_HISTORY.md`](./SCHEMA_HISTORY.md) | Prior schema versions |
 | [`docs/concurrency.md`](./docs/concurrency.md) | Writer ownership, IBD vs tip |
 | [`docs/invariants.md`](docs/invariants.md) | Confirm stage IO / leftover union |
 | [`docs/crash-recovery.md`](./docs/crash-recovery.md) | Kill safety, reorg, segmented head seal |

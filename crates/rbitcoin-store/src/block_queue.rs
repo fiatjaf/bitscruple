@@ -20,7 +20,6 @@
 use crate::error::StoreError;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -338,8 +337,7 @@ impl QueuedHeights {
 
 /// Process-local FIFO of block payloads (append + delete-by-id).
 ///
-/// Never writes rec files. `store_dir` is accepted only to remove a legacy
-/// `block_queue/` dir.
+/// Never writes rec files.
 pub struct BlockQueue {
     pub next_id: AtomicU64,
     /// id → entry. A window from the oldest live id.
@@ -505,17 +503,7 @@ impl IdWindow {
 }
 
 impl BlockQueue {
-    /// Create an empty in-RAM queue. Legacy on-disk `store_dir/block_queue/` is
-    /// not loaded (redownload after restart); best-effort remove stale files.
-    pub fn open_or_create(store_dir: &Path) -> Result<Self, StoreError> {
-        let legacy = store_dir.join("block_queue");
-        if legacy.exists() {
-            let _ = std::fs::remove_dir_all(&legacy);
-        }
-        Ok(Self::empty())
-    }
-
-    /// Empty queue with no legacy-directory cleanup.
+    /// Empty in-RAM queue.
     pub fn empty() -> Self {
         Self {
             next_id: AtomicU64::new(1),

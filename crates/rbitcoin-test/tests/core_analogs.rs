@@ -476,19 +476,6 @@ fn first_head_sidecar(head: &Path, ext: &str) -> PathBuf {
     panic!("no *.{ext} under {}", head.display());
 }
 
-fn assert_query_open_refuses(store: &Path, needle: &str) {
-    let err = match Query::open_or_create_tiny(store) {
-        Ok(_) => panic!("Query::open must refuse ({needle})"),
-        Err(e) => e,
-    };
-    let msg = err.to_string();
-    assert!(msg.contains(needle), "expected {needle:?} in {msg}");
-    assert!(
-        store.join("txout.body").is_file(),
-        "Class A kept after {needle} refuse"
-    );
-}
-
 fn assert_query_rebuilds_from_class_a(store: &Path, b1: &bitcoin::Block, cb_txid: &[u8; 32]) {
     let q = Query::open_or_create_tiny(store).expect("torn current tx.head rebuilds from Class A");
     assert_eq!(q.tip_height(), Some(Height(2)));
@@ -505,8 +492,8 @@ fn assert_query_rebuilds_from_class_a(store: &Path, b1: &bitcoin::Block, cb_txid
 
 /// Archive reconstruct of height 1 after dropping RAM and wiping `tx.head/`
 /// (`feature_reindex*.py` / operator delete-head reopen). Same pad: crash-open
-/// clamps an unsealed tip; leftover fuse8 v1 refuses; truncated MPHF / empty
-/// meta rebuild from Class A.
+/// clamps an unsealed tip; a truncated fuse8 / MPHF / empty
+/// meta rebuilds from Class A.
 #[test]
 fn analog_reconstruct_after_lost_head() {
     let td = TestDatadir::new().unwrap();
@@ -577,13 +564,8 @@ fn analog_reconstruct_after_lost_head() {
     drop(q2);
 
     let fuse = first_head_sidecar(&head, "fuse8");
-    let fuse_ok = std::fs::read(&fuse).unwrap();
-    let mut v1 = Vec::from(*b"BF8R");
-    v1.extend_from_slice(&1u32.to_le_bytes());
-    v1.extend_from_slice(&0u64.to_le_bytes());
-    std::fs::write(&fuse, &v1).unwrap();
-    assert_query_open_refuses(&store, "fuse8 v1");
-    std::fs::write(&fuse, fuse_ok).unwrap();
+    std::fs::write(&fuse, b"BF8R").unwrap();
+    assert_query_rebuilds_from_class_a(&store, &b1, &cb_txid);
 
     let mphf = first_head_sidecar(&head, "mphf");
     let mphf_ok = std::fs::read(&mphf).unwrap();

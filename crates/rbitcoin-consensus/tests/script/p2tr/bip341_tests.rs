@@ -470,7 +470,7 @@ fn key_path_accepts_valid_schnorr() {
     script::verify_job_all_inputs(&job).expect("p2tr key path");
 }
 
-/// Finding 008: 65-byte key-path sig with sighash byte 0x00 is invalid (BIP341).
+/// 65-byte key-path sig with sighash byte 0x00 is invalid (BIP341).
 #[test]
 fn key_path_rejects_65_byte_sighash_byte_zero() {
     let secp = Secp256k1::new();

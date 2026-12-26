@@ -18,9 +18,6 @@ path = "src/main.rs"
 test = false
 
 
-[features]
-mutants = []
-
 [dependencies]
 bitcoin = { workspace = true }
 getrandom = "0.4"

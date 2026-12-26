@@ -1,8 +1,5 @@
 /// A coinbase script longer than the 32-byte secret cycle and not a BIP34
-/// height. A clear legacy window and a secret-encoded one then differ at
-/// every secret byte, so the migration's txid vote can separate them. A
-/// one-byte script does not: `store.secret[0] == 0` makes both readings
-/// match and leaves the witness length as the only difference.
+/// height.
 fn fixture_coinbase_script_sig(h: u32) -> Vec<u8> {
     let mut script = vec![0x00, 0x04]; // OP_0, then a four-byte height tag
     script.extend_from_slice(&h.to_le_bytes());
@@ -1499,45 +1496,6 @@ fn wire_reorg_restores_the_archived_witness() {
             .ends_with(&[0x11]),
         "reconnecting A must serve A's script, not B's"
     );
-}
-
-/// Master wrote `seqsigwit.window` in the clear. Enabling prune copies the
-/// keep window from the stem again before it cuts that stem.
-#[test]
-fn master_plaintext_window_is_rewritten_before_the_cut() {
-    let (dir, q) = temp_query("prune-master-plaintext");
-    let witness: &[u8] = b"spar-witness-marker";
-    let mut hashes = Vec::new();
-    connect_range(&q, Fk::NULL, None, 8, witness, &mut hashes);
-    let tip = q.tip_height().unwrap().0;
-    for h in 0..=tip {
-        let fks = q.block_tx_fks(Height(h)).unwrap();
-        let mut raw = Vec::new();
-        for fk in fks {
-            let (_tx, ins, _outs) = q.store().get_tx_full(fk).unwrap();
-            let id = fk.get().unwrap();
-            raw.extend_from_slice(&id.to_le_bytes());
-            let mut enc = Vec::new();
-            rbitcoin_store::encode_seqsigwit_with_secret(&ins, &mut enc, None);
-            raw.extend_from_slice(&(enc.len() as u32).to_le_bytes());
-            raw.extend_from_slice(&enc);
-        }
-        let path = q.store().path().join(format!("seqsigwit.window/{h}.bin"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, raw).unwrap();
-    }
-    q.persist_pruneheight(u32::MAX).unwrap();
-    q.store().sync_spend_durable(tip).unwrap();
-    q.flush_for_shutdown().unwrap();
-    drop(q);
-    let q = Query::open_or_create_tiny(dir.path()).unwrap();
-    q.set_seqsigwit_keep_heights(Query::SEQSIGWIT_KEEP_HEIGHTS)
-        .unwrap();
-    q.set_prune_seqsigwit(true).unwrap();
-    assert_witness_stem_cut(&q);
-    q.clear_seqsigwit_ram_window();
-    let fk = q.block_tx_fks(Height(4)).unwrap()[0];
-    assert_eq!(witness_of(&q, fk), vec![witness.to_vec()]);
 }
 
 /// Enabling prune writes each keep file once, re-confirming a pruned height is

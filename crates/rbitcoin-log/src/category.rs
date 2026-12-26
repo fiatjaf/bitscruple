@@ -26,7 +26,6 @@ pub enum Category {
     P2p,
     Query,
     Store,
-    Sv2,
     Tip,
     Tor,
     /// Transaction announce, getdata, orphan parking, isolated broadcast.
@@ -35,7 +34,7 @@ pub enum Category {
 
 impl Category {
     /// Every category, sorted by name.
-    pub const ALL: [Category; 13] = [
+    pub const ALL: [Category; 12] = [
         Category::Api,
         Category::Electrum,
         Category::I2p,
@@ -45,7 +44,6 @@ impl Category {
         Category::P2p,
         Category::Query,
         Category::Store,
-        Category::Sv2,
         Category::Tip,
         Category::Tor,
         Category::Txrelay,
@@ -62,7 +60,6 @@ impl Category {
             Category::P2p => "p2p",
             Category::Query => "query",
             Category::Store => "store",
-            Category::Sv2 => "sv2",
             Category::Tip => "tip",
             Category::Tor => "tor",
             Category::Txrelay => "txrelay",

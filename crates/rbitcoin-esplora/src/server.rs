@@ -500,23 +500,6 @@ pub async fn stamp_chain_view_mw(State(st): State<AppState>, req: Request, next:
     }
 }
 
-/// Opt-in `GET /block-template` builder (node injects GBT; tests inject a stub).
-#[derive(Clone)]
-pub struct BlockTemplateFn(pub Arc<dyn Fn() -> Result<Value, String> + Send + Sync>);
-
-impl std::fmt::Debug for BlockTemplateFn {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BlockTemplateFn")
-    }
-}
-
-pub struct GbtCache {
-    pub at: Instant,
-    pub tip: [u8; 32],
-    pub updates: u64,
-    pub body: CachedReply,
-}
-
 /// Cached `GET /mempool/txids` JSON body keyed by Core's `mempool_sequence`.
 /// `body: None` records a newer empty-pool observation so an older in-flight
 /// build cannot repin a stale snapshot after the pool emptied.
@@ -640,19 +623,6 @@ pub type TxidsBuildResult = Result<(u64, SharedReply), (u64, StatusCode)>;
 #[doc(hidden)]
 pub type MempoolTxidsFlight = Singleflight<TxidsBuildResult>;
 
-#[derive(Clone)]
-#[doc(hidden)]
-pub enum GbtFlightOutcome {
-    /// The reply, and the tip it builds on.
-    Reply([u8; 32], SharedReply),
-    Retry,
-    BudgetExceeded,
-}
-
-/// Singleflight coordinator for `GET /block-template` builds.
-#[doc(hidden)]
-pub type GbtFlight = Singleflight<GbtFlightOutcome>;
-
 /// A JSON response backed by a zero-copy [`SharedReply`] delivered in
 /// [`ESPLORA_REPLY_CHUNK`] frames.
 pub(crate) fn shared_json_response(reply: SharedReply) -> Response {
@@ -710,8 +680,6 @@ pub struct EsploraConfig {
     pub listen: EsploraListen,
     /// Shared with Electrum ([`ServeLimits::for_public_proxy`] defaults).
     pub limits: ServeLimits,
-    /// `None` → `GET /block-template` is 404 (default).
-    pub block_template: Option<BlockTemplateFn>,
     /// Requests in flight across `/blindbit/v1/` (>= 1), when mounted.
     pub blindbit_max_inflight: usize,
     /// Bytes per second a response write must average after the request-timeout
@@ -730,7 +698,6 @@ impl EsploraConfig {
         Self {
             listen,
             limits: ServeLimits::for_public_proxy(),
-            block_template: None,
             blindbit_max_inflight,
             min_drain_rate: DEFAULT_MIN_DRAIN_RATE,
         }
@@ -988,11 +955,6 @@ pub struct AppState {
     pub sh_join: Arc<Mutex<JoinCache>>,
     /// Unix listen trusts `X-Rbitcoin-Client` without a TCP peer address.
     pub join_header_trusted: bool,
-    pub block_template: Option<BlockTemplateFn>,
-    pub gbt_cache: Arc<Mutex<Option<GbtCache>>>,
-    /// Held for one `/block-template` build. Concurrent misses wait on it,
-    /// with no store permit, then read the cache or share a budget refusal.
-    pub gbt_build: Arc<GbtFlight>,
     /// Built bulk reply bytes held by caches or still draining to clients.
     pub reply_bytes: ReplyBytes,
     /// Cached `GET /mempool/txids` JSON body keyed by `mempool_sequence`.
@@ -1227,7 +1189,8 @@ impl FromRequestParts<AppState> for JoinClient {
 }
 
 impl AppState {
-    pub(crate) fn unpin_reply_caches(&self) {
+    #[doc(hidden)]
+    pub fn unpin_reply_caches(&self) {
         let dropped_txids = {
             let mut g = self
                 .mempool_txids_cache
@@ -1236,11 +1199,6 @@ impl AppState {
             g.as_mut().and_then(|c| c.body.as_mut()?.unpin())
         };
         drop(dropped_txids);
-        let dropped_gbt = {
-            let mut g = self.gbt_cache.lock().unwrap_or_else(|p| p.into_inner());
-            g.as_mut().and_then(|c| c.body.unpin())
-        };
-        drop(dropped_gbt);
     }
 
     /// Clear any cached `/mempool/txids` body older than `seq` and record
@@ -1280,29 +1238,6 @@ impl AppState {
                     body: Some(CachedReply::for_budget(reply, pin)),
                 })
             }
-        };
-        drop(prev);
-    }
-
-    /// Publish a freshly encoded `/block-template` reply, leaving it unpinned
-    /// when a `ReplyBytes` waiter is already queued so the waiter cannot stay
-    /// blocked behind an idle pin after its pressure callback ran.
-    pub(crate) fn publish_gbt_cache(
-        &self,
-        at: Instant,
-        tip: [u8; 32],
-        updates: u64,
-        reply: SharedReply,
-    ) {
-        let prev = {
-            let mut g = self.gbt_cache.lock().unwrap_or_else(|p| p.into_inner());
-            let pin = !self.reply_bytes.has_waiters();
-            g.replace(GbtCache {
-                at,
-                tip,
-                updates,
-                body: CachedReply::for_budget(reply, pin),
-            })
         };
         drop(prev);
     }
@@ -1706,9 +1641,6 @@ pub async fn run_esplora(
                 false
             }
         },
-        block_template: config.block_template,
-        gbt_cache: Arc::new(Mutex::new(None)),
-        gbt_build: Arc::new(GbtFlight::default()),
         reply_bytes: ReplyBytes::new(ESPLORA_REPLY_BYTES),
         mempool_txids_cache: Arc::new(Mutex::new(None)),
         mempool_txids_flight: Arc::new(MempoolTxidsFlight::default()),
@@ -1717,7 +1649,6 @@ pub async fn run_esplora(
 
     // axum 0.8 path params use `{name}` (not `:name`).
     let rest = Router::new()
-        .route("/block-template", get(handlers::block_template))
         .route("/blocks/tip/height", get(tip_height))
         .route("/blocks/tip/hash", get(tip_hash))
         .route("/blocks", get(handlers::blocks_tip))

@@ -1,5 +1,5 @@
 use crate::error::StoreError;
-use crate::file::{self, TableFile, FILE_HEADER_LEN};
+use crate::file::{TableFile, FILE_HEADER_LEN};
 use crate::hashhead::{initial_slots_for, HashHead, HeadScale};
 use crate::page_guard;
 use bitcoin_hashes::{sha256, Hash, HashEngine};
@@ -38,22 +38,8 @@ pub fn bind_header_flush_hold(hold: Option<std::sync::Arc<crate::array_table::Ti
     flush_hold::bind(hold);
 }
 
-pub const HEADER_HEAD_DIR_REFUSE: &str =
-    "header.head is a shard directory; wipe header.head and header.body and reindex";
-
 pub const HEADER_HEAD_EMPTY_REFUSE: &str =
     "header.head is empty at target slots; wipe header.head, header.head.mlt, and header.body and reindex";
-
-const HEADER_HEAD_AHEAD: &str =
-    "header.head.ahead is a legacy page image; this open does not restore it";
-const HEADER_HEAD_GEN_AHEAD: &str =
-    "a header.head.gN.ahead is a legacy page image; this open does not restore it";
-
-fn legacy_ahead(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".ahead");
-    path.with_file_name(name)
-}
 
 /// Most rows one body append and head insert carry. Open looks up this many
 /// tail rows, so a crash inside the last head insert loses none.
@@ -61,8 +47,6 @@ const TAIL_CHUNK: u64 = 2_000;
 
 /// Live `header.body` record: consensus fields only. See SCHEMA.md.
 pub const HEADER_RECORD_LEN: usize = 88;
-/// Schema 24/25 record. Open strips the trailing `size`/`weight` back to 88.
-pub const HEADER_RECORD_LEN_V24: usize = 96;
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct HeaderRecord {
@@ -143,25 +127,6 @@ pub struct HeaderHead {
 }
 
 #[doc(hidden)]
-pub fn header_head_occupied(dir: &Path) -> Result<u64, StoreError> {
-    let base = dir.join("header.head");
-    if !base.is_file() {
-        return Ok(0);
-    }
-    let mut n = HashHead::open(&base)?.occupied();
-    let mut i = 1usize;
-    loop {
-        let p = header_gen_path(&base, i);
-        if !p.is_file() {
-            break;
-        }
-        n = n.saturating_add(HashHead::open(p)?.occupied());
-        i += 1;
-    }
-    Ok(n)
-}
-
-#[doc(hidden)]
 pub fn header_gen_path(base: &Path, i: usize) -> PathBuf {
     if i == 0 {
         return base.to_path_buf();
@@ -185,10 +150,6 @@ impl HeaderHead {
 
     #[doc(hidden)]
     pub fn open(base: PathBuf, body_count: u64, scale: HeadScale) -> Result<Self, StoreError> {
-        crate::file::refuse_if_present(&legacy_ahead(&base), HEADER_HEAD_AHEAD)?;
-        if base.is_dir() {
-            return Err(StoreError::Layout(HEADER_HEAD_DIR_REFUSE.to_string()));
-        }
         if !base.is_file() {
             return Err(StoreError::io(
                 &base,
@@ -204,7 +165,6 @@ impl HeaderHead {
             if !p.is_file() {
                 break;
             }
-            crate::file::refuse_if_present(&legacy_ahead(&p), HEADER_HEAD_GEN_AHEAD)?;
             gens.push(HashHead::open(p)?);
             i += 1;
         }
@@ -384,71 +344,6 @@ impl HeaderTable {
             missing.len()
         );
         self.head.insert_many(&missing)
-    }
-
-    /// Schema 24/25 → 26: strip trailing `size`/`weight` so each row is 88 B.
-    ///
-    /// Writes `header.body.grow`, fsyncs, renames over `header.body`. A body
-    /// that is already 88 B is left alone. Occupied `header.head` disambiguates
-    /// lengths that divide both 88 and 96.
-    pub fn rewrite_v24_body_to_88(dir: &Path) -> Result<(), StoreError> {
-        let path = dir.join("header.body");
-        if !path.is_file() {
-            return Ok(());
-        }
-        let grow = {
-            let mut p = path.as_os_str().to_os_string();
-            p.push(".grow");
-            PathBuf::from(p)
-        };
-        let _ = std::fs::remove_file(&grow);
-        let src = TableFile::open(&path, TableKind::Header)?;
-        let body_len = src.logical_len().saturating_sub(FILE_HEADER_LEN as u64);
-        if body_len == 0 {
-            return Ok(());
-        }
-        let n88 = body_len / HEADER_RECORD_LEN as u64;
-        let n96 = body_len / HEADER_RECORD_LEN_V24 as u64;
-        let aligned88 = body_len % HEADER_RECORD_LEN as u64 == 0;
-        let aligned96 = body_len % HEADER_RECORD_LEN_V24 as u64 == 0;
-        let n = if aligned96 && aligned88 {
-            let occ = header_head_occupied(dir)?;
-            if occ == n88 || occ == 0 {
-                return Ok(());
-            }
-            if occ == n96 {
-                n96
-            } else {
-                return Err(StoreError::Corrupt("header body size"));
-            }
-        } else if aligned88 {
-            return Ok(());
-        } else if aligned96 {
-            n96
-        } else {
-            return Err(StoreError::Corrupt("header body size"));
-        };
-        let dst = TableFile::create(&grow, TableKind::Header)?;
-        let mut blob = Vec::new();
-        blob.try_reserve_exact(n as usize * HEADER_RECORD_LEN)
-            .map_err(|_| StoreError::Corrupt("header body rewrite OOM"))?;
-        for i in 0..n {
-            let off = FILE_HEADER_LEN as u64 + i * HEADER_RECORD_LEN_V24 as u64;
-            let mut raw = [0u8; HEADER_RECORD_LEN_V24];
-            src.read_at(off, &mut raw)?;
-            blob.extend_from_slice(&raw[..HEADER_RECORD_LEN]);
-        }
-        let new_len = FILE_HEADER_LEN as u64 + n * HEADER_RECORD_LEN as u64;
-        // `header.body.grow` is not the live file. The live body stays as it
-        // is until the synced temp file is renamed over it, so no mark.
-        dst.write_at(FILE_HEADER_LEN as u64, &blob)?;
-        dst.set_logical_len(new_len)?;
-        dst.flush()?;
-        drop(dst);
-        drop(src);
-        std::fs::rename(&grow, &path).map_err(|e| StoreError::io(&path, e))?;
-        file::fsync_parent_dir(dir).map_err(|e| StoreError::io(dir, e))?;
-        Ok(())
     }
 
     pub fn head_target_slots(&self) -> u64 {

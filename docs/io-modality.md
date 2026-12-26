@@ -212,24 +212,16 @@ correctness tests under `/tmp` are required; perf ship/fail is host-only.
 
 ---
 
-## Host benchmarks (operator; musl static)
+## Host benchmarks (operator)
 
 ### Rules
 
 - Run on a **real host** with a **local filesystem** datadir (not agent 9p workspace).
-- Use the **portable static musl** binary — same as release (`docs/reproducible-builds.md`).
-- **Do not** use `nix-shell --run 'cargo build -p rbitcoin-node --release'` for IBD
-  benches (Nix-store glibc dynamic link).
 
-### Build musl `rbitcoin-node`
+### Build
 
 ```bash
-# Repo root; Nix flakes enabled
-nix build .#rbitcoin-musl --out-link result
-mkdir -p target/release
-install -m 755 result/bin/rbitcoin-node result/bin/rbitcoin-cli target/release/
-file target/release/rbitcoin-node   # must say "statically linked"
-# or: ./scripts/repro-build.sh
+cargo build --release -p rbitcoin-node -p rbitcoin-cli
 ```
 
 ### IBD / tip-rate window (primary live gate)

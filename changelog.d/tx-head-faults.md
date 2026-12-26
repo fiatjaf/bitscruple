@@ -1,3 +1,0 @@
-Fixed
-
-- **A failed `tx.head` write no longer turns the next block invalid.** When a disk fault stopped a block's transactions from entering `tx.head` after the block was already the tip, the next block that spent one of them was marked invalid on disk, and the node left the best chain. The missing rows are now written before that block is checked, and while they cannot be written the block is retried, not rejected. One failed write while `tx.head` opened a new segment also no longer makes every later write fail until restart, and a segment whose sealing failed is sealed at the next roll instead of costing a full `tx.head` rebuild after a crash.

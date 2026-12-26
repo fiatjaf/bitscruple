@@ -5,13 +5,7 @@
 //!
 //! On-disk: `BF8R` | u32 version LE | u64 body_len LE | body
 //!
-//! | Version | Body |
-//! |--------:|------|
-//! | **1** | Historical: bincode of xorf `BinaryFuse8` (pre in-tree port) — **not** decoded |
-//! | **2** | Explicit LE: seed u64 · seg_len u32 · seg_mask u32 · seg_count_len u32 · fp_len u64 · fps |
-//!
-//! Opening a v1 file **refuses** the store. Wipe `store/tx.head` (and
-//! `store/scripthash*` if SH overflow fuses are v1); Class A is kept.
+//! Version 2, body explicit LE: seed u64 · seg_len u32 · seg_mask u32 · seg_count_len u32 · fp_len u64 · fps
 //!
 //! `build` owns fingerprints on the heap. After `write_then_map` /
 //! `read_from`, fingerprints are a read-only file map (`fuse8=` heap 0).
@@ -28,13 +22,8 @@ use std::path::Path;
 
 #[doc(hidden)]
 pub const MAGIC: &[u8; 4] = b"BF8R";
-/// Historical: bincode of xorf BinaryFuse8. Do not decode with the v2 algorithm.
-pub const VERSION_V1: u32 = 1;
 /// Explicit LE body (in-tree BinaryFuse8).
 pub const VERSION_V2: u32 = 2;
-
-/// One-line operator refuse for leftover fuse8 v1.
-pub const INDEX_REFUSE_FUSE8_V1: &str = "index refuses fuse8 v1; wipe store/tx.head and store/scripthash* then restart (Class A kept; tx.head rebuilds, SH rematerializes with --sh-index)";
 
 /// On-disk / in-memory sealed fuse for one head segment.
 #[derive(Debug)]
@@ -104,7 +93,7 @@ impl SealedFuse8 {
     }
 }
 
-/// Open a BF8R fuse file. v1 and unreadable v2 refuse (no always-probe).
+/// Open a BF8R fuse file. An unreadable one refuses (no always-probe).
 pub fn open_file(path: &Path) -> Result<SealedFuse8, StoreError> {
     let mut map = ReadonlyMap::map_path(path)?;
     let geo = {
@@ -127,7 +116,6 @@ pub fn open_file(path: &Path) -> Result<SealedFuse8, StoreError> {
             return Err(StoreError::Corrupt("fuse8 v2 body unreadable"));
         }
         match ver {
-            VERSION_V1 => return Err(StoreError::Corrupt(INDEX_REFUSE_FUSE8_V1)),
             VERSION_V2 => {
                 let payload = &bytes[16..end];
                 parse_v2_geometry(payload)

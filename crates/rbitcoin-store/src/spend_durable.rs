@@ -5,7 +5,7 @@
 
 use crate::error::StoreError;
 use crate::file::write_synced_tmp_rename;
-use rbitcoin_primitives::{le_u16, le_u32, schema_file_openable, SCHEMA_VERSION, STORE_MAGIC};
+use rbitcoin_primitives::{le_u16, le_u32, SCHEMA_VERSION, STORE_MAGIC};
 use std::path::Path;
 
 /// `store/spend_durable`. Annotated-through and durable-through heights.
@@ -49,7 +49,7 @@ impl SpendDurable {
             return Err(StoreError::BadMagic);
         }
         let ver = le_u16!(raw, 4);
-        if !schema_file_openable(ver) {
+        if ver != SCHEMA_VERSION {
             return Err(StoreError::BadSchema(ver));
         }
         Ok(Some(Self {

@@ -964,7 +964,7 @@ fn p2wpkh_der_follows_bip66_flag_and_push_size() {
 /// `OP_0 <empty> <bad DER> <sig k3>`: when `sig k3` matches `k3`, the walk
 /// reaches the bad-DER signature and BIP66 fails the script. When it does
 /// not match, the walk exits early and NOT makes the spend valid.
-/// Cross-checked against libbitcoinconsensus (external finding 084).
+/// Cross-checked against libbitcoinconsensus.
 #[test]
 fn legacy_multisig_empty_sig_deletes_op_0_from_script_code() {
     let secp = Secp256k1::new();
@@ -1035,7 +1035,7 @@ fn legacy_multisig_empty_sig_deletes_op_0_from_script_code() {
 /// the scriptSig stack before it evaluates the redeemScript. The `<20>` push
 /// is one more item, so a scriptSig that leaves 1000 items fails
 /// `MAX_STACK_SIZE` there, with or without BIP16. 999 items fit.
-/// Cross-checked against libbitcoinconsensus (external finding 086).
+/// Cross-checked against libbitcoinconsensus.
 #[test]
 fn p2sh_script_pubkey_push_counts_against_max_stack_size() {
     let redeem = [0x51u8];

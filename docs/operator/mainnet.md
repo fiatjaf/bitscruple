@@ -30,11 +30,8 @@ signature checks up to that height. Pick that before the first sync. Changing it
 How this differs from Bitcoin Core’s assumevalid is in
 [`COMPAT.md`](../../COMPAT.md).
 
-A 0.7, 0.8, or 0.9 directory opens in place, pruned or not. The upgrade
-is one way: an older binary then refuses the directory. What each schema
-does on open is the table in [`storage.md`](storage.md). A directory
-from 0.6 or earlier is refused: wipe that datadir and sync again. Do not
-point an older binary at a directory this release has opened.
+A directory written with another schema version is refused: wipe that datadir
+and sync again ([`storage.md`](storage.md#schema-version)).
 
 ## Catch-up
 
@@ -85,8 +82,7 @@ IBD the history those servers would return is incomplete. After the node is
 at the tip, add the listeners you want. Address history needs `--sh-index`.
 Electrum and Esplora start without it and then answer
 `scripthash index disabled` for those methods. Which wallets connect is
-[`wallets.md`](../wallets.md). Lightning backends are
-[`lightning.md`](../lightning.md).
+[`wallets.md`](../wallets.md).
 
 Keep those listeners on loopback unless TLS and access control sit in front
 of them.

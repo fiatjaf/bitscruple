@@ -238,10 +238,10 @@ fn insert_probe_bip30_idempotency_and_fk_bounds() {
     let _ = probe_index(&txid, 3, PAGE_SLOT_BITS);
 }
 
-/// Foreigner collisions with same vs different fingerprints, untagged v1 rows
-/// matching until `fill_fingerprints` writes tags, and full-table fingerprint verification.
+/// Foreigner collisions with same vs different fingerprints, and full-table
+/// fingerprint verification.
 #[test]
-fn collision_fingerprints_and_untagged_fill() {
+fn collision_fingerprints() {
     // Same fingerprint bytes (0) -> both found, first at index 0.
     let tmp = temp_head("foreigner");
     let h = head_bits(&tmp.path, 8).unwrap();
@@ -262,29 +262,6 @@ fn collision_fingerprints_and_untagged_fill() {
     insert_one(&h, &b, Fk(2)).unwrap();
     assert_eq!(probe_one(&h, &a).unwrap(), vec![Fk(1)]);
     assert_eq!(probe_one(&h, &b).unwrap(), vec![Fk(2)]);
-
-    // Stripped tags match any key until fill_fingerprints + snapshot reopen.
-    let tmp = temp_head("fp-untagged");
-    {
-        let h = head_bits(&tmp.path, 8).unwrap();
-        insert_one(&h, &a, Fk(1)).unwrap();
-        insert_one(&h, &b, Fk(2)).unwrap();
-        h.strip_tags_for_test().unwrap();
-        h.write_snapshot(&tmp.path, 2).unwrap();
-    }
-    let h = AddressHead::open(&tmp.path).unwrap();
-    assert_eq!(probe_one(&h, &a).unwrap(), vec![Fk(1), Fk(2)]);
-    assert_eq!(probe_one(&h, &b).unwrap(), vec![Fk(1), Fk(2)]);
-    h.fill_fingerprints(&[(a, Fk(1)), (b, Fk(2)), ([7u8; 32], Fk(9))])
-        .unwrap();
-    assert_eq!(probe_one(&h, &a).unwrap(), vec![Fk(1)]);
-    assert_eq!(probe_one(&h, &b).unwrap(), vec![Fk(2)]);
-    h.write_snapshot(&tmp.path, 2).unwrap();
-    drop(h);
-    assert_eq!(
-        probe_one(&AddressHead::open(&tmp.path).unwrap(), &b).unwrap(),
-        vec![Fk(2)]
-    );
 
     // Every occupied slot carries its key's fingerprint; inserts stay in memory.
     let tmp = temp_head("fp-file");
@@ -372,7 +349,7 @@ fn snapshot_reopen_image_and_corrupt_footer_rejection() {
         Err(StoreError::Corrupt(_))
     ));
 
-    // 2. Meta v1 layout version rejected.
+    // 2. Another layout version rejected.
     let mut v1 = good.clone();
     v1[n - 16 + 4..n - 16 + 6].copy_from_slice(&1u16.to_le_bytes());
     std::fs::write(&tmp.path, &v1).unwrap();
@@ -388,14 +365,6 @@ fn snapshot_reopen_image_and_corrupt_footer_rejection() {
     assert!(matches!(
         AddressHead::open(&tmp.path),
         Err(StoreError::Corrupt(m)) if m == "tx.head footer entry width (rebuild tx.head)"
-    ));
-
-    // 4. Legacy v7 directory rejected as Corrupt.
-    let dir_tmp = temp_head("v7dir");
-    std::fs::create_dir(&dir_tmp.path).unwrap();
-    assert!(matches!(
-        AddressHead::open(&dir_tmp.path),
-        Err(StoreError::Corrupt(_))
     ));
 }
 
@@ -661,10 +630,4 @@ fn head_access_bits_override_and_layout_helpers() {
     let (dec, gen) = decode_layout_ext(&ext).unwrap();
     assert_eq!((dec.bits, gen), (layout.bits, 0x0807_0605_0403_0201));
     assert!(decode_layout_ext(&[0u8; 16]).is_err());
-
-    let tmp = temp_head("meta-sidecar");
-    let meta = meta_path(&tmp.path);
-    std::fs::write(&meta, b"x").unwrap();
-    remove_legacy_meta_sidecar(&tmp.path);
-    assert!(!meta.exists());
 }

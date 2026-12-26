@@ -1,6 +1,0 @@
-Fixed
-
-- **Native incoming P2P I2P.** Accept SAM streams without a Bitcoin TCP callback listener, including with `listen=0`. Use logical I2P endpoints for ordinary and catch-up peers, and announce the persistent destination only while incoming acceptance is ready. Make I2P catch-up peers visible to ordinary peer RPC with working ping and disconnect controls and correct connection counts. Preserve the existing key and wallet forwarding.
-- **Outgoing I2P identity ownership.** Give each outgoing-only connection its own transient SAM session for the connection lifetime. Release it on failure or cancellation, and leave ordinary RPC available while SAM is unavailable. Incoming-enabled ordinary outgoing peers keep using the persistent destination.
-- **Core-aligned P2P I2P compatibility.** Negotiate SAM 3.1 only and reject nonzero I2P peer ports before contacting the router, matching Bitcoin Core. Wallet forwarding retains SAM 3.1–3.3 negotiation.
-- **SAM reply and keepalive handling.** Validate reply types, result fields and the negotiated version for each session type. Preserve keepalive payloads during setup and session use, and limit raw message size. Report result codes without exposing router-supplied destination keys or messages.

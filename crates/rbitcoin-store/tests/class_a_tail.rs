@@ -250,32 +250,6 @@ const CLASS_A_STEMS: [&str; 16] = [
     "input.body",
 ];
 
-/// A datadir a pre-0.10 master build left a Class A image in is refused,
-/// not read: the image may be the only copy of a page. Open leaves it.
-#[test]
-fn open_refuses_a_leftover_pre_0_10_class_a_image() {
-    let dir = tmp("class-a-tail");
-    drop(Store::create_tiny(&dir).unwrap());
-    let guard = dir.join("tear_guard");
-    std::fs::create_dir_all(&guard).unwrap();
-    std::fs::write(guard.join("first"), b"pre-0.10 image").unwrap();
-    assert!(matches!(
-        Store::open_tiny(&dir),
-        Err(rbitcoin_store::StoreError::Corrupt(_))
-    ));
-    assert!(guard.join("first").exists(), "open removed the guard");
-    std::fs::remove_dir_all(&guard).unwrap();
-    std::fs::write(dir.join("txid.body.kept"), b"CATK").unwrap();
-    assert!(matches!(
-        Store::open_tiny(&dir),
-        Err(rbitcoin_store::StoreError::Corrupt(_))
-    ));
-    assert!(
-        dir.join("txid.body.kept").exists(),
-        "open removed the .kept"
-    );
-}
-
 /// A panic inside a Class A append still releases its writer count and
 /// latches the failure. A sync on another thread then refuses instead of
 /// waiting forever for a writer that is gone.

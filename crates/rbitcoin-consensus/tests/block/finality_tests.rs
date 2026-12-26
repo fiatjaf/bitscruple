@@ -65,8 +65,7 @@ fn tx_has_relative_lock_follows_the_disable_bit() {
     assert!(!tx_has_relative_lock(&v1));
 }
 
-/// Core treats nVersion as unsigned: 0xFFFFFFFF ≥ 2 → BIP68 enforced
-/// (`docs/external_findings/003-bip68-version-signedness-consensus-split.md`).
+/// Core treats nVersion as unsigned: 0xFFFFFFFF ≥ 2 → BIP68 enforced.
 #[test]
 fn bip68_enforced_when_version_high_bit_set() {
     // rust-bitcoin Version(i32): -1 is wire 0xFFFFFFFF.

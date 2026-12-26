@@ -10,7 +10,7 @@ fn head_value_roundtrip_inline_and_mode10_refuses() {
 
     let mode10 = (2u64 << SH8_MODE_SHIFT) | 8192;
     match unpack8(mode10) {
-        Err(StoreError::Corrupt(m)) => assert_eq!(m, INDEX_REFUSE_PAGED_SH),
+        Err(StoreError::Corrupt(m)) => assert_eq!(m, "sh unpack8: bad mode"),
         other => panic!("unpack8 mode 10 must refuse, got {other:?}"),
     }
 
@@ -143,8 +143,8 @@ fn unpack8_bad_mode_errors() {
         Err(StoreError::Corrupt(_))
     ));
     match unpack8(2u64 << SH8_MODE_SHIFT) {
-        Err(StoreError::Corrupt(m)) => assert_eq!(m, INDEX_REFUSE_PAGED_SH),
-        other => panic!("mode 10 must be INDEX_REFUSE_PAGED_SH, got {other:?}"),
+        Err(StoreError::Corrupt(m)) => assert_eq!(m, "sh unpack8: bad mode"),
+        other => panic!("mode 10 must refuse, got {other:?}"),
     }
 }
 

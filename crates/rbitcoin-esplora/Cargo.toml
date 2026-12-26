@@ -13,8 +13,6 @@ test = false
 doctest = false
 
 [features]
-# Nightly cargo-mutants only. Off for the node build.
-mutants = []
 # Skip file flushes in `suite` (`cargo test --workspace --features
 # skip-flushes`, TESTING.md).
 skip-flushes = []

@@ -294,27 +294,24 @@ fn new_create_txout_meta_omits_n_in() {
     let (got, gouts) = t.get_meta_and_outputs(fk).unwrap();
     assert_eq!(got.input_count, 1, "input.loc fills n_in");
     assert_eq!(gouts.len(), 1);
-    let leftover = [0x89u8, 0x01];
-    let (old, on) = decode_body_meta_v17(&leftover).unwrap();
-    assert_eq!(on, 2);
-    assert_eq!(old.input_count, 1);
+    assert!(decode_body_meta_v17(&[0x89u8, 0x01]).is_err());
 }
 
 #[test]
 fn reopen_without_inputs_refuses_new_seqsigwit() {
-    let (dir, t) = tx_tiny("input-backfill");
+    let (dir, t) = tx_tiny("input-missing");
     let _fk = t.put_full_batch_indexed(&[two_input_item()], true).unwrap()[0];
     drop(t);
     for name in ["input.loc", "input.off", "input.body"] {
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     match TxTable::open_tiny(&dir) {
-        Err(StoreError::Corrupt("seqsigwit prevout is on inputs")) => {}
+        Err(StoreError::Corrupt("invariant: input tail missing")) => {}
         Err(e) => panic!("open without inputs: {e}"),
         Ok(_) => panic!("open without inputs recovered a new seqsigwit"),
     }
 
-    // New-layout tail: one stamped create, one missing. That create is not
+    // Short tail: one stamped create, one missing. That create is not
     // stamped n_in = 0. Class A truncates to the stamped input count.
     let (dir, t) = tx_tiny("input-unstamped-tail");
     t.put_full_batch_indexed(&[two_input_item(), two_input_item()], true)
@@ -335,7 +332,7 @@ fn reopen_without_inputs_refuses_new_seqsigwit() {
         .unwrap();
     drop(partial);
     let t2 = TxTable::open_tiny(&dir).unwrap();
-    assert_eq!(t2.count(), 1, "short new-layout input truncates Class A");
+    assert_eq!(t2.count(), 1, "a short input table truncates Class A");
     assert_eq!(t2.input.count(), 1);
     assert!(
         t2.input.edges(Fk(1)).unwrap().is_some(),
@@ -683,522 +680,8 @@ fn open_repairs_body_leading_txid_count() {
 }
 
 #[test]
-fn seqsigwit_backfill_spans_split_on_gap_and_cap() {
-    fn leg_coinbase() -> Vec<u8> {
-        vec![
-            input_flags::NULL_PREV
-                | input_flags::SEQ_FINAL
-                | input_flags::EMPTY_SCRIPT
-                | input_flags::EMPTY_WITNESS,
-        ]
-    }
-    fn leg_spend(parent: u64, vout: u64) -> Vec<u8> {
-        let mut v =
-            vec![input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS];
-        v.extend_from_slice(&parent.to_le_bytes());
-        write_compact_size(&mut v, vout);
-        v
-    }
-    let a = leg_coinbase();
-    let b = leg_spend(1, 0);
-    let c = leg_spend(2, 4);
-    let mut blob = [0u8; 40];
-    blob[..a.len()].copy_from_slice(&a);
-    blob[a.len()..a.len() + b.len()].copy_from_slice(&b);
-    let c_at = 30usize;
-    blob[c_at..c_at + c.len()].copy_from_slice(&c);
-    let ranges = vec![
-        Some((0u64, a.len() as u64)),
-        Some((a.len() as u64, b.len() as u64)),
-        Some((c_at as u64, c.len() as u64)),
-    ];
-    let reads = std::cell::Cell::new(0u32);
-    let mut buf = Vec::new();
-    let edges = edges_from_seqsigwit_ranges(
-        &mut |off, len, buf| {
-            reads.set(reads.get() + 1);
-            let s = off as usize;
-            let n = len as usize;
-            buf.clear();
-            buf.extend_from_slice(&blob[s..s + n]);
-            Ok(())
-        },
-        &ranges,
-        1024,
-        &mut buf,
-    )
-    .unwrap();
-    assert_eq!(
-        reads.get(),
-        2,
-        "contiguous a+b are one pread; the gap is another"
-    );
-    assert_eq!(edges[0], vec![rbitcoin_store::input::InputEdge::coinbase()]);
-    assert_eq!(
-        edges[1],
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(1),
-            vout: 0
-        }]
-    );
-    assert_eq!(
-        edges[2],
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(2),
-            vout: 4
-        }]
-    );
-    reads.set(0);
-    let edges = edges_from_seqsigwit_ranges(
-        &mut |off, len, buf| {
-            reads.set(reads.get() + 1);
-            let s = off as usize;
-            buf.clear();
-            buf.extend_from_slice(&blob[s..s + len as usize]);
-            Ok(())
-        },
-        &ranges[..2],
-        (a.len() + b.len() - 1) as u64,
-        &mut buf,
-    )
-    .unwrap();
-    assert_eq!(reads.get(), 2, "a span cap splits contiguous records");
-    assert_eq!(edges.len(), 2);
-
-    let cap = (a.len() + b.len()) as u64;
-    reads.set(0);
-    let _ = edges_from_seqsigwit_ranges(
-        &mut |off, len, buf| {
-            reads.set(reads.get() + 1);
-            assert_ne!(len, 0);
-            let s = off as usize;
-            buf.clear();
-            buf.extend_from_slice(&blob[s..s + len as usize]);
-            Ok(())
-        },
-        &ranges[..2],
-        cap,
-        &mut buf,
-    )
-    .unwrap();
-    assert_eq!(
-        reads.get(),
-        1,
-        "a span that lands on the cap stays one pread"
-    );
-
-    let base = 1_000u64;
-    let mut far = [0u8; 1_100];
-    far[base as usize..base as usize + a.len()].copy_from_slice(&a);
-    far[base as usize + a.len()..base as usize + a.len() + b.len()].copy_from_slice(&b);
-    let far_ranges = [
-        Some((base, a.len() as u64)),
-        Some((base + a.len() as u64, b.len() as u64)),
-    ];
-    reads.set(0);
-    let far_edges = edges_from_seqsigwit_ranges(
-        &mut |off, len, buf| {
-            reads.set(reads.get() + 1);
-            assert_ne!(len, 0);
-            let s = off as usize;
-            buf.clear();
-            buf.extend_from_slice(&far[s..s + len as usize]);
-            Ok(())
-        },
-        &far_ranges,
-        64,
-        &mut buf,
-    )
-    .unwrap();
-    assert_eq!(
-        reads.get(),
-        1,
-        "the cap is the span length, not the file offset"
-    );
-    assert_eq!(
-        far_edges[0],
-        vec![rbitcoin_store::input::InputEdge::coinbase()]
-    );
-    assert_eq!(far_edges[1][0].parent, Fk(1));
-
-    reads.set(0);
-    let empty = edges_from_seqsigwit_ranges(
-        &mut |_off, len, buf| {
-            reads.set(reads.get() + 1);
-            assert_ne!(len, 0, "a zero-length record is not a pread");
-            buf.clear();
-            Ok(())
-        },
-        &[Some((5, 0))],
-        1024,
-        &mut buf,
-    )
-    .unwrap();
-    assert_eq!(reads.get(), 0);
-    assert_eq!(empty, vec![vec![]]);
-
-    assert_eq!(backfill_chunk_end(1, u64::MAX), INPUT_BACKFILL_FKS);
-    assert_eq!(backfill_chunk_end(2, u64::MAX), INPUT_BACKFILL_FKS + 1);
-    assert_eq!(backfill_chunk_end(1, 10), 10);
-    assert!(!backfill_progress_due(500_000, 1));
-    assert!(backfill_progress_due(1_000_000, 1));
-    assert!(!backfill_progress_due(1_500_000, 1_000_001));
-    assert!(backfill_progress_due(1_000_000, 1_000_000));
-    assert_eq!(unstamped_tail(2, 1), 1);
-    assert_eq!(unstamped_tail(1_000, 1), 999);
-    input_open_tail_cases();
-}
-
-fn input_open_tail_cases() {
-    assert_eq!(
-        input_open_tail(0, 3, 3),
-        InputOpenTail::Backfill { from: 1 }
-    );
-    assert_eq!(
-        input_open_tail(1, 3, 2),
-        InputOpenTail::Unstamped { n: 2 },
-        "short input with a seqsigwit count mismatch is the unstamped tail"
-    );
-    assert_eq!(input_open_tail(3, 3, 2), InputOpenTail::Ready);
-    assert_eq!(input_open_tail(4, 3, 3), InputOpenTail::Ahead);
-}
-
-#[test]
-fn reopen_backfills_legacy_seqsigwit_as_spans() {
-    let (dir, t) = tx_tiny("input-backfill-span");
-    let coinbase = (
-        tx_rec([1u8; 32], 1, 1),
-        vec![InputRecord::coinbase(u32::MAX, vec![0x01], vec![])],
-        vec![OutputRecord::unspent(1, vec![0x51])],
-    );
-    let spend = (
-        tx_rec([2u8; 32], 1, 1),
-        vec![InputRecord {
-            prev_txid: [1u8; 32],
-            parent: InputParent::Prevout {
-                create_fk: Fk(1),
-                vout: 0,
-            },
-            sequence: u32::MAX,
-            script_sig: vec![0xab; 8],
-            witness: vec![vec![0x30; 16]],
-        }],
-        vec![OutputRecord::unspent(2, vec![0x51])],
-    );
-    t.put_full_batch_indexed(&[coinbase, spend.clone(), spend], true)
-        .unwrap();
-    let payloads = [
-        vec![
-            input_flags::NULL_PREV
-                | input_flags::SEQ_FINAL
-                | input_flags::EMPTY_SCRIPT
-                | input_flags::EMPTY_WITNESS,
-        ],
-        {
-            let mut v = vec![
-                input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS,
-            ];
-            v.extend_from_slice(&1u64.to_le_bytes());
-            write_compact_size(&mut v, 0);
-            v
-        },
-        {
-            let mut v = vec![
-                input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS,
-            ];
-            v.extend_from_slice(&2u64.to_le_bytes());
-            write_compact_size(&mut v, 1);
-            v
-        },
-    ];
-    for (i, payload) in payloads.iter().enumerate() {
-        let (off, len) = t.seqsigwit_range(Fk((i + 1) as u64)).unwrap();
-        assert!(
-            (payload.len() as u64) <= len,
-            "legacy prevout must fit the existing record"
-        );
-        let mut raw = payload.clone();
-        raw.resize(len as usize, 0);
-        t.seqsigwit.write_body_abs(off, &raw).unwrap();
-    }
-    drop(t);
-    for name in ["input.loc", "input.off", "input.body"] {
-        std::fs::remove_file(dir.join(name)).unwrap();
-    }
-    let t2 = TxTable::open_tiny(&dir).unwrap();
-    assert_eq!(
-        t2.input.edges(Fk(1)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge::coinbase()]
-    );
-    assert_eq!(
-        t2.input.edges(Fk(2)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(1),
-            vout: 0
-        }]
-    );
-    assert_eq!(
-        t2.input.edges(Fk(3)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(2),
-            vout: 1
-        }]
-    );
-}
-
-/// A legacy store: two creates whose prevouts sit inline in seqsigwit, and
-/// an input table that holds only the first. Open backfills the second.
-fn legacy_backfill_fixture(dir: &std::path::Path) {
-    let t = create_tiny(dir);
-    let coinbase = (
-        tx_rec([1u8; 32], 1, 1),
-        vec![InputRecord::coinbase(u32::MAX, vec![0x01], vec![])],
-        vec![OutputRecord::unspent(1, vec![0x51])],
-    );
-    let spend = (
-        tx_rec([2u8; 32], 1, 1),
-        vec![InputRecord {
-            prev_txid: [1u8; 32],
-            parent: InputParent::Prevout {
-                create_fk: Fk(1),
-                vout: 0,
-            },
-            sequence: u32::MAX,
-            script_sig: vec![0xab; 8],
-            witness: vec![vec![0x30; 16]],
-        }],
-        vec![OutputRecord::unspent(2, vec![0x51])],
-    );
-    t.put_full_batch_indexed(&[coinbase, spend], true).unwrap();
-    for (i, payload) in [
-        vec![
-            input_flags::NULL_PREV
-                | input_flags::SEQ_FINAL
-                | input_flags::EMPTY_SCRIPT
-                | input_flags::EMPTY_WITNESS,
-        ],
-        {
-            let mut v = vec![
-                input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS,
-            ];
-            v.extend_from_slice(&1u64.to_le_bytes());
-            write_compact_size(&mut v, 0);
-            v
-        },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let (off, len) = t.seqsigwit_range(Fk((i + 1) as u64)).unwrap();
-        assert!((payload.len() as u64) <= len);
-        let mut raw = payload.clone();
-        raw.resize(len as usize, 0);
-        t.seqsigwit.write_body_abs(off, &raw).unwrap();
-    }
-    drop(t);
-    for name in ["input.loc", "input.off", "input.body"] {
-        std::fs::remove_file(dir.join(name)).unwrap();
-    }
-    let partial = rbitcoin_store::input::Input::create(dir).unwrap();
-    partial
-        .append(&[vec![rbitcoin_store::input::InputEdge::coinbase()]])
-        .unwrap();
-    drop(partial);
-}
-
-#[test]
-fn reopen_resumes_partial_legacy_input_backfill() {
-    let dir = tempfile_dir("input-backfill-resume");
-    legacy_backfill_fixture(&dir);
-    rbitcoin_log::progress::capture_finished(true);
-    let t2 = TxTable::open_tiny(&dir).unwrap();
-    let fin = finished_stages();
-    assert!(fin.contains(&("input backfill", 2, 2)), "{fin:?}");
-    assert_eq!(
-        t2.input.edges(Fk(1)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge::coinbase()]
-    );
-    assert_eq!(
-        t2.input.edges(Fk(2)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(1),
-            vout: 0
-        }],
-        "resume must read the legacy prevout, not stamp n_in 0"
-    );
-    assert!(
-        !t2.input.pending_sync(),
-        "backfill must sync before open returns"
-    );
-}
-
-/// The backfill syncs its rows before it publishes a length. A failed sync
-/// leaves the durable input count where it was.
-#[test]
-fn a_failed_backfill_sync_leaves_the_durable_input_count() {
-    let dir = tempfile_dir("input-backfill-sync");
-    legacy_backfill_fixture(&dir);
-    let t = TxTable::open_tiny(&dir).unwrap();
-    assert_eq!(t.input.count(), 2);
-    t.input.truncate_to_count(1).unwrap();
-    rbitcoin_store::io_handle::arm_fail_sync(t.input.loc.io_handle(), 1);
-    assert!(t.backfill_inputs_from_seqsigwit(2).is_err());
-    assert_eq!(
-        rbitcoin_store::input::Input::open(&dir).unwrap().count(),
-        1,
-        "a backfilled length moved before its rows synced"
-    );
-    drop(t);
-}
-
-/// The prune sidecar is on, and the witness stem still holds the legacy
-/// prevouts. An interrupted backfill has to finish from that stem.
-#[test]
-fn pruned_open_resumes_a_partial_legacy_input_backfill() {
-    let (dir, t) = tx_tiny("input-backfill-prune");
-    let coinbase = (
-        tx_rec([1u8; 32], 1, 1),
-        vec![InputRecord::coinbase(u32::MAX, vec![0x01], vec![])],
-        vec![OutputRecord::unspent(1, vec![0x51])],
-    );
-    let spend = (
-        tx_rec([2u8; 32], 1, 1),
-        vec![InputRecord {
-            prev_txid: [1u8; 32],
-            parent: InputParent::Prevout {
-                create_fk: Fk(1),
-                vout: 0,
-            },
-            sequence: u32::MAX,
-            script_sig: vec![0xab; 8],
-            witness: vec![vec![0x30; 16]],
-        }],
-        vec![OutputRecord::unspent(2, vec![0x51])],
-    );
-    t.put_full_batch_indexed(&[coinbase, spend], true).unwrap();
-    for (i, payload) in [
-        vec![
-            input_flags::NULL_PREV
-                | input_flags::SEQ_FINAL
-                | input_flags::EMPTY_SCRIPT
-                | input_flags::EMPTY_WITNESS,
-        ],
-        {
-            let mut v = vec![
-                input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS,
-            ];
-            v.extend_from_slice(&1u64.to_le_bytes());
-            write_compact_size(&mut v, 0);
-            v
-        },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let (off, len) = t.seqsigwit_range(Fk((i + 1) as u64)).unwrap();
-        let mut raw = payload.clone();
-        raw.resize(len as usize, 0);
-        t.seqsigwit.write_body_abs(off, &raw).unwrap();
-    }
-    drop(t);
-    for name in ["input.loc", "input.off", "input.body"] {
-        std::fs::remove_file(dir.join(name)).unwrap();
-    }
-    let partial = rbitcoin_store::input::Input::create(&dir).unwrap();
-    partial
-        .append(&[vec![rbitcoin_store::input::InputEdge::coinbase()]])
-        .unwrap();
-    drop(partial);
-    write_prune_sidecar(&dir);
-    let t2 = TxTable::open_tiny(&dir).unwrap();
-    assert_eq!(
-        t2.input.edges(Fk(2)).unwrap().unwrap(),
-        vec![rbitcoin_store::input::InputEdge {
-            parent: Fk(1),
-            vout: 0
-        }]
-    );
-}
-
-/// A resumed input backfill starts at the creates already backfilled, so
-/// `/progress` does not drop to 0% after a restart. fk 1 was done before the
-/// restart; fk 2's record is garbage, so the stage ends at the seed.
-#[test]
-fn input_backfill_resume_starts_at_backfilled_count() {
-    let (dir, t) = tx_tiny("input-backfill-progress");
-    let coinbase = (
-        tx_rec([1u8; 32], 1, 1),
-        vec![InputRecord::coinbase(u32::MAX, vec![0x01], vec![])],
-        vec![OutputRecord::unspent(1, vec![0x51])],
-    );
-    let spend = (
-        tx_rec([2u8; 32], 1, 1),
-        vec![InputRecord {
-            prev_txid: [1u8; 32],
-            parent: InputParent::Prevout {
-                create_fk: Fk(1),
-                vout: 0,
-            },
-            sequence: u32::MAX,
-            script_sig: vec![0xab; 8],
-            witness: vec![vec![0x30; 16]],
-        }],
-        vec![OutputRecord::unspent(2, vec![0x51])],
-    );
-    t.put_full_batch_indexed(&[coinbase, spend], true).unwrap();
-    for (i, payload) in [
-        vec![
-            input_flags::NULL_PREV
-                | input_flags::SEQ_FINAL
-                | input_flags::EMPTY_SCRIPT
-                | input_flags::EMPTY_WITNESS,
-        ],
-        {
-            let mut v = vec![
-                input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS,
-            ];
-            v.extend_from_slice(&1u64.to_le_bytes());
-            write_compact_size(&mut v, 0);
-            v
-        },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let (off, len) = t.seqsigwit_range(Fk((i + 1) as u64)).unwrap();
-        assert!((payload.len() as u64) <= len);
-        let mut raw = payload.clone();
-        raw.resize(len as usize, 0);
-        if i == 1 {
-            // Declares a script longer than the span holds.
-            raw.clear();
-            raw.push(input_flags::SEQ_FINAL | input_flags::EMPTY_WITNESS);
-            raw.extend_from_slice(&1u64.to_le_bytes());
-            write_compact_size(&mut raw, 0);
-            write_compact_size(&mut raw, 0xffff);
-            raw.resize(len as usize, 0);
-        }
-        t.seqsigwit.write_body_abs(off, &raw).unwrap();
-    }
-    drop(t);
-    for name in ["input.loc", "input.off", "input.body"] {
-        std::fs::remove_file(dir.join(name)).unwrap();
-    }
-    let partial = rbitcoin_store::input::Input::create(&dir).unwrap();
-    partial
-        .append(&[vec![rbitcoin_store::input::InputEdge::coinbase()]])
-        .unwrap();
-    drop(partial);
-    rbitcoin_log::progress::capture_finished(true);
-    let r = TxTable::open_tiny(&dir);
-    let fin = finished_stages();
-    assert!(r.is_err(), "fk 2's record is garbage");
-    assert_eq!(fin, [("input backfill", 1, 2)]);
-}
-
-#[test]
 fn tx_table_input_prevout_scan_and_denserels_layout() {
-    // 1. decode_prevout_at rejects seqsigwit and parses legacy records.
+    // 1. A record keeps its script, sequence and witness, not its parent.
     let rec = InputRecord {
         prev_txid: [9u8; 32],
         parent: InputParent::Prevout {
@@ -1210,32 +693,12 @@ fn tx_table_input_prevout_scan_and_denserels_layout() {
         witness: vec![vec![0x30; 70], vec![0x21; 33]],
     };
     let enc = rec.encode();
-    assert!(matches!(
-        InputRecord::decode_prevout_at(&enc),
-        Err(StoreError::Corrupt("seqsigwit prevout is on inputs"))
-    ));
     let (full, used) = InputRecord::decode_at(&enc).unwrap();
     assert_eq!(
         (used, full.script_sig.len(), full.sequence),
         (enc.len(), 40, 0xffff_fffe)
     );
     assert!(full.create_fk().is_null());
-
-    let mut legacy =
-        vec![input_flags::SEQ_FINAL | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS];
-    legacy.extend_from_slice(&1u64.to_le_bytes());
-    legacy.push(3);
-    assert_eq!(
-        InputRecord::decode_prevout_at(&legacy).unwrap(),
-        (Fk(1), 3, legacy.len())
-    );
-    let mut rich = vec![input_flags::SEQ_FINAL];
-    rich.extend_from_slice(&1u64.to_le_bytes());
-    rich.extend_from_slice(&[3, 4, 0xaa, 0xbb, 0xcc, 0xdd, 1, 1, 0x11]);
-    assert_eq!(
-        InputRecord::decode_prevout_at(&rich).unwrap(),
-        (Fk(1), 3, rich.len())
-    );
 
     // 2. Non-coinbase encode stores no parent outpoint.
     let plain = InputRecord {
@@ -1347,16 +810,6 @@ fn tx_table_input_prevout_scan_and_denserels_layout() {
             off += OutputRecord::skip_at(&raw[off..]).unwrap();
         }
     }
-    let mut seqsigwit = Vec::new();
-    encode_seqsigwit_with_secret(
-        &[InputRecord::coinbase(u32::MAX, vec![0x01], vec![]), plain],
-        &mut seqsigwit,
-        None,
-    );
-    assert!(matches!(
-        scan_seqsigwit_prevouts(&seqsigwit, 2),
-        Err(StoreError::Corrupt("seqsigwit prevout is on inputs"))
-    ));
     assert_eq!(
         prevouts_from_edges(&[
             rbitcoin_store::input::InputEdge::coinbase(),
@@ -2253,10 +1706,6 @@ fn packed_tx_secret_visit_truncated_and_txid_lookup() {
         decode_seqsigwit_secret(&irun, u32::MAX, None),
         Err(StoreError::Corrupt("seqsigwit input count past payload"))
     ));
-    assert!(matches!(
-        scan_seqsigwit_prevouts(&irun, u32::MAX),
-        Err(StoreError::Corrupt("seqsigwit input count past payload"))
-    ));
 
     let dir = rbitcoin_store::testutil::TempDir::labeled("tx-addr-head").unwrap();
     let t = create_tiny(&dir);
@@ -2347,16 +1796,8 @@ fn packed_encode_decode_flags_and_error_arms() {
         assert_eq!(d.sequence, r.sequence);
         assert_eq!(d.script_sig, r.script_sig);
         assert_eq!(d.witness, r.witness);
-        assert!(matches!(
-            InputRecord::decode_prevout_at(&e),
-            Err(StoreError::Corrupt("seqsigwit prevout is on inputs"))
-        ));
         let _ = r.encoded_len();
     }
-    assert!(matches!(
-        InputRecord::decode_prevout_at(&[]),
-        Err(StoreError::Corrupt(_))
-    ));
     assert!(matches!(
         InputRecord::decode_at(&[]),
         Err(StoreError::Corrupt(_))
@@ -2388,29 +1829,12 @@ fn packed_encode_decode_flags_and_error_arms() {
         ),
         "hostile witness count"
     );
-    assert!(matches!(
-        InputRecord::decode_prevout_at(&[input_flags::PREV_ON_INPUTS]),
-        Err(StoreError::Corrupt(_))
-    ));
+    // A record without its input flag.
     assert!(matches!(
         InputRecord::decode_at(&[0u8, 1, 2]),
-        Err(StoreError::Corrupt(_))
-    ));
-    // create_fk null on non-coinbase
-    let mut bad = vec![0u8]; // no NULL_PREV
-    bad.extend_from_slice(&0u64.to_le_bytes());
-    bad.push(0); // vout compact 0
-    assert!(matches!(
-        InputRecord::decode_at(&bad),
-        Err(StoreError::Corrupt(_))
-    ));
-    // sequence truncated
-    let mut bad = vec![0u8]; // no SEQ_FINAL
-    bad.extend_from_slice(&1u64.to_le_bytes());
-    bad.push(0);
-    assert!(matches!(
-        InputRecord::decode_at(&bad),
-        Err(StoreError::Corrupt(_))
+        Err(StoreError::Corrupt(
+            "seqsigwit record without its input flag"
+        ))
     ));
     let mut trail = coin.encode();
     trail.push(1);
@@ -2440,12 +1864,6 @@ fn packed_encode_decode_flags_and_error_arms() {
     assert_eq!(outs.len(), 2);
     let (m2, _) = TxRecord::decode_body_meta(&raw).unwrap();
     assert_eq!(m2.txid, [0u8; 32]);
-    let mut seqsigwit = Vec::new();
-    encode_seqsigwit_with_secret(&inputs, &mut seqsigwit, None);
-    assert!(matches!(
-        scan_seqsigwit_prevouts(&seqsigwit, tx.input_count),
-        Err(StoreError::Corrupt("seqsigwit prevout is on inputs"))
-    ));
     let (m4, outs_rels, rels) = decode_packed_tx_outs_with_spender_rels(&raw, 2).unwrap();
     assert_eq!(m4.txid, [0u8; 32]);
     assert_eq!(outs_rels.len(), 2);
@@ -2513,59 +1931,14 @@ fn packed_encode_decode_flags_and_error_arms() {
         ));
     }
     {
-        let mut null_fk = vec![0u8]; // no NULL_PREV
-        null_fk.extend_from_slice(&0u64.to_le_bytes());
-        null_fk.push(0);
-        assert!(matches!(
-            InputRecord::decode_prevout_at(&null_fk),
-            Err(StoreError::Corrupt(_))
-        ));
-        // truncated create_fk (only 3 bytes after flags)
-        assert!(matches!(
-            InputRecord::decode_prevout_at(&[0u8, 1, 2, 3]),
-            Err(StoreError::Corrupt(_))
-        ));
-        let mut big_vout = vec![0u8];
-        big_vout.extend_from_slice(&1u64.to_le_bytes());
-        // compact size 0xFF → 8-byte length follows; use value > u32::MAX
-        big_vout.push(0xff);
-        big_vout.extend_from_slice(&(u64::from(u32::MAX) + 1).to_le_bytes());
-        assert!(matches!(
-            InputRecord::decode_prevout_at(&big_vout),
-            Err(StoreError::Corrupt(_))
-        ));
-        assert!(matches!(
-            InputRecord::decode_at(&big_vout),
-            Err(StoreError::Corrupt(_))
-        ));
-        // sequence truncated on decode_prevout (flags without SEQ_FINAL)
-        let mut short_seq = vec![0u8];
-        short_seq.extend_from_slice(&1u64.to_le_bytes());
-        short_seq.push(0); // vout 0
-                           // only 2 of 4 sequence bytes
-        short_seq.extend_from_slice(&[1, 2]);
-        assert!(matches!(
-            InputRecord::decode_prevout_at(&short_seq),
-            Err(StoreError::Corrupt(_))
-        ));
-        let mut short_wit = vec![
-            input_flags::SEQ_FINAL, // no EMPTY_WITNESS
-        ];
-        short_wit.extend_from_slice(&1u64.to_le_bytes());
-        short_wit.push(0); // vout
-        short_wit.push(0); // empty script via compact 0? flags don't have EMPTY_SCRIPT
-                           // Actually EMPTY_SCRIPT not set → need script len
-                           // Rebuild: SEQ_FINAL | no EMPTY_SCRIPT | no EMPTY_WITNESS
-        let mut short_wit = vec![input_flags::SEQ_FINAL];
-        short_wit.extend_from_slice(&1u64.to_le_bytes());
-        short_wit.push(0); // vout
+        let mut short_wit = vec![input_flags::PREV_ON_INPUTS | input_flags::SEQ_FINAL];
         short_wit.push(0); // script len 0
         short_wit.push(1); // 1 witness item
         short_wit.push(5); // item len 5
         short_wit.extend_from_slice(&[1, 2]); // only 2 bytes
         assert!(matches!(
             InputRecord::decode_at(&short_wit),
-            Err(StoreError::Corrupt(_))
+            Err(StoreError::Corrupt("witness item truncated"))
         ));
     }
     // packed outs short / trailing on outs_with_spender (loc n_out is the count)
@@ -2874,45 +2247,6 @@ fn bip30_duplicate_txid_seal_succeeds_and_resolves() {
     assert_eq!(all[1], fks[0]);
 }
 
-/// A meta v1 head opens, gets its fingerprints written from `txid.body`, and
-/// is marked tagged: a probe then returns only the key's own create even when
-/// foreigners share its chain (200 keys in 256 slots collide often).
-#[test]
-fn open_tags_a_meta_v1_head() {
-    let dir = tempfile_dir("tag-v1");
-    let layout = HeadLayout::new(8).unwrap();
-    let recs: Vec<TxRecord> = (1..=200u64)
-        .map(|i| {
-            let txid = txid_u64(i);
-            tx_rec(txid, 0, 0)
-        })
-        .collect();
-    let fks = {
-        let t = TxTable::create_with_head_layout(&dir, layout).unwrap();
-        let fks = t
-            .put_full_batch_indexed(&meta_only_items(&recs), true)
-            .unwrap();
-        t.flush().unwrap();
-        t.head.downgrade_to_v1_for_test().unwrap();
-        fks
-    };
-    let t = TxTable::open(&dir).unwrap();
-    assert!(
-        t.head.untagged_open_ranges().is_empty(),
-        "open tags the v1 head"
-    );
-    for (rec, fk) in recs.iter().zip(&fks) {
-        let mixed = t.mix_txid_for_head(&rec.txid);
-        assert_eq!(t.head.probe_candidates(&mixed).unwrap(), vec![*fk]);
-    }
-    drop(t);
-    let t = TxTable::open(&dir).unwrap();
-    assert!(
-        t.head.untagged_open_ranges().is_empty(),
-        "meta v2 stays tagged"
-    );
-}
-
 /// Reopen mid-open-segment, then fill to seal: pre-reopen creates must not FN.
 #[test]
 fn reopen_mid_segment_then_seal_no_fuse_fn() {
@@ -3213,8 +2547,6 @@ fn rebuild_head_direct_mphf_empty_tail() {
             assert!(rbitcoin_store::tx_head_mphf::TxHeadMphf::exists(
                 &root.join("000001")
             ));
-            assert!(!rbitcoin_store::tx_head_mphf::rel_path(&root.join("000000")).is_file());
-            assert!(!rbitcoin_store::tx_head_mphf::rel_path(&root.join("000001")).is_file());
             assert_eq!(
                 &std::fs::read(rbitcoin_store::tx_head_mphf::mphf_path(
                     &root.join("000000")
@@ -3390,7 +2722,7 @@ fn plan_head_rebuild_ranges_ignores_body_soft_span() {
 }
 
 #[test]
-fn rebuild_opts_parsing_per_table_and_legacy_mono_refusal() {
+fn rebuild_opts_parsing_per_table() {
     for (raw, want) in [
         (None, 25),
         (Some("25"), 25),
@@ -3428,16 +2760,6 @@ fn rebuild_opts_parsing_per_table_and_legacy_mono_refusal() {
     );
     assert_eq!((a.rebuild_workers(), a.rebuild_seal_bits()), (3, 6));
     assert_eq!((b.rebuild_workers(), b.rebuild_seal_bits()), (4, 7));
-
-    let dir = tempfile_dir("legacy-mono");
-    std::fs::write(dir.join("tx.head"), b"mono").unwrap();
-    let s = format!(
-        "{}",
-        TxTable::create_tiny(&dir)
-            .err()
-            .expect("must refuse mono head")
-    );
-    assert!(s.contains("legacy") || s.contains("reindex"), "{s}");
 }
 
 // Crash snapshot: seal worker may unlink OA / `.tmp` between readdir and copy.
@@ -3731,16 +3053,8 @@ fn open_cut_past_a_roll_rebuilds_the_in_flight_segment() {
         );
         copy_tree(&dir, &copy);
     }
-    let t = TxTable::open_seqsigwit(
-        &copy,
-        &copy,
-        rbitcoin_store::HeadOpenOpts::TINY,
-        Some(rbitcoin_store::tx_table::OpenedFromStore {
-            committed: 204,
-            schema: rbitcoin_primitives::SCHEMA_VERSION,
-        }),
-    )
-    .expect("open with a cut just past the roll");
+    let t = TxTable::open_seqsigwit(&copy, &copy, rbitcoin_store::HeadOpenOpts::TINY, Some(204))
+        .expect("open with a cut just past the roll");
     assert_eq!(t.count(), 204);
     for i in [1u64, 100, 204] {
         assert_eq!(
@@ -3817,9 +3131,9 @@ fn check_body_meta_v17_and_corrupt_arms() {
         (5, 0x0107, 0, 0)
     );
 
-    let legacy = [1u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
+    let unflagged = [1u8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0];
     assert!(
-        matches!(decode_body_meta_v17(&legacy), Err(StoreError::Corrupt(m)) if m.contains("LAYOUT17") || m.contains("legacy"))
+        matches!(decode_body_meta_v17(&unflagged), Err(StoreError::Corrupt(m)) if m.contains("layout bits"))
     );
     for bit in [0x20u8, 0x40] {
         assert!(
@@ -3997,11 +3311,6 @@ fn check_v17_reserved_flags() {
     assert!(
         matches!(InputRecord::decode_at(&raw), Err(StoreError::Corrupt(m)) if m.contains("reserved") || m.contains("seqsigwit"))
     );
-    raw[0] = 1 << 7;
-    assert!(matches!(
-        InputRecord::decode_prevout_at(&raw),
-        Err(StoreError::Corrupt(_))
-    ));
     assert!(
         matches!(encode_spent_slot(1, Fk::NULL, 0), Err(StoreError::Corrupt(m)) if m.contains("spent") || m.contains("flag"))
     );
@@ -4013,7 +3322,7 @@ fn check_v17_reserved_flags() {
     assert_eq!(SCRIPT_HASH_COLLECT_SPAN, 16 * 1024 * 1024);
 }
 
-/// Slot reads of an adopted `spent.body` that need more peeks than one
+/// Slot reads of a folded `spent.body` that need more peeks than one
 /// ring holds still land each slot. Each tx's spend range is over 64 KiB,
 /// so its two slots never merge with the next tx's.
 #[test]
@@ -4040,7 +3349,7 @@ fn spend_meta_batch_reads_merged_slots_past_one_ring() {
         t.spent.write_body_abs(abs, &meta).unwrap();
     }
     let end = t.spent.body_published_len();
-    let t = reopen_as_older_schema(&dir, t);
+    let t = reopen_with_folded_body(&dir, t);
     let mut offs: Vec<u64> = slots.iter().map(|s| s.0).collect();
     let mut expect: Vec<Option<(Fk, u8, u32)>> =
         slots.iter().map(|&(_, f, v)| Some((f, 0, v))).collect();
@@ -4268,7 +3577,7 @@ fn output_value_sums_missing_location_is_an_error() {
 }
 
 #[test]
-fn input_sequence_and_create_fk_keep_values_and_reject_short() {
+fn input_sequence_keeps_its_value_and_rejects_short() {
     let flags =
         input_flags::PREV_ON_INPUTS | input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS;
     let mut buf = vec![flags];
@@ -4280,26 +3589,6 @@ fn input_sequence_and_create_fk_keep_values_and_reject_short() {
         Err(StoreError::Corrupt("input sequence truncated")) => {}
         Err(err) => panic!("{err}"),
         Ok(_) => panic!("a short sequence decoded"),
-    }
-
-    let mut prev = Vec::new();
-    prev.extend_from_slice(&7u64.to_le_bytes());
-    prev.push(2);
-    let mut off = 0usize;
-    let got = read_inline_prevout(&prev, 0, &mut off).unwrap();
-    assert_eq!(got, Some((Fk(7), 2)));
-    assert_eq!(off, 9);
-    match read_inline_prevout(&prev[..4], 0, &mut 0) {
-        Err(StoreError::Corrupt("input create_fk truncated")) => {}
-        Err(err) => panic!("{err}"),
-        Ok(_) => panic!("a short create_fk decoded"),
-    }
-    let mut zero = 0u64.to_le_bytes().to_vec();
-    zero.push(0);
-    match read_inline_prevout(&zero, 0, &mut 0) {
-        Err(StoreError::Corrupt("non-coinbase create_fk is null")) => {}
-        Err(err) => panic!("{err}"),
-        Ok(_) => panic!("a null create_fk decoded"),
     }
 }
 
@@ -4374,48 +3663,27 @@ fn spent_body_is_not_extended_by_class_a() {
     assert_eq!(t.count(), 40);
 }
 
-/// Reopen with `spent.body` filled out to its published end and no
-/// `spent.delta/`, as a datadir from before schema 30.
-fn reopen_as_older_schema(dir: &Path, t: TxTable) -> TxTable {
-    let end = t.spent.body_published_len();
-    drop(t);
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(dir.join("spent.body"))
-        .unwrap();
-    if f.metadata().unwrap().len() < end {
-        f.set_len(end).unwrap();
-    }
-    std::fs::remove_dir_all(dir.join(rbitcoin_store::spend_delta::SPEND_DELTA_DIR)).unwrap();
+/// Reopen with `spent.body` filled out to its published end and every page
+/// that holds a slot taken as one a fold wrote.
+fn reopen_with_folded_body(dir: &Path, t: TxTable) -> TxTable {
+    rbitcoin_store::testutil::fold_spent_body(dir, t);
     TxTable::open_tiny(dir).unwrap()
 }
 
-/// Write `spent.body` as an older schema's Class A did: every byte up to the
-/// published end, with one spend at `abs`, and no `spent.delta/`.
-#[cfg(unix)]
-fn as_an_older_schema_body(dir: &Path, t: TxTable, abs: u64, meta: [u8; 8]) {
-    let end = t.spent.body_published_len();
-    drop(t);
-    let path = dir.join("spent.body");
-    let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    f.set_len(end).unwrap();
-    use std::os::unix::fs::FileExt;
-    f.write_all_at(&meta, abs).unwrap();
-    std::fs::remove_dir_all(dir.join(rbitcoin_store::spend_delta::SPEND_DELTA_DIR)).unwrap();
-}
-
-/// Pre-schema-30 `spent.body` adoption across reopen and txoutset override
-/// preservation over an adopted folded page.
-#[cfg(unix)]
+/// A folded `spent.body` page serves its slots across reopens, and a delta
+/// spend over one is a txoutset override, not a missing slot.
 #[test]
-fn older_schema_spent_body_adopt_and_txoutset_override() {
-    let (dir, t) = tx_tiny("spent-older-adopt");
-    let fks = t
-        .put_full_batch_indexed(&coinbase_batch(200), true)
-        .unwrap();
-    let (off, _) = t.spent_range(fks[150]).unwrap();
-    as_an_older_schema_body(&dir, t, off, encode_spent_slot(0, Fk(7), 3).unwrap());
-    let t = TxTable::open_tiny(&dir).unwrap();
+fn folded_body_page_reopens_and_txoutset_override() {
+    let plant = |t: &TxTable, fk: Fk, vin: u32| {
+        let (off, _) = t.spent_range(fk).unwrap();
+        t.spent
+            .write_body_abs(off, &encode_spent_slot(0, Fk(7), vin).unwrap())
+            .unwrap();
+    };
+    let (dir, t) = tx_tiny("spent-folded");
+    let fks = t.put_full_batch_indexed(&coinbases(1100), true).unwrap();
+    plant(&t, fks[150], 3);
+    let t = reopen_with_folded_body(&dir, t);
     let (_, field, vin) = t.get_output_spender_meta(fks[150], 0).unwrap();
     assert_eq!((field, vin), (Fk(7), 3));
     drop(t);
@@ -4425,9 +3693,8 @@ fn older_schema_spent_body_adopt_and_txoutset_override() {
 
     let (dir, t) = tx_tiny("txoutset-base");
     let fks = t.put_full_batch_indexed(&coinbases(1100), true).unwrap();
-    let (off, _) = t.spent_range(fks[601]).unwrap();
-    as_an_older_schema_body(&dir, t, off, encode_spent_slot(0, Fk(7), 0).unwrap());
-    let t = TxTable::open_tiny(&dir).unwrap();
+    plant(&t, fks[601], 0);
+    let t = reopen_with_folded_body(&dir, t);
     let s = rbitcoin_store::spender_table::SpenderTable::create(&dir).unwrap();
     let fk = fks[600];
     let pair = t.create_loc.range_batch(&[fk]).unwrap()[0].unwrap();

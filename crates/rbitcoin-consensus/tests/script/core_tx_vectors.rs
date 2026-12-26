@@ -20,7 +20,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn fixture(name: &str) -> PathBuf {
-    super::core_fixture::stage_core_json(name)
+    super::core_fixture(name)
 }
 
 fn load_array(name: &str) -> Vec<Value> {

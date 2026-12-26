@@ -9,7 +9,6 @@ use crate::file::{GrowPolicy, TableFile, FILE_HEADER_LEN};
 use crate::fuse8_filter::SealedFuse8;
 use crate::hashhead::{sh_main_shard_count, HeadScale};
 use crate::io_backend::ReadIoBackend;
-use crate::page_guard;
 use crate::scripthash_head::{prefix_shard_of, ScriptHashHead};
 use crate::scripthash_layout::{
     head_key_from_full, pack8, pack8_bytes, payload_start, slab_bytes, ShHeadValue,
@@ -17,7 +16,6 @@ use crate::scripthash_layout::{
     SH_MAX_SLAB_CLASS, SH_PAGE_SLAB_CLASS, SH_PREFIX_PAGE,
 };
 use crate::scripthash_mphf::MphfHead;
-use crate::scripthash_overflow::wipe_legacy_fullsize_overflow;
 use crate::scripthash_pages::{
     sh_page_as_array, sh_page_chunk_ranges, sh_page_decode_slice_into, sh_page_entries_into,
     sh_page_extent, sh_page_first_off, sh_page_is_last, sh_page_last_fk, sh_page_next,
@@ -105,7 +103,6 @@ pub(crate) fn discard_index_for_rebuild(store_dir: &Path) -> Result<(), StoreErr
     if !sh_rebuild_marked(store_dir) {
         return Ok(());
     }
-    page_guard::clear_sh_marks(store_dir)?;
     for name in ["scripthash.body", "scripthash.ovf", "scripthash.head"] {
         remove_store_path(&store_dir.join(name))?;
     }
@@ -139,23 +136,6 @@ pub fn sh_dirty_marked(store_dir: &Path) -> bool {
     store_dir.join(SH_DIRTY_NAME).is_file()
 }
 
-/// A `guard/sh-*` mark is left by an older build whose scripthash commit
-/// did not finish. That commit ran under [`SH_DIRTY_NAME`], so the index may
-/// read as valid and be wrong. Make sure the dirty mark is on disk, then
-/// drop the guard marks without copying their images back: a start with the
-/// index on refuses, and the operator chooses the rebuild. An index that no
-/// longer decodes is rebuilt by the store open instead.
-pub(crate) fn retire_leftover_sh_marks(store_dir: &Path) -> Result<(), StoreError> {
-    if !page_guard::sh_marks_present(store_dir)? {
-        return Ok(());
-    }
-    rbitcoin_log::warn!(
-        "store: leftover scripthash guard mark; marking the scripthash index dirty"
-    );
-    crate::file::write_synced_tmp_rename(&store_dir.join(SH_DIRTY_NAME), &[1])?;
-    page_guard::clear_sh_marks(store_dir)
-}
-
 /// Sync the directories whose files index writes and wipes create or
 /// remove (ingest seal, sealed and packed heads, compaction), so those
 /// entries are durable before [`SH_DIRTY_NAME`] goes.
@@ -163,7 +143,7 @@ fn fsync_sh_dirs(store_dir: &Path) -> Result<(), StoreError> {
     for d in [
         store_dir.join("scripthash.body"),
         store_dir.join("scripthash.head"),
-        store_dir.join(crate::scripthash_overflow::OVERFLOW_DIR),
+        store_dir.join("scripthash.ovf"),
     ] {
         if d.is_dir() {
             crate::file::fsync_parent_dir(&d).map_err(|e| StoreError::io(&d, e))?;
@@ -772,7 +752,7 @@ pub struct OvfL1 {
 pub const SH_L1_FROZEN_WARN: &str =
     "scripthash ovf L1 MPHF is frozen; wipe store/scripthash* and rematerialize (--sh-index)";
 
-/// How `scripthash.body` is oriented on disk (schema 17 variant).
+/// How `scripthash.body` is oriented on disk .
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShBodyLayout {
     /// `scripthash.body/NN` + `scripthash.ovf/body`.
@@ -806,19 +786,14 @@ pub fn sh_body_layout_wipe_msg() -> String {
         .into()
 }
 
-/// Leftover single-file `scripthash.body` (schema 17 Shared).
-pub const INDEX_REFUSE_SHARED_SH_BODY: &str = "index refuses Shared (file) scripthash.body; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)";
-
-/// Detect directory SH body. File (Shared) leftovers refuse.
+/// Detect the SH body directory.
 pub fn detect_sh_body_layout(dir: &Path) -> Result<ShBodyLayout, StoreError> {
     let body = sh_body_path(dir);
     let ovf = sh_ovf_body_path(dir);
-    match (body.is_file(), body.is_dir()) {
-        (true, false) => Err(StoreError::Corrupt(INDEX_REFUSE_SHARED_SH_BODY)),
-        (false, true) if ovf.is_file() => Ok(ShBodyLayout::Sharded),
-        (false, true) => Err(StoreError::Layout(sh_body_layout_wipe_msg())),
-        (false, false) => Err(StoreError::Layout(sh_body_layout_wipe_msg())),
-        (true, true) => Err(StoreError::Layout(sh_body_layout_wipe_msg())),
+    if body.is_dir() && ovf.is_file() {
+        Ok(ShBodyLayout::Sharded)
+    } else {
+        Err(StoreError::Layout(sh_body_layout_wipe_msg()))
     }
 }
 
@@ -846,7 +821,7 @@ pub fn init_empty_body(body: &TableFile) -> Result<AllocState, StoreError> {
 /// so it is set up empty again. Under `scripthash.dirty` it may be an index
 /// write a crash cut instead, so it stays `Corrupt` and the store open
 /// rebuilds the index.
-fn open_alloc_header(dir: &Path, body: &TableFile) -> Result<(AllocState, u16), StoreError> {
+fn open_alloc_header(dir: &Path, body: &TableFile) -> Result<AllocState, StoreError> {
     if body.logical_len() != FILE_HEADER_LEN as u64 {
         return read_alloc_header(body);
     }
@@ -857,7 +832,7 @@ fn open_alloc_header(dir: &Path, body: &TableFile) -> Result<(AllocState, u16), 
         "store: {} has a bare header (a cut during create); setting it up empty",
         body.path().display()
     );
-    Ok((init_empty_body(body)?, SH_ALLOC_VERSION))
+    init_empty_body(body)
 }
 
 #[doc(hidden)]
@@ -873,18 +848,6 @@ pub fn ingest_oa_slots(scale: HeadScale) -> u64 {
 #[doc(hidden)]
 pub fn sealed_ovf_path(dir: &Path, id: u32) -> PathBuf {
     dir.join("scripthash.ovf").join(format!("{id:06}"))
-}
-
-/// `Ok(true)` is `SHSR`. A short file is not. Any other read error fails the caller.
-fn read_shsr_magic(path: &Path) -> Result<bool, StoreError> {
-    let mut f = std::fs::File::open(path).map_err(|e| StoreError::io(path, e))?;
-    let mut magic = [0u8; 4];
-    use std::io::Read;
-    match f.read_exact(&mut magic) {
-        Ok(()) => Ok(magic == *crate::scripthash_sorted_head::DATA_MAGIC),
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(StoreError::io(path, e)),
-    }
 }
 
 fn six_digit_name(name: &str) -> Option<u32> {
@@ -945,50 +908,6 @@ pub fn unlink_shard_pack_mark(base: &Path) {
     let mut tmp_s = p.as_os_str().to_os_string();
     tmp_s.push(".tmp");
     let _ = std::fs::remove_file(PathBuf::from(tmp_s));
-}
-
-/// `scripthash.unsorted` still has a pass-1 or pass-2 phase. Matches
-/// `UNSORTED_SHARD_DIR` in the materialize module (that module depends on this one).
-#[doc(hidden)]
-pub fn sh_unsorted_extract_in_progress(dir: &Path) -> bool {
-    let u = dir.join("scripthash.unsorted");
-    if !u.is_dir() {
-        return false;
-    }
-    if u.join("DONE.keys").is_file() || u.join("DONE.post").is_file() {
-        return true;
-    }
-    u.join("keys").exists() || u.join("post").exists()
-}
-
-/// Complete pre-marker heads (unsorted gone, every shard has MPHF+val) get
-/// `.packed`. An extract still on disk does not, even when `include_hwm` is at the tip.
-#[doc(hidden)]
-pub fn migrate_legacy_pack_marks(
-    dir: &Path,
-    n_shards: usize,
-    create_count: u64,
-) -> Result<(), StoreError> {
-    if sh_unsorted_extract_in_progress(dir) {
-        return Ok(());
-    }
-    let n = n_shards.max(1);
-    let bases: Vec<PathBuf> = (0..n).map(|i| sorted_main_shard_path(dir, i, n)).collect();
-    if !bases.iter().all(|b| MphfHead::exists(b)) {
-        return Ok(());
-    }
-    let mut wrote = false;
-    for b in &bases {
-        if shard_pack_mark_path(b).is_file() {
-            continue;
-        }
-        write_shard_pack_mark(b)?;
-        wrote = true;
-    }
-    if wrote && load_include_hwm(dir) == 0 && create_count > 0 {
-        store_include_hwm(dir, create_count)?;
-    }
-    Ok(())
 }
 
 #[doc(hidden)]
@@ -1074,9 +993,7 @@ pub fn open_sealed_sorted_ovf(dir: &Path) -> Result<Vec<SortedHead>, StoreError>
     let mut out = Vec::new();
     for id in ids {
         let p = sealed_ovf_path(dir, id);
-        if read_shsr_magic(&p)? {
-            out.push(SortedHead::open(p)?);
-        }
+        out.push(SortedHead::open(p)?);
     }
     Ok(out)
 }
@@ -1103,26 +1020,7 @@ pub fn discard_incomplete_scripthash_head(dir: &Path, n_shards: usize) -> Result
     if sorted_main_present(dir, n_shards) {
         return Ok(());
     }
-    page_guard::clear_sh_marks(dir)?;
     remove_store_path(&dir.join("scripthash.head"))
-}
-
-#[doc(hidden)]
-pub fn discard_leftover_oa_overflow(dir: &Path) -> Result<(), StoreError> {
-    let ovf = dir.join("scripthash.ovf");
-    let Ok(rd) = std::fs::read_dir(&ovf) else {
-        return Ok(());
-    };
-    for ent in rd {
-        let ent = ent.map_err(|e| StoreError::io(&ovf, e))?;
-        let name = ent.file_name();
-        let name = name.to_string_lossy();
-        let path = ent.path();
-        if six_digit_name(&name).is_some() && path.is_file() && !read_shsr_magic(&path)? {
-            std::fs::remove_file(&path).map_err(|e| StoreError::io(&path, e))?;
-        }
-    }
-    Ok(())
 }
 
 fn remove_store_path(path: &Path) -> Result<(), StoreError> {
@@ -1132,16 +1030,6 @@ fn remove_store_path(path: &Path) -> Result<(), StoreError> {
         std::fs::remove_file(path).map_err(|e| StoreError::io(path, e))?;
     }
     Ok(())
-}
-
-#[doc(hidden)]
-pub fn unlink_leftover_oa_stub(dir: &Path) {
-    let stub = dir.join("scripthash.head.oa_stub");
-    if stub.is_dir() {
-        let _ = std::fs::remove_dir_all(&stub);
-    } else if stub.is_file() {
-        let _ = std::fs::remove_file(&stub);
-    }
 }
 
 #[doc(hidden)]
@@ -1532,9 +1420,7 @@ impl ScriptHashTable {
     pub fn open_with_scale(dir: &std::path::Path, scale: HeadScale) -> Result<Self, StoreError> {
         let expected = sh_main_shard_count(scale);
         discard_incomplete_scripthash_head(dir, expected)?;
-        discard_leftover_oa_overflow(dir)?;
         let layout = detect_sh_body_layout(dir)?;
-        unlink_leftover_oa_stub(dir);
         let n_shards = sharded_body_n_shards(dir)?;
         Self::from_layout_and_n_shards(dir, layout, n_shards, scale)
     }
@@ -1549,30 +1435,18 @@ impl ScriptHashTable {
         let n_shards = n_shards.max(1);
         let mut bodies = Vec::with_capacity(n_shards);
         let mut allocs = Vec::with_capacity(n_shards);
-        let mut alloc_ver = SH_ALLOC_VERSION;
         for i in 0..n_shards {
             let f = TableFile::open(sh_shard_body_path(dir, i), TableKind::ScriptHash)?;
             sh_set_body_grow(&f);
-            let (state, v) = open_alloc_header(dir, &f)?;
-            if i == 0 {
-                alloc_ver = v;
-            }
+            let state = open_alloc_header(dir, &f)?;
             bodies.push(f);
             allocs.push(Mutex::new(state));
         }
         let ovf = TableFile::open(sh_ovf_body_path(dir), TableKind::ScriptHash)?;
         sh_set_body_grow(&ovf);
-        let (ost, _) = open_alloc_header(dir, &ovf)?;
+        let ost = open_alloc_header(dir, &ovf)?;
         let ovf_body = Some(ovf);
         let ovf_alloc = Some(Mutex::new(ost));
-        wipe_legacy_fullsize_overflow(dir)?;
-        let mut create_count = 0u64;
-        for a in &allocs {
-            create_count = create_count.saturating_add(a.lock().unwrap().live_count);
-        }
-        create_count =
-            create_count.saturating_add(ovf_alloc.as_ref().unwrap().lock().unwrap().live_count);
-        migrate_legacy_pack_marks(dir, n_shards, create_count)?;
         let sorted_main = open_sorted_main_shards(dir, n_shards)?;
         let sealed_ovf = open_sealed_sorted_ovf(dir)?;
         let ovf_l1 = open_ovf_l1(dir)?;
@@ -1601,16 +1475,6 @@ impl ScriptHashTable {
             pending_empty: Mutex::new(Vec::new()),
             dirty: ShDirty::open(dir),
         };
-        // v1 = schema-13 slabs; v2 = schema-14 pages; v3 = schema-15 slabs.
-        // Field layout is the same; only an empty older header upgrades silently.
-        if alloc_ver != SH_ALLOC_VERSION {
-            if table.has_index_occupancy() {
-                return Err(StoreError::Corrupt(
-                    "scripthash alloc is a pre-schema-15 body; wipe store/scripthash* (head, body, ovf, runs, include_hwm, cold_progress) and rematerialize",
-                ));
-            }
-            table.reset_all_bodies()?;
-        }
         table.recover_unlink_undos()?;
         Ok(table)
     }
@@ -1670,7 +1534,6 @@ impl ScriptHashTable {
             bump: payload0,
             free_head: [0; SH_MAX_CLASS as usize + 1],
         };
-        page_guard::clear_sh_marks(&self.store_dir)?;
         // The unlink undo record shares the prefix block with the header. An
         // armed one names pages of the old body, so it goes with them.
         for (i, body) in self.bodies.iter().enumerate() {
@@ -1747,33 +1610,6 @@ impl ScriptHashTable {
         }
         Ok(())
     }
-}
-
-/// Drop leftover `scripthash.runs` names except `SEAL` / `SEAL.tmp`.
-///
-/// Production no longer writes runs. A missing directory is fine. A sealed
-/// SH head is not inspected.
-pub fn unlink_scripthash_run_leftovers(store_dir: &Path) -> Result<(), StoreError> {
-    let runs = store_dir.join("scripthash.runs");
-    if !runs.exists() {
-        return Ok(());
-    }
-    let rd = std::fs::read_dir(&runs).map_err(|e| StoreError::io(&runs, e))?;
-    for e in rd {
-        let e = e.map_err(|err| StoreError::io(&runs, err))?;
-        let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name == "SEAL" || name == "SEAL.tmp" {
-            continue;
-        }
-        let p = e.path();
-        if p.is_dir() {
-            std::fs::remove_dir_all(&p).map_err(|err| StoreError::io(&p, err))?;
-        } else {
-            std::fs::remove_file(&p).map_err(|err| StoreError::io(&p, err))?;
-        }
-    }
-    Ok(())
 }
 
 impl ScriptHashTable {
@@ -1931,41 +1767,8 @@ impl ScriptHashTable {
     /// True when every main shard's pack mark is durable.
     ///
     /// Pass-1 BDZ, ingest creates, and overflow are not a pack-complete head.
-    /// Schema refuse uses [`Self::has_index_occupancy`].
     pub fn has_durable_index(&self) -> bool {
         !self.pack_marked.is_empty() && self.pack_marked.iter().all(|b| b.load(Ordering::Acquire))
-    }
-
-    /// Live creates, a loaded head, ingest, or sealed overflow. Not pack-complete.
-    pub fn has_index_occupancy(&self) -> bool {
-        if self.entry_count() > 0 || !self.head_is_empty() {
-            return true;
-        }
-        if self.sorted_main.iter().any(|s| {
-            s.read()
-                .unwrap()
-                .as_ref()
-                .map(|h| !h.is_empty())
-                .unwrap_or(false)
-        }) {
-            return true;
-        }
-        if self
-            .ingest
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|h| h.occupied() > 0)
-        {
-            return true;
-        }
-        if !self.sealed_ovf.lock().unwrap().is_empty() {
-            return true;
-        }
-        if self.ovf_l1.lock().unwrap().is_some() {
-            return true;
-        }
-        false
     }
 
     pub fn mphf_g_resident_bytes(&self) -> u64 {
@@ -3597,13 +3400,6 @@ impl ScriptHashTable {
         }
     }
 
-    /// Fail a publish after the mark is up. The model pairs this with `flush`.
-    #[cfg(loom)]
-    #[doc(hidden)]
-    pub fn publish_that_fails(&self) -> Result<(), StoreError> {
-        self.dirty_publish(|| Err(StoreError::Corrupt("scripthash model publish failed")))
-    }
-
     /// Run a write that can land in place with [`SH_DIRTY_NAME`] set for its
     /// whole span. An error keeps the mark until a wipe. A success owes a
     /// flush: the alloc header is not synced, and the next append must not
@@ -4408,12 +4204,9 @@ fn alloc_header_bytes(state: &AllocState) -> Vec<u8> {
     buf
 }
 
-/// Read SHAL alloc page. Returns `(state, on_disk_version)`.
-///
-/// **v1** (schema-13 slabs) and **v2** (schema-14 page chains) share the same
-/// header field layout. An empty older header is reset; a durable pre-v3 body refuses.
+/// Read SHAL alloc page.
 #[doc(hidden)]
-pub fn read_alloc_header(body: &TableFile) -> Result<(AllocState, u16), StoreError> {
+pub fn read_alloc_header(body: &TableFile) -> Result<AllocState, StoreError> {
     let mut buf = [0u8; SH_ALLOC_HEADER_LEN];
     let avail = body
         .logical_len()
@@ -4431,8 +4224,7 @@ pub fn read_alloc_header(body: &TableFile) -> Result<(AllocState, u16), StoreErr
         ));
     }
     let ver = u16::from_le_bytes([buf[4], buf[5]]);
-    // v1 = schema-13 slabs; v2 = schema-14 pages; v3 = schema-15. Same fields.
-    if ver != 1 && ver != 2 && ver != SH_ALLOC_VERSION {
+    if ver != SH_ALLOC_VERSION {
         return Err(StoreError::Corrupt("unsupported scripthash alloc version"));
     }
     let live_count = le_u64!(buf, 8);
@@ -4457,14 +4249,11 @@ pub fn read_alloc_header(body: &TableFile) -> Result<(AllocState, u16), StoreErr
         }
         off += 8;
     }
-    Ok((
-        AllocState {
-            live_count,
-            bump,
-            free_head,
-        },
-        ver,
-    ))
+    Ok(AllocState {
+        live_count,
+        bump,
+        free_head,
+    })
 }
 
 /// On-disk SHAL version field (after RBT1 file header).

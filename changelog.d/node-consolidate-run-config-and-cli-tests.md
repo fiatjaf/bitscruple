@@ -1,1 +1,0 @@
-- Consolidate repetitive micro-tests in `rbitcoin-node` (`config`, `cli`, and `run` integration test suites) into cohesive multi-case journeys while preserving every assertion, conditional compilation gate, and error-path check.

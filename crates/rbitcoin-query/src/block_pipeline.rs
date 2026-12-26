@@ -1499,7 +1499,7 @@ pub fn resolve_prevout(
     }
 
     // Batch pin first (no TxRecord clone — A3). Pin identity/vout misses are
-    // hard invariants (load must fill schema-13 identity + denserels).
+    // hard invariants (load must fill identity + denserels).
     // Without script jobs the parts are borrowed under the batch's sticky
     // outs `Arc`; only a script job needs its own handle on the pin.
     if let Some(prev_fk) = prev_fk_hint {

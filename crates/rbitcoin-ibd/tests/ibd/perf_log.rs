@@ -387,10 +387,6 @@ fn tip_perf_json_is_timestamped() {
         serve_tx: 26,
         serve_avg_us: 27,
         serve_max_us: 28,
-        sv2_checks: 29,
-        sv2_builds: 2,
-        sv2_build_avg_us: 30,
-        sv2_build_max_us: 31,
     });
     let v: serde_json::Value = serde_json::from_str(&line).unwrap();
     assert!(v["ts"].as_u64().unwrap() > 0, "{line}");
@@ -399,8 +395,4 @@ fn tip_perf_json_is_timestamped() {
     assert_eq!(v["serve_n"], 24);
     assert_eq!(v["blocks"], 6);
     assert_eq!(v["mp_live"], 4);
-    assert_eq!(v["sv2_checks"], 29);
-    assert_eq!(v["sv2_builds"], 2);
-    assert_eq!(v["sv2_build_avg_us"], 30);
-    assert_eq!(v["sv2_build_max_us"], 31);
 }

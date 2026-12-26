@@ -1,4 +1,4 @@
-//! Multi-spender overflow (`spent.ovf`, schema 22).
+//! Multi-spender overflow (`spent.ovf`).
 //!
 //! Common case stores a sole `spending_tx_fk` + vin on the create output. Only
 //! when an outpoint has multiple annotated spenders do we allocate nodes here.
@@ -20,10 +20,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const SPENDER_RECORD_LEN: usize = 16;
-/// Multi-spender overflow next to `spent.body` (schema 17).
+/// Multi-spender overflow next to `spent.body` .
 pub const SPENT_OVF_NAME: &str = "spent.ovf";
-#[doc(hidden)]
-pub const LEGACY_SPENDERS_BODY: &str = "spenders.body";
 
 pub struct SpenderTable {
     pub body: TableFile,
@@ -37,26 +35,6 @@ pub struct SpenderTable {
     /// pass the check, and the second could publish a length over nodes
     /// whose failed sync only the first saw. Appends do not take it.
     flush_lock: Mutex<()>,
-}
-
-#[doc(hidden)]
-pub fn spent_ovf_path(dir: &Path) -> Result<std::path::PathBuf, StoreError> {
-    let ovf = dir.join(SPENT_OVF_NAME);
-    let legacy = dir.join(LEGACY_SPENDERS_BODY);
-    match (ovf.exists(), legacy.exists()) {
-        (true, true) => {
-            eprintln!(
-                "store: dropping leftover {LEGACY_SPENDERS_BODY} (schema 17 uses {SPENT_OVF_NAME})"
-            );
-            let _ = std::fs::remove_file(&legacy);
-        }
-        (false, true) => {
-            eprintln!("store: renaming {LEGACY_SPENDERS_BODY} → {SPENT_OVF_NAME}");
-            std::fs::rename(&legacy, &ovf).map_err(|e| StoreError::io(&legacy, e))?;
-        }
-        _ => {}
-    }
-    Ok(ovf)
 }
 
 impl SpenderTable {
@@ -76,7 +54,7 @@ impl SpenderTable {
     }
 
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
-        let path = spent_ovf_path(dir)?;
+        let path = dir.join(SPENT_OVF_NAME);
         if !path.exists() {
             return Self::create(dir);
         }

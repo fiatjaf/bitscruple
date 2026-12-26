@@ -25,5 +25,3 @@ Open the row that matches the change. Leave the other owners closed.
 ## Verify
 
 `cargo test -p rbitcoin-net --test suite`
-
-Core functional (labeled job only): [`.agents/skills/core-functional/SKILL.md`](../../.agents/skills/core-functional/SKILL.md).

@@ -23,10 +23,6 @@ libc = "0.2"
 getrandom = "0.4"
 
 [features]
-mutants = []
-# CI only: log every in-place write and length publish to `$WRITE_PROBE_OUT`
-# for `scripts/write-probe-classify.py`. See docs/crash-recovery.md.
-write-probe = []
 # Test-only fixtures (`testutil` module and `skip_flushes_before_main!`).
 # Kept off in release builds.
 testutil = []
@@ -43,17 +39,10 @@ io-uring = "0.7"
 name = "suite"
 path = "tests/suite.rs"
 
-[[test]]
-name = "model"
-path = "tests/model/main.rs"
-
 # Own binary: storing URING_MODE must not change the suite's backend.
 [[test]]
 name = "io_backend_flag"
 path = "tests/io_backend_flag.rs"
-
-[target.'cfg(loom)'.dependencies]
-loom = "0.7.3"
 
 [lints]
 workspace = true

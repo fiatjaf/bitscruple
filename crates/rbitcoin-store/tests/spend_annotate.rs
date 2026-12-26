@@ -36,20 +36,10 @@ fn put_n_outs(t: &TxTable, n_out: u32, txid_byte: u8) -> (Fk, u64, u64) {
     (fk, off, len)
 }
 
-/// Reopen with `spent.body` filled out to its published end and no
-/// `spent.delta/`, as a datadir from before schema 30: open takes every page
-/// as one a fold wrote.
-fn reopen_as_older_schema(dir: &std::path::Path, t: TxTable) -> TxTable {
-    let end = t.spent.body_published_len();
-    drop(t);
-    let f = std::fs::OpenOptions::new()
-        .write(true)
-        .open(dir.join("spent.body"))
-        .unwrap();
-    if f.metadata().unwrap().len() < end {
-        f.set_len(end).unwrap();
-    }
-    std::fs::remove_dir_all(dir.join(rbitcoin_store::spend_delta::SPEND_DELTA_DIR)).unwrap();
+/// Reopen with `spent.body` filled out to its published end and every page
+/// that holds a slot taken as one a fold wrote.
+fn reopen_with_folded_body(dir: &std::path::Path, t: TxTable) -> TxTable {
+    rbitcoin_store::testutil::fold_spent_body(dir, t);
     TxTable::open_tiny(dir).unwrap()
 }
 
@@ -345,12 +335,12 @@ fn known_skip_rewrites_a_logged_slot_over_a_torn_body() {
 #[test]
 fn batched_annotate_refuses_a_corrupt_body_slot() {
     let (dir, t, spenders) = temp_table();
-    let (fk, off, _len) = put_one(&t);
+    let (fk, off, _len) = put_n_outs(&t, 2000, 0x11);
     let abs = rbitcoin_store::spent_abs(off, 0);
     t.spent
         .write_body_abs(abs, &[0xff, 0, 0, 0, 0, 0, 0, 0])
         .unwrap();
-    let t = reopen_as_older_schema(&dir, t);
+    let t = reopen_with_folded_body(&dir, t);
     let err = t
         .put_spend_batch_by_abs_meta(&spenders, &[(abs, fk, 0, Fk(10), 1)])
         .unwrap_err();
@@ -442,7 +432,7 @@ fn spend_slot_peeks_reuse_the_merged_bounce() {
 
     let (dir, t, _spenders) = temp_table();
     let (_fk, off, _len) = put_n_outs(&t, 2000, 0x5b);
-    let t = reopen_as_older_schema(&dir, t);
+    let t = reopen_with_folded_body(&dir, t);
     let mut a = off;
     if (a % 4096) + 16 > 4096 {
         a += 16;

@@ -2,18 +2,16 @@
 //!
 //! Head key = first 16 B of SHA256(spk). Value = pack8 (8 B).
 //!
-//! **Schema 18:** Empty / Inline (1 FK) / **Slab** `{class,used,off}` /
-//! **Extent** (mode 11, megakey last 4 KiB page off). Mode 10 (old Paged)
-//! refuses on unpack. See [`crate::scripthash_pages`] for page buffer layout.
-//!
-//! Store open refuses a durable pre-15 SH index.
+//! Empty / Inline (1 FK) / **Slab** `{class,used,off}` /
+//! **Extent** (mode 11, megakey last 4 KiB page off). Mode 10 refuses
+//! on unpack. See [`crate::scripthash_pages`] for page buffer layout.
 
 use crate::error::StoreError;
 use rbitcoin_primitives::{DisjointBits, Fk};
 
 /// Body / page entry: create Class A fk only.
 pub const SH_ENTRY_LEN: usize = 8;
-/// Max create_tx_fks stored inline in the head value (schema 18: 8 B word).
+/// Max create_tx_fks stored inline in the head value (8 B word).
 pub const SH_INLINE_CAP: usize = 1;
 /// Head key length (prefix of Electrum SHA256(spk)).
 pub const SH_HEAD_KEY_LEN: usize = 16;
@@ -23,7 +21,7 @@ pub const SH_HEAD_VALUE_LEN: usize = 8;
 pub const SH_HEAD_SLOT_SIZE: usize = SH_HEAD_KEY_LEN + SH_HEAD_VALUE_LEN;
 /// Alloc header magic after the RBT1 file header.
 pub const SH_ALLOC_MAGIC: [u8; 4] = *b"SHAL";
-/// v3 = schema 15 (slabs + combined RBT1/SHAL prefix). v2 = schema-14 pages. v1 = schema-13.
+/// Slabs + combined RBT1/SHAL prefix.
 pub const SH_ALLOC_VERSION: u16 = 3;
 /// Combined RBT1 + SHAL prefix. Payload starts here (no 4112 hole).
 pub const SH_PREFIX_PAGE: usize = 4096;
@@ -73,7 +71,7 @@ pub enum ShHeadValue {
         used: u16,
         off: u64,
     },
-    /// Schema 19 megakey: pack8 mode 11 last page; that page holds extent_base/n.
+    /// Megakey: pack8 mode 11 last page; that page holds extent_base/n.
     Extent {
         last_page: u64,
     },
@@ -130,9 +128,6 @@ impl ShHeadValue {
     }
 }
 
-/// Leftover pack8 mode 10 (schema-18 Paged megakey).
-pub const INDEX_REFUSE_PAGED_SH: &str = "index refuses pack8 Paged (mode 10) scripthash heads; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)";
-
 #[doc(hidden)]
 pub const SH8_MODE_SHIFT: u32 = 62;
 #[doc(hidden)]
@@ -148,7 +143,7 @@ pub const SH8_CLASS_MASK: u64 = 0x3f;
 #[doc(hidden)]
 pub const SH8_PAYLOAD62: u64 = (1u64 << 62) - 1;
 
-/// Schema 18 sealed SH value: 8 B, mode in bits 63–62.
+/// Sealed SH value: 8 B, mode in bits 63–62.
 pub fn pack8(v: &ShHeadValue) -> Result<u64, StoreError> {
     match v {
         ShHeadValue::Empty => Ok(0),
@@ -185,7 +180,7 @@ pub fn pack8(v: &ShHeadValue) -> Result<u64, StoreError> {
     }
 }
 
-/// Inverse of [`pack8`]. Mode 2 (old Paged megakey) refuses.
+/// Inverse of [`pack8`].
 pub fn pack8_bytes(v: &ShHeadValue) -> Result<[u8; SH_HEAD_VALUE_LEN], StoreError> {
     Ok(pack8(v)?.to_le_bytes())
 }
@@ -209,7 +204,6 @@ pub fn unpack8(w: u64) -> Result<ShHeadValue, StoreError> {
             }
             Ok(ShHeadValue::slab(class, used, off))
         }
-        2 => Err(StoreError::Corrupt(INDEX_REFUSE_PAGED_SH)),
         3 => {
             let last = w & SH8_PAYLOAD62;
             if last == 0 {
@@ -223,8 +217,7 @@ pub fn unpack8(w: u64) -> Result<ShHeadValue, StoreError> {
 
 /// Payload region starts at the combined RBT1+SHAL prefix page (offset 4096).
 ///
-/// `file_header_len` is accepted so call sites stay stable; schema 15 does not
-/// place SHAL in a second unaligned page after RBT1.
+/// `file_header_len` is accepted so call sites stay stable.
 pub fn payload_start(_file_header_len: usize) -> u64 {
     SH_PREFIX_PAGE as u64
 }

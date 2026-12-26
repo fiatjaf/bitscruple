@@ -377,8 +377,7 @@ pub fn operator_usage() -> String {
     [--tor-control [HOST:PORT]] [--tor-control-cookie PATH] [--tor-control-password PASS] \\\n\
     [--i2p-sam [HOST:PORT]] [--i2p-accept-incoming] \\\n\
     [--electrum-listen ADDR] [--esplora-listen ADDR] [--electrum-onion[=0|1]] [--esplora-onion[=0|1]] [--electrum-i2p[=0|1]] [--esplora-i2p[=0|1]] [--health-listen [ADDR]] [--metrics] \\\n\
-    [--sv2-tp-listen ADDR] [--sv2-tp-authority-sec KEY] [--sv2-tp-authority-sec-file PATH] [--sv2-tp-cert-validity SECS] [--sv2-tp-stale-grace SECS] [--sv2-tp-idle-timeout SECS] [--sv2-tp-fee-delta SATS] [--sv2-tp-template-interval SECS] [--sv2-tp-netgroup-sessions N] \\\n\
-    [--sh-index] [--block-filter-index] [--prune-seqsigwit] [--prune-seqsigwit-keep-heights N] [--prune-seqsigwit-ram-threshold-bytes N] [--datadir-hdd] [--store-read-budget N] [--sp-tweaks] [--sp-tweaks-dust SATS] [--max-sh-creates N] [--heavy-sh-creates N] [--electrum-max-subs N] [--electrum-max-sp-subs N] [--electrum-idle-timeout SECS] [--electrum-max-conn-per-source N] [--esplora-max-inflight N] [--esplora-max-conn-per-source N] [--wallet-trusted-proxy ADDR] [--esplora-min-drain-rate BYTES] [--esplora-block-template] \\\n\
+    [--sh-index] [--block-filter-index] [--prune-seqsigwit] [--prune-seqsigwit-keep-heights N] [--prune-seqsigwit-ram-threshold-bytes N] [--datadir-hdd] [--store-read-budget N] [--sp-tweaks] [--sp-tweaks-dust SATS] [--max-sh-creates N] [--heavy-sh-creates N] [--electrum-max-subs N] [--electrum-max-sp-subs N] [--electrum-idle-timeout SECS] [--electrum-max-conn-per-source N] [--esplora-max-inflight N] [--esplora-max-conn-per-source N] [--wallet-trusted-proxy ADDR] [--esplora-min-drain-rate BYTES] \\\n\
     [--rpc] [--rpc-listen [ADDR]] [--rest] [--rpc-socket PATH] [--rpc-token-file PATH] [--rpc-cookie-file PATH] [--rpc-cookie-perms owner|group|all] [--rpc-work-queue N] [--rpc-client-version N] \\\n\
     [--milestone HEIGHT] \\\n\
     [--max-outbound N] [--max-inbound N] \\\n\
@@ -459,7 +458,6 @@ Block filters: --block-filter-index (default off) builds BIP158 basic filters. I
   --wallet-trusted-proxy ADDR (repeatable) exempts a reverse proxy's IP address from both wallet listeners' per-source cap. Loopback is already exempt.\n\
   --esplora-min-drain-rate BYTES is the minimum average rate an Esplora response write must sustain, in bytes per second (default 16384; >= 1). A write may stall for the request timeout; after that, its total stalled time may not exceed the timeout plus bytes-written/rate, so a client that accepts a little before each no-progress deadline is still closed. Lower it for slow clients on large histories, raise it on a busy public listener.\n\
   --store-read-budget N caps concurrent API store reads across RPC, REST, Electrum, Esplora, and BlindBit (N >= 1). Omitted or 0 uses the default: 1 when --datadir-hdd is set, otherwise one less than the core count, minimum 1. An explicit N overrides --datadir-hdd. The surfaces you enable split it evenly, and a busy one borrows idle permits up to one short of N beside another surface (never below 1: at N=1 the surfaces take turns at the one permit). When N is smaller than the number of surfaces on, a surface is not sure of a permit; a freed one goes first to a surface holding none. Waiters do not hold a blocking-pool thread.\n\
-  --esplora-block-template enables GET /block-template (GBT template JSON; default off).\n\
   --electrum-onion (default off) ADD_ONION for --electrum-listen. Needs --tor-control and a TCP listen on 127.0.0.1 or 0.0.0.0.\n\
   --esplora-onion (default off) ADD_ONION for --esplora-listen. Needs --tor-control and a TCP listen on 127.0.0.1 or 0.0.0.0.\n\
   --electrum-i2p / --esplora-i2p (default off) I2P destination and STREAM FORWARD for that listener. Need --i2p-sam and the same TCP listen.\n\
@@ -477,17 +475,6 @@ Health: --health-listen [ADDR] serves GET /healthz, GET /readyz, and GET /progre
   second of startup (default 127.0.0.1:9332). At most 64 connections; one that sends\n\
   nothing is closed after 5s. Unauthenticated; keep it on loopback or a\n\
   probe-only network. --metrics adds Prometheus GET /metrics there (needs --health-listen).\n\
-SV2: --sv2-tp-listen ADDR serves the Stratum v2 Template Distribution Protocol (Noise over TCP; default off).\n\
-  Requires --sv2-tp-authority-sec KEY (secp256k1 secret, 64 hex or key-utils base58check; argv exposes it) or --sv2-tp-authority-sec-file PATH\n\
-  (the same hex in a file). The x-only pubkey is logged.\n\
-  --sv2-tp-cert-validity SECS per-connection certificate lifetime, at most 4294967295 (default 3600).\n\
-  --sv2-tp-stale-grace SECS keeps a replaced tip's templates answering for SECS, at most 86400 (default 10).\n\
-  --sv2-tp-idle-timeout SECS drops a client that sends no frame for SECS after its first CoinbaseOutputConstraints,\n\
-    at most 86400 (default 0: never; SRI pools and JDCs stay silent between shares).\n\
-  --sv2-tp-fee-delta SATS pushes a same-tip template once its fees gain SATS over the last one sent (default 1000).\n\
-  --sv2-tp-template-interval SECS checks for that gain every SECS, 1 to 86400 (default 5).\n\
-  --sv2-tp-netgroup-sessions N is how many of the 8 sessions one netgroup (IPv4 /16, IPv6 /32) may hold, 1 to 8 (default 4;\n\
-    8 turns the share off for miners behind one NAT, LAN or loopback tunnel).\n\
 RPC: --rpc unix socket {{datadir}}/rpc.sock; --rpc-listen [ADDR] adds TCP (default 127.0.0.1 and Core-matching port). Token {{datadir}}/rpc.token (Bearer), created mode 0600; an existing token must be owner-only on Unix. Delete a wider file and start again so the node mints a new token (Windows has no mode bits). --rpc-cookie-file opts TCP into Core cookie HTTP Basic. --rpc-cookie-perms owner|group|all (default owner) is the widest Unix mode that file may have (owner 0600, group 0640, all 0644); the node never creates or chmods it. Windows has no mode bits. No --rpcuser. --rest turns on unauthenticated /rest/ on those listeners (off unless set). --rpc-client-version N is the integer getnetworkinfo.version reports (default 190000, the Core 0.19 shape floor); Bark captaind requires 310000.\n\
 Cold files: --datadir-cold PATH puts append-only IBD files under PATH/store\n\
   (seqsigwit, txstat, input, and blockfilter / sp_tweaks once enabled).\n\
@@ -538,7 +525,6 @@ pub fn is_bool_key(key: &str) -> bool {
             | "prune_seqsigwit"
             | "datadir_hdd"
             | "sp_tweaks"
-            | "esplora_block_template"
             | "electrum_onion"
             | "esplora_onion"
             | "electrum_i2p"

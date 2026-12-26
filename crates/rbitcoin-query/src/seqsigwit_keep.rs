@@ -13,7 +13,6 @@ use rbitcoin_store::delta_loc::{pack_u16_strides_seqsigwit, IDX_STRIDE, LOC_WIND
 use rbitcoin_store::{InputRecord, StoreError};
 
 pub(crate) const KEEP_DIR: &str = "seqsigwit.keep";
-pub(crate) const LEGACY_DIR: &str = "seqsigwit.window";
 const FILE_MAGIC: &[u8; 8] = b"rbtcssw1";
 const PIN_MAGIC: &[u8; 8] = b"rbtcpin1";
 const HEADER_LEN: u64 = 64;
@@ -81,10 +80,6 @@ pub(crate) struct KeepHeader {
 
 pub(crate) fn keep_dir(store: &Path) -> PathBuf {
     store.join(KEEP_DIR)
-}
-
-pub(crate) fn legacy_dir(store: &Path) -> PathBuf {
-    store.join(LEGACY_DIR)
 }
 
 pub(crate) fn pins_path(store: &Path) -> PathBuf {
@@ -494,68 +489,6 @@ fn pread_exact(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> 
     }
 }
 
-/// Old `{height}.bin` rows: create fk, length, encoded payload. Private to migration.
-pub(crate) fn parse_legacy_bin(raw: &[u8]) -> Result<Vec<(u64, Vec<u8>)>, StoreError> {
-    let mut i = 0usize;
-    let mut rows = Vec::new();
-    while i < raw.len() {
-        if raw.len().saturating_sub(i) < 12 {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        }
-        let id = u64::from_le_bytes(raw[i..i + 8].try_into().unwrap());
-        let n = u32::from_le_bytes(raw[i + 8..i + 12].try_into().unwrap()) as usize;
-        i += 12;
-        if raw.len().saturating_sub(i) < n {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        }
-        rows.push((id, raw[i..i + n].to_vec()));
-        i += n;
-    }
-    Ok(rows)
-}
-
-pub(crate) fn payloads_in_block_order(
-    first_fk: u64,
-    n_tx: u32,
-    rows: Vec<(u64, Vec<u8>)>,
-) -> Result<Vec<Vec<u8>>, StoreError> {
-    let n = n_tx as usize;
-    let mut slots: Vec<Option<Vec<u8>>> = vec![None; n];
-    for (fk, bytes) in rows {
-        if fk < first_fk {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        }
-        let slot = fk - first_fk;
-        if slot >= u64::from(n_tx) {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        }
-        let at = &mut slots[slot as usize];
-        if at.is_some() {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        }
-        *at = Some(bytes);
-    }
-    let mut out = Vec::with_capacity(n);
-    for slot in slots {
-        let Some(bytes) = slot else {
-            return Err(StoreError::Corrupt("seqsigwit window miss"));
-        };
-        out.push(bytes);
-    }
-    Ok(out)
-}
-
-/// Candidate `(first, n_tx)` for a window file the fence no longer names.
-/// [`payloads_in_block_order`] checks that the rows cover that span.
-pub(crate) fn legacy_row_span(rows: &[(u64, Vec<u8>)]) -> Option<(Fk, u32)> {
-    let first = rows.iter().map(|(id, _)| *id).min()?;
-    let n_tx = u32::try_from(rows.len()).ok()?;
-    if n_tx == 0 {
-        return None;
-    }
-    Some((Fk(first), n_tx))
-}
-
 pub(crate) fn encode_pins(pins: &PinSet) -> Vec<u8> {
     let count = pins.len();
     let mut out = Vec::with_capacity(PIN_HEADER as usize + (count as usize) * PIN_ROW as usize);
@@ -714,27 +647,10 @@ pub fn take_retained_loc_alloc_bytes() -> u64 {
     LOC_ALLOCS.with(|c| c.replace(0))
 }
 
-/// Write `bytes` with a file sync and a rename. Keep writes and the
-/// legacy window migration both use this.
+/// Write `bytes` with a file sync and a rename.
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
     }
     rbitcoin_store::file::write_file_synced_tmp_rename(path, bytes)
-}
-
-pub(crate) fn remove_file_ok(path: &Path) -> Result<(), StoreError> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(StoreError::io(path, e)),
-    }
-}
-
-pub(crate) fn remove_dir_ok(path: &Path) -> Result<(), StoreError> {
-    match std::fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(StoreError::io(path, e)),
-    }
 }

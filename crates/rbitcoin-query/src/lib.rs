@@ -1124,13 +1124,6 @@ fn restore_input(inp: &TxIn, e: &rbitcoin_store::InputEdge) -> Result<InputRecor
     })
 }
 
-fn seqsigwit_material_eq(left: &[InputRecord], right: &[InputRecord]) -> bool {
-    left.len() == right.len()
-        && left.iter().zip(right).all(|(a, b)| {
-            a.sequence == b.sequence && a.script_sig == b.script_sig && a.witness == b.witness
-        })
-}
-
 impl Query {
     pub const DEFAULT_SEQSIGWIT_RAM_THRESHOLD_BYTES: u64 = 256 * 1024 * 1024;
     pub fn open_or_create(store_path: impl AsRef<Path>) -> Result<Self, QueryError> {
@@ -1209,7 +1202,7 @@ impl Query {
             index_released_through: AtomicU32::new(0),
             confirm_parents: confirm_parent_cache::ConfirmParentCache::new(),
             disconnected: std::sync::Mutex::new(std::collections::HashSet::new()),
-            block_queue: Mutex::new(rbitcoin_store::BlockQueue::open_or_create(&store_path)?),
+            block_queue: Mutex::new(rbitcoin_store::BlockQueue::empty()),
             bq_resolved: Mutex::new(HashMap::new()),
             #[cfg(debug_assertions)]
             block_queue_pressure: AtomicBool::new(false),
@@ -1333,7 +1326,6 @@ impl Query {
     /// dropped is finished by `set_prune_seqsigwit`, which also applies a
     /// tweak hold.
     fn open_seqsigwit_files(&self) -> Result<(), QueryError> {
-        self.migrate_legacy_seqsigwit_window()?;
         self.load_seqsigwit_pins()?;
         self.reconcile_seqsigwit_pins()?;
         self.sweep_spill_at_or_below_pruneheight()?;
@@ -1346,9 +1338,7 @@ impl Query {
 
     /// Rewrite the keep window from the witness stem, then cut that stem
     /// down to its header. A file already in the window is replaced when
-    /// the locator still names the rows. Master wrote `seqsigwit.window`
-    /// in the clear, and a copy of that file would keep the wrong bytes
-    /// after the stem is gone. A locator that is already empty cannot be
+    /// the locator still names the rows. A locator that is already empty cannot be
     /// read. The window files from the earlier sync stay, and the leftover
     /// body is cut. A
     /// stem that is already only a header is left alone, including the
@@ -1369,9 +1359,6 @@ impl Query {
         if stem_names_rows {
             self.record_keep_pruneheight()?;
         }
-        // Current schema is on disk before the locator goes to zero. A crash
-        // that leaves schema 26 and an empty locator is what a 26 binary wipes.
-        rbitcoin_store::store::write_meta(self.store.path())?;
         self.store.txs.flush_input()?;
         self.store.set_prune_seqsigwit_mode(true);
         let before = std::fs::metadata(self.store.txs.seqsigwit.body_file_path())
@@ -1883,286 +1870,6 @@ impl Query {
                 .store(ph, AtomicOrdering::Release);
         }
         self.sync_spill_dir()
-    }
-
-    /// One-time copy of `seqsigwit.window/{height}.bin` into `seqsigwit.keep`.
-    /// The old directory is the unfinished marker: it is removed only after
-    /// the new files and `store/` are synced.
-    fn migrate_legacy_seqsigwit_window(&self) -> Result<(), QueryError> {
-        let legacy = seqsigwit_keep::legacy_dir(self.store.path());
-        if !legacy.is_dir() {
-            return Ok(());
-        }
-        let ph = self.pruneheight().map(|h| h.0);
-        let tip = self.tip_height().map(|h| h.0);
-        let mut bins = Vec::new();
-        for ent in std::fs::read_dir(&legacy).map_err(|e| StoreError::io(&legacy, e))? {
-            let ent = ent.map_err(|e| StoreError::io(&legacy, e))?;
-            bins.push(ent.path());
-        }
-        let mut wrote = false;
-        for path in &bins {
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            let Some(stem) = name.strip_suffix(".bin") else {
-                continue;
-            };
-            let Ok(h) = stem.parse::<u32>() else {
-                continue;
-            };
-            let on_chain = match (ph, tip) {
-                (_, None) => false,
-                (Some(ph), Some(tip)) => h > ph && h <= tip,
-                (None, Some(tip)) => h <= tip,
-            };
-            // Disconnect leaves the old tip's file above the new tip. The
-            // fence no longer names it. The Class A range still does.
-            let disconnected = tip.is_some_and(|t| h > t) && ph.is_none_or(|p| h > p);
-            if on_chain {
-                self.migrate_one_legacy_bin(path, h)?;
-                wrote = true;
-            } else if disconnected && self.migrate_disconnected_legacy_bin(path, h)? {
-                wrote = true;
-            }
-        }
-        if wrote {
-            self.sync_spill_dir()?;
-            self.sync_store_dir()?;
-        }
-        for path in &bins {
-            let meta = match std::fs::symlink_metadata(path) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(StoreError::io(path, e)),
-            };
-            // A failed rename can leave a directory. `remove_file` on it is
-            // `IsADirectory`, and the old directory would fail every later open.
-            if meta.is_dir() {
-                std::fs::remove_dir_all(path).map_err(|e| StoreError::io(path, e))?;
-            } else {
-                seqsigwit_keep::remove_file_ok(path)?;
-            }
-        }
-        seqsigwit_keep::remove_dir_ok(&legacy)?;
-        self.sync_store_dir()
-    }
-
-    fn migrate_one_legacy_bin(
-        &self,
-        path: &std::path::Path,
-        height: u32,
-    ) -> Result<(), QueryError> {
-        let (first, n_tx, hash) = self.block_span_at(height)?;
-        let raw = std::fs::read(path).map_err(|e| StoreError::io(path, e))?;
-        let rows = seqsigwit_keep::parse_legacy_bin(&raw)?;
-        self.write_migrated_rows(height, first, n_tx, hash, rows)
-    }
-
-    /// `Ok(false)` when no stored block owns these rows. The directory
-    /// sweep then deletes the file. A matched block whose bytes do not
-    /// verify still fails open.
-    fn migrate_disconnected_legacy_bin(
-        &self,
-        path: &std::path::Path,
-        height: u32,
-    ) -> Result<bool, QueryError> {
-        let raw = std::fs::read(path).map_err(|e| StoreError::io(path, e))?;
-        let rows = seqsigwit_keep::parse_legacy_bin(&raw)?;
-        let Some((first, n_tx)) = seqsigwit_keep::legacy_row_span(&rows) else {
-            return Ok(false);
-        };
-        let Some(hash) = self.archived_hash_for_span(first, n_tx)? else {
-            return Ok(false);
-        };
-        self.write_migrated_rows(height, first, n_tx, hash, rows)?;
-        Ok(true)
-    }
-
-    /// The fence does not name a disconnected height. The header table
-    /// still has that block's tx span. Two headers with one span is corrupt.
-    fn archived_hash_for_span(&self, first: Fk, n_tx: u32) -> Result<Option<[u8; 32]>, QueryError> {
-        let mut found = None;
-        let n_headers = self.store.header_count();
-        for id in 1..=n_headers {
-            let header_fk = Fk(id);
-            let Some((span_first, span_n)) = self.store.header_txs.get_range(header_fk)? else {
-                continue;
-            };
-            if span_first != first || span_n != n_tx {
-                continue;
-            }
-            if found.is_some() {
-                return Err(StoreError::Corrupt("seqsigwit window miss"));
-            }
-            found = Some(self.store.get_header(header_fk)?.hash);
-        }
-        Ok(found)
-    }
-
-    fn write_migrated_rows(
-        &self,
-        height: u32,
-        first: Fk,
-        n_tx: u32,
-        hash: [u8; 32],
-        rows: Vec<(u64, Vec<u8>)>,
-    ) -> Result<(), QueryError> {
-        let first_id = first.get().ok_or(StoreError::InvalidFk)?;
-        let payloads = seqsigwit_keep::payloads_in_block_order(first_id, n_tx, rows)?;
-        // Clear rows and secret rows parse the same way. Copying either
-        // straight into the image leaves the reader to XOR the wrong bytes.
-        // The stem is the check while it still names the rows. After the
-        // cut, the coinbase txid picks the reading. Two different readings,
-        // or no match, refuses the file. The image is secret-encoded.
-        let was_secret = self.legacy_payloads_were_secret(first, &payloads)?;
-        let encoded = self.reencode_legacy_payloads(first, &payloads, was_secret)?;
-        let image = seqsigwit_keep::build_image(&hash, &encoded)?;
-        let dest = self.seqsigwit_spill_file(height)?;
-        seqsigwit_keep::write_synced(&dest, &image)?;
-        Ok(())
-    }
-
-    fn legacy_payloads_were_secret(
-        &self,
-        first: Fk,
-        payloads: &[Vec<u8>],
-    ) -> Result<bool, QueryError> {
-        if payloads.is_empty() {
-            return Ok(false);
-        }
-        if self.store.txs.seqsigwit_loc.count() > 0 {
-            return self.legacy_secret_matches_stem(first, payloads);
-        }
-        self.legacy_secret_matches_txid(first, payloads)
-    }
-
-    fn legacy_secret_matches_stem(
-        &self,
-        first: Fk,
-        payloads: &[Vec<u8>],
-    ) -> Result<bool, QueryError> {
-        let secret = self.store.txs.store_secret();
-        let first_id = first.get().ok_or(StoreError::InvalidFk)?;
-        let mut was_secret = None;
-        for (slot, raw) in payloads.iter().enumerate() {
-            let fk = Fk(first_id + slot as u64);
-            let stem = self.store.txs.seqsigwit_inputs_from_stem(fk)?;
-            let clear = self.try_decode_legacy_row(fk, raw, None)?;
-            let hidden = self.try_decode_legacy_row(fk, raw, Some(secret))?;
-            // Empty script and witness match both readings. That row does
-            // not choose the encoding.
-            let row_secret = match (
-                clear
-                    .as_ref()
-                    .is_some_and(|rows| seqsigwit_material_eq(rows, &stem)),
-                hidden
-                    .as_ref()
-                    .is_some_and(|rows| seqsigwit_material_eq(rows, &stem)),
-            ) {
-                (false, true) => Some(true),
-                (true, false) => Some(false),
-                (true, true) => None,
-                (false, false) => return Err(StoreError::Corrupt("seqsigwit window miss")),
-            };
-            let Some(row_secret) = row_secret else {
-                continue;
-            };
-            if was_secret.is_some_and(|prev| prev != row_secret) {
-                return Err(StoreError::Corrupt("seqsigwit window miss"));
-            }
-            was_secret = Some(row_secret);
-        }
-        Ok(was_secret.unwrap_or(false))
-    }
-
-    /// The coinbase script is part of the txid. Witness bytes are not, so a
-    /// witness-only input matches both readings and does not decide.
-    fn legacy_secret_matches_txid(
-        &self,
-        first: Fk,
-        payloads: &[Vec<u8>],
-    ) -> Result<bool, QueryError> {
-        let secret = self.store.txs.store_secret();
-        let clear = self.try_decode_legacy_row(first, &payloads[0], None)?;
-        let hidden = self.try_decode_legacy_row(first, &payloads[0], Some(secret))?;
-        let clear_ok = match &clear {
-            Some(rows) => self.legacy_rows_match_txid(first, rows)?,
-            None => false,
-        };
-        let hidden_ok = match &hidden {
-            Some(rows) => self.legacy_rows_match_txid(first, rows)?,
-            None => false,
-        };
-        match (clear_ok, hidden_ok) {
-            (true, false) => Ok(false),
-            (false, true) => Ok(true),
-            (true, true) => match (&clear, &hidden) {
-                (Some(left), Some(right)) if seqsigwit_material_eq(left, right) => Ok(false),
-                _ => Err(StoreError::Corrupt("seqsigwit window miss")),
-            },
-            (false, false) => Err(StoreError::Corrupt("seqsigwit window miss")),
-        }
-    }
-
-    fn legacy_rows_match_txid(&self, fk: Fk, rows: &[InputRecord]) -> Result<bool, QueryError> {
-        let (rec, outputs) = self.store.get_tx_meta_and_outputs(fk)?;
-        let stored = rec.txid;
-        let mut inputs = rows.to_vec();
-        self.store.txs.stamp_seqsigwit_prevouts(fk, &mut inputs)?;
-        let mut cache = U64Map::default();
-        self.fill_input_prev_txids_cached(&mut inputs, &mut cache)?;
-        let wire = Self::transaction_from_class_a(rec, outputs, inputs);
-        Ok(wire.compute_txid().to_byte_array() == stored)
-    }
-
-    fn try_decode_legacy_row(
-        &self,
-        fk: Fk,
-        raw: &[u8],
-        secret: Option<&rbitcoin_store::StoreSecret>,
-    ) -> Result<Option<Vec<InputRecord>>, QueryError> {
-        let tx = self.store.txs.get(fk)?;
-        match rbitcoin_store::decode_seqsigwit_secret(raw, tx.input_count, secret) {
-            Ok(rows) => Ok(Some(rows)),
-            Err(StoreError::Corrupt(_)) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    fn decode_legacy_row(
-        &self,
-        fk: Fk,
-        raw: &[u8],
-        secret: Option<&rbitcoin_store::StoreSecret>,
-    ) -> Result<Vec<InputRecord>, QueryError> {
-        self.try_decode_legacy_row(fk, raw, secret)?
-            .ok_or(StoreError::Corrupt("seqsigwit window miss"))
-    }
-
-    fn reencode_legacy_payloads(
-        &self,
-        first: Fk,
-        payloads: &[Vec<u8>],
-        was_secret: bool,
-    ) -> Result<Vec<Vec<u8>>, QueryError> {
-        let secret = self.store.txs.store_secret();
-        let decode_secret = was_secret.then_some(secret);
-        let first_id = first.get().ok_or(StoreError::InvalidFk)?;
-        let mut encoded = Vec::with_capacity(payloads.len());
-        for (slot, raw) in payloads.iter().enumerate() {
-            let fk = Fk(first_id + slot as u64);
-            let clear = self.decode_legacy_row(fk, raw, decode_secret)?;
-            let mut enc = Vec::new();
-            rbitcoin_store::encode_seqsigwit_with_secret(&clear, &mut enc, Some(secret));
-            encoded.push(enc);
-        }
-        Ok(encoded)
-    }
-
-    fn sync_store_dir(&self) -> Result<(), QueryError> {
-        let path = self.store.path();
-        rbitcoin_store::file::fsync_parent_dir(path).map_err(|e| StoreError::io(path, e))
     }
 
     fn load_seqsigwit_pins(&self) -> Result<(), QueryError> {

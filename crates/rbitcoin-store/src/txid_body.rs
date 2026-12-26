@@ -1,6 +1,6 @@
 //! Dense **create_fk-ordered** txid sidefile (`txid.body`).
 //!
-//! Layout (schema 13+):
+//! Layout:
 //! ```text
 //! offset 0..32   — 32-byte file header (standard 16-byte TableFile header + 16 pad)
 //! offset 32+i*32 — txid for create_fk = i+1

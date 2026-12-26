@@ -87,8 +87,6 @@ pub mod scripthash_materialize;
 #[doc(hidden)]
 pub mod scripthash_mphf;
 #[doc(hidden)]
-pub mod scripthash_overflow;
-#[doc(hidden)]
 pub mod scripthash_pages;
 #[doc(hidden)]
 pub mod scripthash_slabs;
@@ -110,7 +108,6 @@ pub mod spend_delta;
 #[doc(hidden)]
 pub mod spend_durable;
 #[doc(hidden)]
-pub mod spend_pages_v29;
 #[doc(hidden)]
 pub mod spender_table;
 #[doc(hidden)]
@@ -136,9 +133,6 @@ pub mod txstat;
 pub mod uring_session;
 #[doc(hidden)]
 pub mod var_table;
-#[cfg(feature = "write-probe")]
-#[doc(hidden)]
-pub mod write_probe;
 
 pub use crate::array_table::ClassCWrite;
 #[cfg(debug_assertions)]

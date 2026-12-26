@@ -1,7 +1,7 @@
 # Wallets
 
 Which open-source wallets can use this node, and the setting each one
-expects. Lightning implementations are [`lightning.md`](./lightning.md).
+expects.
 Listener behavior, DoS limits, and the mempool.space nginx recipe stay in
 [`operator/interfaces.md`](./operator/interfaces.md). Method lists stay in
 [`COMPAT.md`](../COMPAT.md) and [`rpc.md`](./rpc.md).
@@ -19,8 +19,7 @@ permanent non-goal.
 Address history needs `--sh-index`. Without it, Electrum scripthash
 methods return `scripthash index disabled` and Esplora `/address` and
 `/scripthash` return HTTP 503 with that phrase. Txid, block, header,
-broadcast, and fee calls work with the index off. Lightning channel
-watches use those, so they are documented in [`lightning.md`](./lightning.md).
+broadcast, and fee calls work with the index off.
 
 Electrum is plain TCP (`--electrum-listen`). TLS terminates at a reverse
 proxy ([`operator/interfaces.md`](./operator/interfaces.md)). With
@@ -78,13 +77,12 @@ printf '__cookie__:%s' "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')" |
 `--rpc-cookie-perms` defaults to `owner` (mode 0600). `group` is what makes
 the 0640 file above acceptable, and it still refuses group write. `all` is
 at most 0644. The check is Unix mode bits; Windows ignores the flag. The
-node never chmods the file. NixOS: `services.rbitcoin.rpc.cookiePerms`.
+node never chmods the file.
 
 The mempool.space group ownership and unix-socket variant are in
 [`operator/interfaces.md`](./operator/interfaces.md#mempoolspace-core_rpc).
 Unix `{datadir}/rpc.sock` (`--rpc`, mode 0600) needs no header.
-`rbitcoin-cli` and the CLN wrapper use that socket.
-[`lightning.md`](./lightning.md) has the LND `rpccookie` lines.
+`rbitcoin-cli` uses that socket.
 
 ## Electrum and Esplora wallets
 
@@ -209,7 +207,7 @@ Wasabi's RPC filter path is above. These are different:
 | Client | What it needs | On this node |
 |--------|---------------|--------------|
 | bitcoinj wallets (Schildbach Bitcoin Wallet, older Mycelium) | P2P v1 and BIP37 bloom filters (`filterload`) | P2P is BIP324 v2, except a `v1@` listener for a local indexer. `filterload` disconnects the peer. |
-| LND Neutrino, Zeus embedded LND in Neutrino mode | BIP157 to a peer | Filters are served with `--block-filter-index`. Neutrino does not speak v2, so it cannot use the public listener. A private `v1@` bind can serve it locally. Detail: [`lightning.md`](./lightning.md#neutrino). |
+| LND Neutrino, Zeus embedded LND in Neutrino mode | BIP157 to a peer | Filters are served with `--block-filter-index`. Neutrino does not speak v2, so it cannot use the public listener. A private `v1@` bind can serve it locally. |
 
 ## Hardware-wallet apps
 
@@ -221,22 +219,17 @@ Neither has an Electrum, Esplora, or Core-RPC-subset setting.
 
 ## Pools
 
-SV2 Job Declarator clients and pools that speak Template Distribution
-over Noise NX use `--sv2-tp-listen`. Setup is
-[`operator/interfaces.md`](./operator/interfaces.md#stratum-v2-template-provider).
-
-Stratum v1 pool software (public-pool, ckpool, Datum) that only polls
-`getblocktemplate` and submits a block can use the template RPC. There
-is no stratum server in the node. Authentication is the [cookie
-file](#tcp-rpc-cookie), not `rpcuser` / `rpcpassword`.
+Blocks are merge-mined with scruple, so pool software that polls
+`getblocktemplate` does not work here. Mining is in
+[`sidechain.md`](./sidechain.md).
 
 ## What is still missing for other wallets
 
 | Gap | Who it blocks | What the change is |
 |-----|---------------|--------------------|
 | Electrum `scriptpubkey.*` (protocol 1.7) | A future Electrum that drops 1.4–1.6, and 1.7-only servers' clients | Hash the provided script and serve the existing scripthash index under the 1.7 response shapes. Then advertise 1.7. |
-| TLS on port 50002 inside the node (**Q-63**) | Phone wallets whose only server field is SSL, when the operator will not run a proxy | A listener. The product today is the reverse proxy. |
-| `getblockchaininfo.softforks` | A client that reads that object and stops | Copy the buried map `getdeploymentinfo` already returns. Current LND does not stop: a missing `softforks` map falls through to `getdeploymentinfo`, and `deployments.taproot` is present. See [`lightning.md`](./lightning.md#bitcoind-with-rpc-polling). |
-| ZMQ | LND's default bitcoind mode, Eclair, Dojo / Ashigaru | A publisher. Out of scope. LND's `rpcpolling` path does not need it ([`lightning.md`](./lightning.md)). Eclair and Dojo also need Core wallet RPC. |
+| TLS on port 50002 inside the node | Phone wallets whose only server field is SSL, when the operator will not run a proxy | A listener. The product today is the reverse proxy. |
+| `getblockchaininfo.softforks` | A client that reads that object and stops | Copy the buried map `getdeploymentinfo` already returns. Current LND does not stop: a missing `softforks` map falls through to `getdeploymentinfo`, and `deployments.taproot` is present. |
+| ZMQ | LND's default bitcoind mode, Eclair, Dojo / Ashigaru | A publisher. Out of scope. LND's `rpcpolling` path does not need it. Eclair and Dojo also need Core wallet RPC. |
 | Core wallet RPC | The Core-wallet table above, plus Eclair | Out of scope. |
 | Blockbook WebSocket | Trezor Suite | A new API. |

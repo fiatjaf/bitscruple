@@ -4,9 +4,6 @@ How production Rust in this tree should read. Principles 7–9
 ([`CONTRIBUTING.md`](../CONTRIBUTING.md)) still own comments, tests, and
 RAM/CPU. This file owns **control flow, types, naming, and composition**.
 
-Named extracts that applied these rules: [`quality.md`](./quality.md) **Q-61**
-(Completed). Residual god-file peels: **R-10**.
-
 Confirm stage IO, leftover union, and store roles stay in
 [`invariants.md`](./invariants.md) / [`concurrency.md`](./concurrency.md) —
 do not restate them here.
@@ -45,8 +42,7 @@ do not restate them here.
 
 8. **Do not split to beat `wc -l`.** Bitcoin script's opcode `match`,
    io_uring machines, and MPHF construction stay dense on purpose. A peel
-   needs a **named seam** (two stages, two protocols, two roles) — see
-   **R-10**.
+   needs a **named seam** (two stages, two protocols, two roles).
 
 9. **One path.** A change that replaces a behavior deletes the old branch
    in the same change. Do not leave the old way behind a flag, a
@@ -66,8 +62,8 @@ do not restate them here.
 
 ## Extract under tests
 
-Behavior-preserving moves still follow Red → Green → Refactor
-([`how-we-plan.md`](./how-we-plan.md)). This is a **move**, not a second
+Behavior-preserving moves still follow Red → Green → Refactor: a
+failing test first, then the change, then the cleanup. This is a **move**, not a second
 implementation:
 
 1. Find the existing production implementations and every caller.
@@ -92,7 +88,7 @@ CI is `cargo clippy --workspace --all-targets -- -D warnings`.
 each crate root (`lib.rs`, and `rbitcoin-cli`'s `main.rs`). A new `unsafe`
 block in those libraries fails the build. Integration tests are separate
 crates and are not covered. Store, net, consensus, primitives, node, query,
-ibd, and sv2 stay open: they call FFI.
+and ibd stay open: they call FFI.
 
 `unsafe_op_in_unsafe_fn` is workspace deny. An `unsafe fn` wraps each
 unsafe operation in its own block. The four `loc_simd` helpers are a
@@ -104,70 +100,24 @@ contract is the function's `# Safety` section.
 positive is a site `#[allow(clippy::undocumented_unsafe_blocks)]` with a
 one-line reason. Do not allow it crate-wide.
 
-Bare production `.unwrap()` / `.unwrap_err()` are frozen per file in
-[`lint/unwrap-baseline.txt`](../lint/unwrap-baseline.txt).
-`./scripts/unwrap-ratchet.sh` fails when a file grows, when a new file
-gains one, and when a cleanup leaves the old count in place. Each call
-counts as one. The count skips `#[cfg(test)]` items, `tests/`,
-`rbitcoin-test`, and `rbitcoin-bench`. A `.lock()` / `.read()` /
-`.write()` / `try_into()` receiver is skipped, including a turbofish
-and a call broken onto the previous line. A later method on that value
-still counts. `.expect(reason)` is not counted.
+Production code avoids bare `.unwrap()` / `.unwrap_err()`. Write
+`.expect(reason)` or return the error.
 
-A production `0x` literal is frozen only when a name already holds its
-value: an integer `const NAME: <int> = 0x...;` somewhere in production
-code. [`lint/hex-baseline.txt`](../lint/hex-baseline.txt) is the per-file
-count of those uses, and `./scripts/hex-ratchet.sh` fails, naming the
-constant, when a file grows, when a new file gains one, and when a cleanup
-leaves the old count in place. Write the name instead. Widen its visibility
-when another crate needs it, or move it to a crate both reach (often
-`rbitcoin-primitives`) when the using crate cannot depend on the defining one. A hex literal no constant names is
-fine: hex is how Bitcoin writes bits, masks, and wire bytes, so do not
-respell one as `u8::MAX` or decimal to dodge a count. Byte-wide values do
-not count, because an opcode, a DER sign bit, a pubkey prefix, and a hash
-byte share them. A new opcode byte still belongs in `script_opcode.rs`,
-and a reviewer asks for `OP_*` where a walk compares an opcode. Whole-byte
-all-ones masks do not count (`u32::MAX` names them), and neither does a
-named `const` or `static` definition (a `const _` assertion counts as a use). The skip list matches the unwrap ratchet.
+When an integer `const` already names a value, write the name, not the `0x`
+literal. A new opcode byte belongs in `script_opcode.rs`.
 
-Raw store and mempool page writes are frozen per file and per token in
-[`lint/page-write-baseline.txt`](../lint/page-write-baseline.txt).
-`./scripts/page-write-ratchet.sh` fails when a token grows, when a file
-gains one, and when a cleanup leaves the old count in place. The tokens
-are `pwrite`, `pwrite_batch`, `pwrite_exact`, `handle_pwrite_all`,
-`set_len`, `set_file_len`, `truncate`, `fs::write`, `WriteOp`, an io_uring
-`opcode::Write`, its Windows twin `WriteFile`, `seek_write`, `win_set_eof`,
-`std::io::Write::write` of borrowed bytes (`.write(&bytes)`), and any mention of `FileExt` (its import or a
-path-qualified call), since its method `write_at` shares the door's name.
-A method-form call names no trait, so in a file that mentions `FileExt`
-each `write_at` and `write_all_at` call also counts as `FileExt_write`,
-door calls included. A second raw write after the import still moves
-the baseline.
-`write_all` counts in both crates: the store's frozen sites write a
-whole new file or a temp, or replay a synced ahead image at open. `write_at`,
-`write_at_pwrite`, `write_uncommitted`, `pwrite_all`, `persist_hwm`,
-`persist_logical_len`, and `write_trailer` are the `TableFile` write
-door: they go through the armed-page check and are not
-counted. `handle_pwrite_all` does not match inside `pwrite_all`.
-The scan is `crates/rbitcoin-store/src` and `crates/rbitcoin-mempool/src`,
-with the same `#[cfg(test)]` skip as the unwrap ratchet. A new write of
-a live page that already holds committed bytes goes through `page_guard`.
-The calls that still bypass the door are the baseline. `page_guard`
-(image restore) is the protocol bypass on that list. A baseline edit belongs in the commit
-that adds or removes the call.
+Store and mempool pages are written through the `TableFile` write door
+(`write_at`, `write_at_pwrite`, `write_uncommitted`, `pwrite_all`,
+`persist_hwm`, `persist_logical_len`, `write_trailer`), which does the
+armed-page check. A new write of a live page that already holds committed
+bytes goes through `page_guard`.
 
 **Goal:** no `[workspace.lints.clippy]` `= "allow"`.
 A lint that is wrong for one item is `#[allow(clippy::lint)]` on **that
 item**, with a one-line reason (Core-faithful opcode loop, wire layout,
 dispatch bag, `result_large_err` on a public error enum, …). Do not add a
-new workspace or crate-wide allow. Do not peel **R-10**, flatten an
+new workspace or crate-wide allow. Do not flatten an
 io_uring machine, or split `interpreter.rs` to silence a lint.
-
-`cargo-mutants` excludes `replace && with ||` and `replace || with &&`
-globally ([`.cargo/mutants.toml`](../.cargo/mutants.toml)), so write normal
-`&&` / `||` expressions and let `collapsible_if` and `if_same_then_else`
-enforce idiomatic control flow instead of splitting `if`s to appease
-mutation testing.
 
 Complexity still drops because the types got better, not because clippy
 denied a Core-faithful loop. That is a **site** allow on that function, not
@@ -178,15 +128,13 @@ tree is linted like `src/`. Suite visibility and test-hook gating:
 [`CONTRIBUTING.md`](../CONTRIBUTING.md) principle 11.
 
 `cognitive_complexity` is workspace `warn` (nursery opt-in). A leftover
-Core-faithful loop or dense surface test is a **site** allow — do not peel
-**R-10**, flatten io_uring, or split `interpreter.rs` to silence it. Do
-not turn ast-grep into a second clippy ([`quality.md`](./quality.md) Won't-fix).
+Core-faithful loop or dense surface test is a **site** allow — do not
+flatten io_uring or split `interpreter.rs` to silence it.
 
 ---
 
 ## What this file is not
 
-- Not a second quality backlog (that is [`quality.md`](./quality.md); **Q-61** is Completed).
 - Not confirm stage IO (that is [`invariants.md`](./invariants.md)).
 - Not a license to flatten uring, `idx_body_pipeline`, or the IBD confirm
   OS pipeline.

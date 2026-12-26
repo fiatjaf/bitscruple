@@ -518,7 +518,7 @@ impl TxGraph {
         }
     }
 
-    /// Set a live entry's sigop cost (post-migrate recompute) and re-rank its
+    /// Set a live entry's sigop cost and re-rank its
     /// cluster on the new adjusted weight.
     pub fn set_sigop_cost(&mut self, txid: &Txid, cost: u64) {
         if let Some(e) = self.entries.get_mut(txid) {

@@ -8,20 +8,10 @@
 | `block_866342/raw.zst` | Floresta `crates/floresta-chain/testdata/block_866342/raw.zst` (mainnet height 866342, hash `000000000000000000014ce9ba7c6760053c3c82ce6ab43d60afb101d3c8f1f1`) | MIT OR Apache-2.0 |
 | `block_866342/spent_utxos.zst` | Same Floresta pack: JSON array of `{txout, is_coinbase, creation_height, creation_time}` in non-coinbase input order | MIT OR Apache-2.0 |
 
-Core JSON under `src/test/data/` (`script_tests.json`, `tx_valid.json`,
-`tx_invalid.json`, `sighash.json`, `bip341_wallet_vectors.json`, …) is
-**not** checked in here. Each `cargo test` run hard-links or copies named
-files from Bitcoin Core master **`f9e4b897`**, after v32.1
-(`f9e4b8970709b737abc50bbc73911fab40bd4cc1`) at
-`third_party/bitcoin/src/test/data/` into `$CARGO_TARGET_DIR/core-data/`.
-
-```bash
-./scripts/core-functional/init-submodule.sh   # also invoked by cargo test / coverage.sh if missing
-./scripts/core-functional/sync-core-fixtures.sh --check   # submodule present; no copies here
-```
-
-Do **not** curl from `master` and do **not** add rows to those JSON files —
-add a rust unit instead.
+`core/` holds five files of Bitcoin Core's `src/test/data/` at master
+`f9e4b8970709b737abc50bbc73911fab40bd4cc1` (after v32.1), unchanged, under
+Core's MIT license (`core/COPYING`). Do not add rows to them: add a rust unit,
+or a row in `script_corpus/`.
 
 ## Harness
 

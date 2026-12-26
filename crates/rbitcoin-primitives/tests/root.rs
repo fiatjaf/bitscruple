@@ -52,44 +52,10 @@ fn table_kind_roundtrip() {
 }
 
 #[test]
-fn schema_file_openable_is_22_through_current() {
-    assert!(!schema_file_openable(21));
-    assert!(!schema_file_openable(13));
-    assert!(schema_file_openable(22));
-    assert!(schema_file_openable(SCHEMA_VERSION));
-    assert!(!schema_file_openable(SCHEMA_VERSION + 1));
-    eprintln!(
-        "schema_file_openable false below 22 (21={} 13={}) true from 22 through current {} (22={} current={})",
-        schema_file_openable(21),
-        schema_file_openable(13),
-        SCHEMA_VERSION,
-        schema_file_openable(22),
-        schema_file_openable(SCHEMA_VERSION)
-    );
-}
-
-#[test]
 fn constants_stable() {
     assert_eq!(STORE_MAGIC, *b"RBT1");
     assert_eq!(SCHEMA_VERSION, 31);
     assert!(!VERSION.is_empty());
-    assert!(schema_file_openable(26));
-    assert!(schema_file_openable(25));
-    assert!(schema_file_openable(24));
-    assert!(schema_file_openable(23));
-    assert!(schema_file_openable(22));
-    assert!(!schema_file_openable(21));
-    assert!(!schema_file_openable(20));
-    assert!(!schema_file_openable(16));
-    assert!(!schema_file_openable(13));
-    assert!(!schema_file_openable(12));
-    assert!(schema_file_openable(27));
-    assert!(schema_file_openable(28));
-    assert!(schema_file_openable(29));
-    assert!(schema_file_openable(30));
-    assert!(schema_file_openable(31));
-    assert!(!schema_file_openable(32));
-    assert!(!schema_file_openable(0));
 }
 
 #[test]

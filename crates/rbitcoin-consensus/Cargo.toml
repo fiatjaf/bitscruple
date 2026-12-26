@@ -16,10 +16,8 @@ doctest = false
 # The suite links the assembler (`core_script`). Product crates depend on
 # this package with `default-features = false`, so a node build leaves it off.
 default = ["corpus"]
-# Lets script-oracle call the Core script assembler. Off for the node.
+# The Core script assembler. Off for the node.
 corpus = ["dep:serde_json"]
-# Nightly cargo-mutants only. Off for the node build.
-mutants = []
 # Test-only tx/block/script builders (`testutil` module). Kept off in release builds.
 testutil = []
 
@@ -43,16 +41,6 @@ ruzstd = "0.9"
 name = "suite"
 path = "tests/suite.rs"
 required-features = ["corpus"]
-
-[[test]]
-name = "model"
-path = "tests/model/main.rs"
-
-[target.'cfg(loom)'.dependencies]
-loom = "0.7.3"
-
-[target.'cfg(shuttle)'.dependencies]
-shuttle = "0.9.10"
 
 [lints]
 workspace = true

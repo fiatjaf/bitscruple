@@ -3910,18 +3910,6 @@ impl ChainHub {
         crate::tip_accept::run_on_tip_accept(|| self.accept_incoming(Arc::new(block), false, false))
     }
 
-    /// SV2 solution submit. Connect runs on `tip-accept`; the caller awaits.
-    pub async fn accept_block_async(
-        self: &std::sync::Arc<Self>,
-        block: Block,
-    ) -> Result<AcceptOutcome, NetError> {
-        let hub = std::sync::Arc::clone(self);
-        crate::tip_accept::run_on_tip_accept_async(move || {
-            hub.accept_incoming(std::sync::Arc::new(block), false, false)
-        })
-        .await
-    }
-
     #[doc(hidden)]
     pub fn accept_block_inner(&self, block: Arc<Block>) -> Result<AcceptOutcome, NetError> {
         self.accept_incoming(block, false, false)

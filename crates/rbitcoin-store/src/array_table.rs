@@ -573,8 +573,7 @@ impl Drop for SeqOdd {
     }
 }
 
-/// Order is the Class C paragraph of `docs/concurrency.md`. Loom 0.7 does
-/// not order `SeqCst` accesses; the two `SeqCst` fences do.
+/// Order is the Class C paragraph of `docs/concurrency.md`.
 pub(crate) fn seq_begin(seq: &AtomicU64, flushing: &AtomicBool) -> Result<SeqOdd, StoreError> {
     if flushing.load(Ordering::SeqCst) {
         return Err(StoreError::Rejected("class C store during flush"));
@@ -916,10 +915,6 @@ impl ArrayTable {
         if index >= len {
             return Ok((0, len));
         }
-        // Loom branches before the load. `pread` is not a loom access, so the
-        // model yields after `len` has covered `index` and before the read.
-        #[cfg(loom)]
-        loom::thread::yield_now();
         let mut buf = [0u8; 8];
         let value = match self.file.read_at(Self::offset(index), &mut buf) {
             Ok(()) => Some(u64::from_le_bytes(buf)),
@@ -1173,10 +1168,6 @@ impl ArrayTable {
         }
         self.file.set_logical_len(end)?;
         self.len.store(new_len, Ordering::Release);
-        // Loom branches before the store. The pwrite is not a loom access,
-        // so the model yields once `len` covers the new slots.
-        #[cfg(loom)]
-        loom::thread::yield_now();
         Ok(())
     }
 
@@ -1280,13 +1271,6 @@ impl ArrayTable {
         }
         let n = self.len.load(Ordering::Relaxed);
         n.saturating_mul(if self.byte_body { 1 } else { ELEM })
-    }
-
-    /// Slot a flush would copy. Not a sequence-counter read: the flush model
-    /// records this at [`FlushStep::Write`] without waiting out an odd section.
-    #[doc(hidden)]
-    pub fn live_slot(&self, index: u64) -> u64 {
-        self.slots.slots(Ordering::Acquire)[index as usize].load(Ordering::Relaxed)
     }
 
     /// Write one live slot without the sequence counter. Flush tests use this

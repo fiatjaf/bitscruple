@@ -46,12 +46,11 @@ fn packed_roundtrip_serialize_equals_admitted_raw() {
         script_hash: Some(sh),
         create_fk: Some(Fk(42)),
     }];
-    let packed =
-        encode_packed_live(&tx, &txid, &wtxid, 123, 400, Some(80), 1_700_000_123, &aux).unwrap();
+    let packed = encode_packed_live(&tx, &txid, &wtxid, 123, 400, 80, 1_700_000_123, &aux).unwrap();
     let got = decode_packed_live(&packed).unwrap();
     assert_eq!(got.fee_sat, 123);
     assert_eq!(got.weight, 400);
-    assert_eq!(got.sigop_cost, Some(80));
+    assert_eq!(got.sigop_cost, 80);
     assert_eq!(got.accept_secs, 1_700_000_123);
     assert_eq!(got.txid, txid);
     assert_eq!(got.wtxid, wtxid);
@@ -68,16 +67,14 @@ fn packed_roundtrip_serialize_equals_admitted_raw() {
 
 /// Vin flag bits and a script or witness that ends the record. Encode and
 /// decode share the constants, so a reopen of a tx this process wrote
-/// still round-trips if a bit number changes. The byte is the schema an
-/// older mempool file uses.
+/// still round-trips if a bit number changes.
 #[test]
 fn packed_vin_flags_and_exact_tail_roundtrip() {
     let mut bare = sample_tx(false);
     bare.input[0].witness = Witness::new();
     let txid = bare.compute_txid();
     let wtxid = bare.compute_wtxid();
-    let packed =
-        encode_packed_live(&bare, &txid, &wtxid, 1, 400, Some(1), 1_700_000_000, &[]).unwrap();
+    let packed = encode_packed_live(&bare, &txid, &wtxid, 1, 400, 1, 1_700_000_000, &[]).unwrap();
     // SEQ_FINAL | EMPTY_SCRIPT | EMPTY_WITNESS, no aux. The witness/script
     // tails are absent, so this pins the three flag bits an operator reload reads.
     assert_eq!(
@@ -92,8 +89,7 @@ fn packed_vin_flags_and_exact_tail_roundtrip() {
     bare.input[0].sequence = Sequence::ZERO;
     let txid = bare.compute_txid();
     let wtxid = bare.compute_wtxid();
-    let packed =
-        encode_packed_live(&bare, &txid, &wtxid, 1, 400, Some(1), 1_700_000_000, &[]).unwrap();
+    let packed = encode_packed_live(&bare, &txid, &wtxid, 1, 400, 1, 1_700_000_000, &[]).unwrap();
     // Non-empty script, empty witness, non-final sequence: only EMPTY_WITNESS.
     assert_eq!(
         packed[VIN0_FLAGS], 0b0000_0100,
@@ -141,7 +137,7 @@ fn encode_tail(script: bool, witness: bool) -> Vec<u8> {
         tx.input[0].witness = w;
     }
     let (txid, wtxid) = (tx.compute_txid(), tx.compute_wtxid());
-    encode_packed_live(&tx, &txid, &wtxid, 1, 400, Some(1), 1_700_000_000, &[]).unwrap()
+    encode_packed_live(&tx, &txid, &wtxid, 1, 400, 1, 1_700_000_000, &[]).unwrap()
 }
 
 /// An input or output count is checked against the bytes left before it
@@ -152,7 +148,7 @@ fn encode_tail(script: bool, witness: bool) -> Vec<u8> {
 fn packed_live_counts_must_fit_the_bytes_left() {
     let tx = sample_tx(false);
     let (txid, wtxid) = (tx.compute_txid(), tx.compute_wtxid());
-    let seed = encode_packed_live(&tx, &txid, &wtxid, 1, 400, Some(1), 1_700_000_000, &[]).unwrap();
+    let seed = encode_packed_live(&tx, &txid, &wtxid, 1, 400, 1, 1_700_000_000, &[]).unwrap();
     let with_counts = |n_in: u64, n_out: u64, vins: usize, tail: usize| {
         let mut buf = seed[..104].to_vec();
         write_compact_size(&mut buf, n_in);
@@ -177,83 +173,26 @@ fn packed_live_counts_must_fit_the_bytes_left() {
 }
 
 #[test]
-fn unknown_sigops_and_older_schema_records_decode() {
-    let tx = sample_tx(false);
-    let (txid, wtxid) = (tx.compute_txid(), tx.compute_wtxid());
-    let v4 = encode_packed_live(&tx, &txid, &wtxid, 7, 400, None, 1_700_000_000, &[]).unwrap();
-    assert_eq!(decode_packed_live(&v4).unwrap().sigop_cost, None);
-    // A torn 8-byte write-back over 0xFF.. overestimates; any cost no block
-    // can hold reads as unknown so the open-time pass recomputes it.
-    for (stored, want) in [(80_000, Some(80_000)), (80_001, None)] {
-        let rec = encode_packed_live(&tx, &txid, &wtxid, 7, 400, Some(stored), 1_700_000_000, &[])
-            .unwrap();
-        assert_eq!(decode_packed_live(&rec).unwrap().sigop_cost, want);
-    }
-    let mut v3 = v4.clone();
-    v3.drain(ACCEPT_SECS_OFF..ACCEPT_SECS_OFF + 8);
-    let got = decode_packed_live_v3(&v3).unwrap();
-    assert_eq!((got.fee_sat, got.weight, got.sigop_cost), (7, 400, None));
-    assert_eq!(got.accept_secs, 0, "schema 3 has no accept time");
-    assert_eq!(got.txid, txid);
-    assert_eq!(serialize(&got.tx), serialize(&tx));
-    let mut v2 = v3.clone();
-    v2.drain(SIGOP_COST_OFF..SIGOP_COST_OFF + 8);
-    let got = decode_packed_live_v2(&v2).unwrap();
-    assert_eq!((got.fee_sat, got.weight, got.sigop_cost), (7, 400, None));
-    assert_eq!(got.txid, txid);
-    assert_eq!(serialize(&got.tx), serialize(&tx));
-    // Fixed prefix is 104 B (schema 4) / 96 B (schema 3) / 88 B (schema 2):
-    // one byte short fails the length guard; exactly the prefix reaches the
-    // input count.
-    for (buf, min, decode) in [
-        (&v4, 104, decode_packed_live as fn(&[u8]) -> _),
-        (&v3, 96, decode_packed_live_v3),
-        (&v2, 88, decode_packed_live_v2),
-    ] {
-        assert!(matches!(
-            decode(&buf[..min - 1]),
-            Err(MempoolError::Corrupt("packed live short"))
-        ));
-        assert!(matches!(
-            decode(&buf[..min]),
-            Err(MempoolError::Corrupt("compact size empty"))
-        ));
-    }
-}
-
-#[test]
 fn decode_packed_prefix_keeps_fee_and_rejects_short() {
     let tx = sample_tx(false);
     let (txid, wtxid) = (tx.compute_txid(), tx.compute_wtxid());
-    let packed =
-        encode_packed_live(&tx, &txid, &wtxid, 99, 401, Some(3), 1_700_000_111, &[]).unwrap();
-    let got = decode_packed(&packed, true, true).unwrap();
+    let packed = encode_packed_live(&tx, &txid, &wtxid, 99, 401, 3, 1_700_000_111, &[]).unwrap();
+    let got = decode_packed_live(&packed).unwrap();
     assert_eq!(got.fee_sat, 99);
     assert_eq!(got.weight, 401);
-    assert_eq!(got.sigop_cost, Some(3));
+    assert_eq!(got.sigop_cost, 3);
     assert_eq!(got.accept_secs, 1_700_000_111);
     assert_eq!(got.txid, txid);
     assert_eq!(got.wtxid, wtxid);
     assert_eq!(serialize(&got.tx), serialize(&tx));
-    let mut v3 = packed.clone();
-    v3.drain(ACCEPT_SECS_OFF..ACCEPT_SECS_OFF + 8);
-    let got = decode_packed(&v3, true, false).unwrap();
-    assert_eq!(got.fee_sat, 99);
-    assert_eq!(got.weight, 401);
-    assert_eq!(got.sigop_cost, Some(3));
-    assert_eq!(got.accept_secs, 0);
-    assert_eq!(got.txid, txid);
-    let mut v2 = v3;
-    v2.drain(SIGOP_COST_OFF..SIGOP_COST_OFF + 8);
-    let got = decode_packed(&v2, false, false).unwrap();
-    assert_eq!(got.fee_sat, 99);
-    assert_eq!(got.weight, 401);
-    assert_eq!(got.sigop_cost, None);
-    assert_eq!(got.txid, txid);
-    assert!(matches!(
-        decode_packed(&packed[..16], true, true),
-        Err(MempoolError::Corrupt("packed live short"))
-    ));
+    // The fixed prefix is 104 bytes: one short fails the length guard, and
+    // exactly the prefix reaches the input count.
+    for (len, want) in [(103, "packed live short"), (104, "compact size empty")] {
+        assert!(matches!(
+            decode_packed_live(&packed[..len]),
+            Err(MempoolError::Corrupt(m)) if m == want
+        ));
+    }
 }
 
 #[test]

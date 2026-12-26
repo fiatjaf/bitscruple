@@ -11077,8 +11077,7 @@ pub async fn drain_pending_once(
                 }
                 // Invalid body: reject the block, keep the peer. BIP-152
                 // high-bandwidth can deliver PoW-valid-but-invalid blocks
-                // from honest Core peers that have not validated yet
-                // (docs/external_findings/001-disconnect-on-invalid-block.md).
+                // from honest Core peers that have not validated yet.
                 Err(e) if net_error_is_store_not_found(&e) => {
                     rbitcoin_log::warn!(
                         "p2p: accept dropped {} (store not found — keep session): {e}",

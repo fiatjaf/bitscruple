@@ -97,8 +97,8 @@ pub fn tx_head_rebuild_workers_for_free_ram(cpus: usize, free_bytes: u64) -> usi
 ///
 /// On-disk `txout.body` (schema **17**): thin LAYOUT17 meta then outputs (no spender).
 /// Identity lives in [`crate::txid_body::TxidBody`]. `txid` is filled in-memory
-/// from the sidefile (or caller) after decode. Body meta stores version,
-/// locktime, and leftover schema-24 `n_in` only.
+/// from the sidefile (or caller) after decode. Body meta stores version and
+/// locktime only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TxRecord {
     pub txid: [u8; 32],
@@ -109,7 +109,7 @@ pub struct TxRecord {
 }
 
 impl TxRecord {
-    /// Upper bound for buffer estimates (schema-15 16 B; v17 typical is 3).
+    /// Upper bound for buffer estimates (1 B is typical).
     pub const BODY_META_LEN: usize = 4 + 4 + 4 + 4;
     /// Full in-memory encode size (txid + body meta); used for estimates only.
     pub const ENCODED_LEN: usize = 32 + Self::BODY_META_LEN;
@@ -121,7 +121,7 @@ impl TxRecord {
         self.encode_body_meta_into(out);
     }
 
-    /// Encode `txout` body meta (schema 17 thin LAYOUT17).
+    /// Encode `txout` body meta (thin LAYOUT17).
     pub fn encode_body_meta_into(&self, out: &mut Vec<u8>) {
         encode_body_meta_v17(self, out);
     }
@@ -142,14 +142,13 @@ impl TxRecord {
         Ok(rec)
     }
 
-    /// Decode schema-17 thin `txout` meta. Returns `(record, bytes consumed)`.
+    /// Decode thin `txout` meta. Returns `(record, bytes consumed)`.
     pub fn decode_body_meta(buf: &[u8]) -> Result<(Self, usize), StoreError> {
         decode_body_meta_v17(buf)
     }
 }
 
-/// Schema-17 thin `txout` meta flags. Bit 7 must be set so a v1 schema-15
-/// prefix (`01 00 00 00`) cannot decode.
+/// Thin `txout` meta flags. Bit 7 must be set.
 #[doc(hidden)]
 pub const BODY_META_V17_LAYOUT17: u8 = 1 << 7;
 #[doc(hidden)]
@@ -168,7 +167,7 @@ pub const BODY_META_V17_RESERVED: u8 = 0x60;
 pub const BODY_META_V17_VER_MASK: u8 =
     BODY_META_V17_VER_1 | BODY_META_V17_VER_2 | BODY_META_V17_VER_3;
 
-/// Encode schema-17 thin meta. New writes set [`BODY_META_V17_N_IN_TXSTAT`]
+/// Encode thin meta. New writes set [`BODY_META_V17_N_IN_TXSTAT`]
 /// and omit the `input_count` uleb (`n_in` is on `txstat.body`).
 pub fn encode_body_meta_v17(rec: &TxRecord, out: &mut Vec<u8>) {
     let mut flags = BODY_META_V17_LAYOUT17 | BODY_META_V17_N_IN_TXSTAT;
@@ -190,16 +189,15 @@ pub fn encode_body_meta_v17(rec: &TxRecord, out: &mut Vec<u8>) {
     }
 }
 
-/// Decode schema-17 thin meta. Rejects schema-15 16-byte prefixes (no LAYOUT17 bit).
+/// Decode thin meta. Rejects bytes without the LAYOUT17 bit.
 pub fn decode_body_meta_v17(buf: &[u8]) -> Result<(TxRecord, usize), StoreError> {
     if buf.is_empty() {
         return Err(StoreError::Corrupt("short v17 txout meta"));
     }
     let flags = buf[0];
-    if flags & BODY_META_V17_LAYOUT17 == 0 {
-        return Err(StoreError::Corrupt(
-            "legacy txout meta missing LAYOUT17 bit",
-        ));
+    const LAYOUT: u8 = BODY_META_V17_LAYOUT17 | BODY_META_V17_N_IN_TXSTAT;
+    if flags & LAYOUT != LAYOUT {
+        return Err(StoreError::Corrupt("txout meta missing layout bits"));
     }
     if flags & BODY_META_V17_RESERVED != 0 {
         return Err(StoreError::Corrupt("v17 txout meta reserved flags"));
@@ -233,170 +231,16 @@ pub fn decode_body_meta_v17(buf: &[u8]) -> Result<(TxRecord, usize), StoreError>
         off += n;
         v as u32
     };
-    let input_count = if flags & BODY_META_V17_N_IN_TXSTAT != 0 {
-        0
-    } else {
-        let (nin, n1) = read_uleb128(&buf[off..])?;
-        if nin > u64::from(u32::MAX) {
-            return Err(StoreError::Corrupt("v17 input_count overflow"));
-        }
-        off += n1;
-        nin as u32
-    };
     Ok((
         TxRecord {
             txid: [0u8; 32],
             version,
             locktime,
-            input_count,
+            input_count: 0,
             output_count: 0,
         },
         off,
     ))
-}
-
-#[doc(hidden)]
-pub fn edges_from_seqsigwit_payload(
-    raw: &[u8],
-) -> Result<Vec<crate::input::InputEdge>, StoreError> {
-    let mut off = 0usize;
-    let mut edges = Vec::new();
-    while off < raw.len() && raw[off..].iter().any(|&b| b != 0) {
-        let (create_fk, prev_index, used) = InputRecord::decode_prevout_at(&raw[off..])?;
-        off += used;
-        if create_fk.is_null() {
-            edges.push(crate::input::InputEdge::coinbase());
-        } else {
-            edges.push(crate::input::InputEdge {
-                parent: create_fk,
-                vout: prev_index,
-            });
-        }
-    }
-    Ok(edges)
-}
-
-/// How many creates to locate per input-backfill step.
-#[doc(hidden)]
-pub const INPUT_BACKFILL_FKS: u64 = 16_384;
-/// Coalesced `seqsigwit.body` pread. Same bound as [`SCRIPT_HASH_COLLECT_SPAN`].
-#[doc(hidden)]
-pub const INPUT_BACKFILL_SPAN: u64 = SCRIPT_HASH_COLLECT_SPAN;
-
-#[doc(hidden)]
-pub fn backfill_chunk_end(id: u64, n: u64) -> u64 {
-    (id + INPUT_BACKFILL_FKS - 1).min(n)
-}
-
-#[doc(hidden)]
-pub fn backfill_progress_due(end: u64, id: u64) -> bool {
-    end / 1_000_000 != (id - 1) / 1_000_000
-}
-
-#[doc(hidden)]
-pub fn unstamped_tail(n_bodies: u64, have: u64) -> u64 {
-    n_bodies.saturating_sub(have)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-#[doc(hidden)]
-pub enum InputOpenTail {
-    Backfill { from: u64 },
-    Unstamped { n: u64 },
-    Ahead,
-    Ready,
-}
-
-#[doc(hidden)]
-pub fn input_open_tail(input_count: u64, n_bodies: u64, seq_count: u64) -> InputOpenTail {
-    if n_bodies > 0 && seq_count == n_bodies && input_count < n_bodies {
-        InputOpenTail::Backfill {
-            from: input_count + 1,
-        }
-    } else if input_count < n_bodies {
-        InputOpenTail::Unstamped {
-            n: unstamped_tail(n_bodies, input_count),
-        }
-    } else if input_count > n_bodies {
-        InputOpenTail::Ahead
-    } else {
-        InputOpenTail::Ready
-    }
-}
-
-#[doc(hidden)]
-pub type ReadSeqsigwitSpan<'a> =
-    &'a mut dyn FnMut(u64, u64, &mut Vec<u8>) -> Result<(), StoreError>;
-
-#[doc(hidden)]
-pub fn edges_from_seqsigwit_ranges(
-    read: ReadSeqsigwitSpan<'_>,
-    ranges: &[Option<(u64, u64)>],
-    span_max: u64,
-    buf: &mut Vec<u8>,
-) -> Result<Vec<Vec<crate::input::InputEdge>>, StoreError> {
-    let mut out = Vec::with_capacity(ranges.len());
-    let mut i = 0usize;
-    while i < ranges.len() {
-        let Some((start, first_len)) = ranges[i] else {
-            return Err(StoreError::Corrupt(
-                "invariant: seqsigwit range missing during input backfill",
-            ));
-        };
-        let mut end = start.saturating_add(first_len);
-        let mut j = i + 1;
-        if first_len <= span_max {
-            while j < ranges.len() {
-                let Some((off, len)) = ranges[j] else {
-                    return Err(StoreError::Corrupt(
-                        "invariant: seqsigwit range missing during input backfill",
-                    ));
-                };
-                if off != end {
-                    break;
-                }
-                let next = end.saturating_add(len);
-                if next - start > span_max {
-                    break;
-                }
-                end = next;
-                j += 1;
-            }
-        }
-        if j <= i {
-            return Err(StoreError::Corrupt(
-                "invariant: seqsigwit span did not advance",
-            ));
-        }
-        if end > start {
-            read(start, end - start, buf)?;
-        } else {
-            buf.clear();
-        }
-        if buf.len() as u64 != end.saturating_sub(start) {
-            return Err(StoreError::Corrupt(
-                "invariant: seqsigwit span short during input backfill",
-            ));
-        }
-        for slot in &ranges[i..j] {
-            let (off, len) = slot.ok_or(StoreError::Corrupt(
-                "invariant: seqsigwit range missing during input backfill",
-            ))?;
-            let rel = usize::try_from(off - start)
-                .map_err(|_| StoreError::Corrupt("invariant: seqsigwit span offset"))?;
-            let n = usize::try_from(len)
-                .map_err(|_| StoreError::Corrupt("invariant: seqsigwit span length"))?;
-            let at = rel + n;
-            if at > buf.len() {
-                return Err(StoreError::Corrupt(
-                    "invariant: seqsigwit span short during input backfill",
-                ));
-            }
-            out.push(edges_from_seqsigwit_payload(&buf[rel..at])?);
-        }
-        i = j;
-    }
-    Ok(out)
 }
 
 #[doc(hidden)]
@@ -717,13 +561,13 @@ pub struct TxTable {
     pub seqsigwit_loc: crate::delta_loc::DeltaLoc,
     /// Segmented fixed-bits heads + seal-time fuse8.
     pub head: SegmentedTxHead,
-    /// Dense create_fk-ordered txids (schema 13+).
+    /// Dense create_fk-ordered txids.
     pub txids: crate::txid_body::TxidBody,
-    /// Dense create_fk-ordered confirm-time econ (schema 25).
+    /// Dense create_fk-ordered confirm-time econ.
     pub txstat: crate::txstat::TxStat,
     /// Spender → parent edges (`input.loc` / `input.body`).
     pub input: crate::input::Input,
-    /// Datadir secret: keyed head probes + script XOR (schema 12+).
+    /// Datadir secret: keyed head probes + script XOR.
     pub secret: crate::store_secret::StoreSecret,
     /// Unflushed head inserts (write-behind). Readers see published snapshot.
     pub pending_head: pending_head::PendingHeadInserts,
@@ -732,7 +576,7 @@ pub struct TxTable {
     pub prune_seqsigwit_mode: std::sync::atomic::AtomicBool,
     /// `--datadir-hdd`: Class A body stems are one pwrite wave each.
     pub datadir_hdd: std::sync::atomic::AtomicBool,
-    /// Schema-30 spend delta: every spend slot, over the pages folds wrote.
+    /// Spend delta: every spend slot, over the pages folds wrote.
     spend_pages: crate::spend_delta::SpendPageLog,
     /// Held across every Class A sync. One sync at a time, so a sync that
     /// returns 0 because another took the writeback error cannot commit
@@ -824,8 +668,7 @@ fn allocated_past_slack(bodies: &[&VarTable]) -> bool {
 /// Refuse to keep fewer than `committed` creates.
 ///
 /// This binary syncs Class A before a durable Class C row names a create,
-/// so a fit below that row was left by an older binary or by a device that
-/// lost synced writes. Cutting would hand those numbers to later
+/// so a fit below that row was left by a device that lost synced writes. Cutting would hand those numbers to later
 /// transactions under stale spends and postings. Open checks before each
 /// cut that could go below the floor.
 pub(crate) fn refuse_below_committed(count: u64, committed: u64) -> Result<(), StoreError> {
@@ -834,11 +677,10 @@ pub(crate) fn refuse_below_committed(count: u64, committed: u64) -> Result<(), S
     }
     rbitcoin_log::error!(
         "store: Class A ends at create {count} and committed rows name {committed} \
-         (an older binary, or the device lost synced writes)"
+         (the device lost synced writes)"
     );
     Err(StoreError::Corrupt(
-        "Class A ends below a committed create (an older binary, or the device lost synced \
-         writes); wipe the datadir and reindex",
+        "Class A ends below a committed create (the device lost synced writes); wipe the datadir and reindex",
     ))
 }
 
@@ -870,69 +712,6 @@ fn open_or_create_seqsigwit_loc_above(
     }
 }
 
-/// Class A stems a pre-0.10 master build could leave a `.kept` image for.
-const PRE_0_10_CLASS_A_STEMS: [&str; 16] = [
-    "txout.body",
-    "seqsigwit.body",
-    "spent.body",
-    "create.loc",
-    "create.loc.ovf",
-    "create.off",
-    "seqsigwit.loc",
-    "seqsigwit.loc.ovf",
-    "seqsigwit.off",
-    "txid.body",
-    "txstat.body",
-    "txstat.ovf",
-    "txstat.blk",
-    "input.loc",
-    "input.off",
-    "input.body",
-];
-
-/// A datadir a pre-0.10 master build left a Class A tear guard in may hold
-/// the only copy of a page. 0.10 replays it; this binary refuses instead of
-/// reading a zeroed page and calling it a create. The files stay on disk.
-fn refuse_pre_0_10_class_a_images(dir: &Path, seqsigwit_dir: &Path) -> Result<(), StoreError> {
-    for name in ["tear_guard", "tear_guard.plan", "tear_guard.plan.tmp"] {
-        let path = dir.join(name);
-        if path.try_exists().map_err(|e| StoreError::io(&path, e))? {
-            return Err(StoreError::Corrupt(
-                "pre-0.10 Class A tear guard on disk; open this datadir once with 0.10",
-            ));
-        }
-    }
-    for base in [dir, seqsigwit_dir] {
-        for stem in PRE_0_10_CLASS_A_STEMS {
-            let path = base.join(format!("{stem}.kept"));
-            if path.try_exists().map_err(|e| StoreError::io(&path, e))? {
-                return Err(StoreError::Corrupt(
-                    "pre-0.10 Class A image on disk; open this datadir once with 0.10",
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn unlink_leftover_class_a_idx(dir: &Path) -> Result<(), StoreError> {
-    for stem in ["txout", "spent", "seqsigwit"] {
-        let p = dir.join(format!("{stem}.idx"));
-        if p.exists() {
-            if p.is_dir() {
-                std::fs::remove_dir_all(&p).map_err(|e| StoreError::io(&p, e))?;
-            } else {
-                std::fs::remove_file(&p).map_err(|e| StoreError::io(&p, e))?;
-            }
-            rbitcoin_log::warn!(
-                "store: dropping leftover {stem}.idx (schema 22 uses create.loc / seqsigwit.loc)"
-            );
-        }
-    }
-    Ok(())
-}
-
 #[doc(hidden)]
 pub struct ClassASkewStems<'a> {
     pub create_loc: &'a crate::create_loc::CreateLoc,
@@ -951,9 +730,9 @@ pub fn class_a_skew_target_count(
     n_txids: u64,
     n_seqsigwit_loc: u64,
     prune_seqsigwit_mode: bool,
-    short_new_layout_input: Option<u64>,
+    short_input: Option<u64>,
 ) -> Option<u64> {
-    if let Some(n) = short_new_layout_input {
+    if let Some(n) = short_input {
         return Some(n);
     }
     // Count 0 is the finished cut. Min-ing it would drop the chain.
@@ -977,74 +756,6 @@ pub fn stem_min(n_loc: u64, n_txids: u64, n_seqsigwit_loc: u64, prune_seqsigwit_
     } else {
         n_loc.min(n_txids).min(n_seqsigwit_loc)
     }
-}
-
-/// `true` when create `fk` stores its parent edge on `input.body`.
-#[doc(hidden)]
-pub fn create_prevout_on_inputs(stems: &ClassASkewStems<'_>, fk: Fk) -> Result<bool, StoreError> {
-    let Some(Some((off, len))) = stems.seqsigwit_loc.range_batch(&[fk])?.into_iter().next() else {
-        return Ok(false);
-    };
-    if len == 0 {
-        return Ok(false);
-    }
-    let flags = stems.seqsigwit.with_bytes_at(off, 1, |b| Ok(b[0]))?;
-    Ok(flags & input_flags::PREV_ON_INPUTS != 0)
-}
-
-/// A short `input` that already existed, whose next create is new-layout.
-///
-/// Legacy inline prevouts stay out of this floor so open can still backfill
-/// them. A fresh `Input::create` this open is not a power-loss tail.
-#[doc(hidden)]
-pub fn short_new_layout_input(
-    stems: &ClassASkewStems<'_>,
-    n_loc: u64,
-    n_txids: u64,
-    n_seqsigwit_loc: u64,
-    prune_seqsigwit_mode: bool,
-    input_existed: bool,
-) -> Result<Option<u64>, StoreError> {
-    if !input_existed {
-        return Ok(None);
-    }
-    let n_in = stems.input.count();
-    let stem = stem_min(n_loc, n_txids, n_seqsigwit_loc, prune_seqsigwit_mode);
-    if n_in >= stem || stem == 0 {
-        return Ok(None);
-    }
-    let next = Fk(n_in.saturating_add(1));
-    if create_prevout_on_inputs(stems, next)? {
-        Ok(Some(n_in))
-    } else {
-        Ok(None)
-    }
-}
-
-/// Prune mode with a witness loc that does not cover the creates cannot
-/// rebuild a short `input` from `seqsigwit`. The input count is the prefix
-/// that landed.
-#[doc(hidden)]
-pub fn pruned_uncovered_input_floor(
-    stems: &ClassASkewStems<'_>,
-    n_loc: u64,
-    n_txids: u64,
-    n_seqsigwit_loc: u64,
-    prune_seqsigwit_mode: bool,
-    input_existed: bool,
-) -> Option<u64> {
-    if !prune_seqsigwit_mode || !input_existed {
-        return None;
-    }
-    let stem = stem_min(n_loc, n_txids, n_seqsigwit_loc, true);
-    if stem == 0 || n_seqsigwit_loc >= stem {
-        return None;
-    }
-    let n_in = stems.input.count();
-    if n_in >= stem {
-        return None;
-    }
-    Some(n_in)
 }
 
 #[doc(hidden)]
@@ -1172,30 +883,11 @@ pub fn repair_class_a_count_skew(
     // Those cuts were above `named`. Nothing below it is cut.
     let covered = body_headers_cover(&stems, stem, prune_seqsigwit_mode)?;
     refuse_below_committed(covered, committed)?;
-    // The short-input probe reads the witness row past the input count. Run
-    // it only inside the covered prefix, where that row is on disk.
-    let short_input = if stems.input.count() < covered {
-        match pruned_uncovered_input_floor(
-            &stems,
-            n_loc,
-            n_txids,
-            n_seqsigwit_loc,
-            prune_seqsigwit_mode,
-            input_existed,
-        ) {
-            Some(n) => Some(n),
-            None => short_new_layout_input(
-                &stems,
-                n_loc,
-                n_txids,
-                n_seqsigwit_loc,
-                prune_seqsigwit_mode,
-                input_existed,
-            )?,
-        }
-    } else {
-        None
-    };
+    // Nothing rebuilds a short `input`: its count is the prefix that landed.
+    // A fresh `Input::create` this open is not a power-loss tail.
+    let n_input = stems.input.count();
+    let shortest = stem_min(n_loc, n_txids, n_seqsigwit_loc, prune_seqsigwit_mode).min(covered);
+    let short_input = (input_existed && n_input < shortest).then_some(n_input);
     let skewed = class_a_skew_target_count(
         n_loc,
         n_txids,
@@ -1215,7 +907,6 @@ pub fn repair_class_a_count_skew(
     if skewed.is_none() && !ahead {
         return Ok(false);
     }
-    let n_input = stems.input.count();
     rbitcoin_log::warn!(
         "store: Class A count skew loc={n_loc} seqsigwit.loc={n_seqsigwit_loc} \
          txid.body={n_txids} input={n_input} — truncating to {n}"
@@ -1522,60 +1213,23 @@ impl crate::spend_delta::SpentBody for SpentFold<'_> {
     }
 }
 
-/// Open the spend delta.
-///
-/// A `spent.body` written up to its published end was filled by an older
-/// schema's Class A: a schema-30 body is sparse, and before its first
-/// commit no fold has extended it. Such a body becomes the delta's first
-/// generation. `Store` removes the 29
-/// files only after `meta` 30 is durable. A crash before that adopts again at
-/// the next open, which skips a delta that already published. A populated
-/// schema-30 body with no `spent.delta/` refuses: its spends were only there. A sparse body can reach its published
-/// end on disk, so the length cannot tell the two apart; `opened_schema` (the
-/// `meta` schema before this open) can. `Store` moves `meta` to 30 only after
-/// this open returns, so a crash before the adoption publishes still opens
-/// as pre-30 and adopts again. A table opened alone (`None`, the suite's bare
-/// `TxTable` opens) keeps the length rule.
+/// Open the spend delta. `spent.body` is sparse: a populated one with no
+/// `spent.delta/` lost its spends, which were only there.
 fn open_spend_delta(
     dir: &Path,
     spent: &VarTable,
-    opened_schema: Option<u16>,
 ) -> Result<crate::spend_delta::SpendPageLog, StoreError> {
-    let body_end = spent.body_published_len();
-    let path = spent.body_file_path();
-    let physical = std::fs::metadata(path)
-        .map_err(|e| StoreError::io(path, e))?
-        .len();
-    let populated = body_end > crate::file::FILE_HEADER_LEN as u64;
-    // 30 and 31 both keep a sparse `spent.body`. Only an older meta filled it.
-    let spend_delta_meta = opened_schema.is_some_and(|v| v >= 30);
-    // A committed 29 page log may hold spends that the body does not. No
-    // release wrote one; a development build did. Refuse rather than drop it.
-    let v29_commit = dir.join(crate::spend_pages_v29::SPEND_PAGES_COMMIT_NAME);
-    if !spend_delta_meta
-        && v29_commit
-            .try_exists()
-            .map_err(|e| StoreError::io(&v29_commit, e))?
-    {
-        return Err(StoreError::Corrupt(
-            "schema-29 spend.pages log is from a development build; open once with 0.10 to adopt it",
-        ));
-    }
-    let filled_by_class_a = physical >= body_end && !spend_delta_meta;
-    if populated && !filled_by_class_a && !dir.join(crate::spend_delta::SPEND_DELTA_DIR).exists() {
+    let populated = spent.body_published_len() > crate::file::FILE_HEADER_LEN as u64;
+    if populated && !dir.join(crate::spend_delta::SPEND_DELTA_DIR).exists() {
         return Err(StoreError::Corrupt(
             "spent.delta is missing beside a populated spent.body; wipe datadir and redo IBD",
         ));
     }
-    let log = crate::spend_delta::SpendPageLog::load_with(
+    crate::spend_delta::SpendPageLog::load_with(
         dir,
         &mut SpentFold::at_open(spent),
         crate::spend_delta::Policy::DEFAULT,
-    )?;
-    if populated && filled_by_class_a {
-        log.adopt_v29(&SpentFold::at_open(spent))?;
-    }
-    Ok(log)
+    )
 }
 
 pub(crate) fn span_outs_from_raw(
@@ -1834,21 +1488,11 @@ impl TxTable {
     }
 }
 
-/// What a [`crate::Store`] knows when it opens its [`TxTable`].
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct OpenedFromStore {
-    /// The highest create a durable `header_txs` range names.
-    pub committed: u64,
-    /// The schema `meta` held before this open rewrote it.
-    pub schema: u16,
-}
-
 impl TxTable {
     /// Open Class A stems; `seqsigwit` may live in a different directory.
     ///
-    /// `store` is what the opening [`crate::Store`] knows ([`OpenedFromStore`]).
-    /// Open keeps exactly the creates through its `committed`
+    /// `committed` is the highest create a durable `header_txs` range names,
+    /// from the opening [`crate::Store`]. Open keeps exactly the creates through it
     /// or [`CLASS_A_SYNCED_NAME`], whichever is higher. `None` (a table
     /// opened alone) keeps the prefix every file covers. See
     /// [`repair_class_a_count_skew`].
@@ -1857,26 +1501,19 @@ impl TxTable {
         dir: &Path,
         seqsigwit_dir: &Path,
         opts: HeadOpenOpts,
-        store: Option<OpenedFromStore>,
+        committed: Option<u64>,
     ) -> Result<Self, StoreError> {
-        refuse_pre_0_10_class_a_images(dir, seqsigwit_dir)?;
-        crate::store::rename_legacy_inwit_files(dir)?;
-        crate::store::rename_legacy_input_files(dir)?;
-        crate::store::rename_legacy_inwit_files(seqsigwit_dir)?;
-        crate::store::rename_legacy_input_files(seqsigwit_dir)?;
         // Sidecar lives on the hot store, including when the stem is cold.
         let prune_seqsigwit_mode = dir.join("seqsigwit.prune").is_file();
         let (seal_bits, workers) = Self::resolve_open_opts(opts);
-        unlink_leftover_class_a_idx(dir)?;
         if seqsigwit_dir != dir {
-            unlink_leftover_class_a_idx(seqsigwit_dir)?;
             std::fs::create_dir_all(seqsigwit_dir).map_err(|e| StoreError::io(seqsigwit_dir, e))?;
         }
         let had_txout = dir.join("txout.body").exists();
         let had_seqsigwit = seqsigwit_dir.join("seqsigwit.body").exists();
         let had_spent = dir.join("spent.body").exists();
         let synced_named = read_class_a_synced(dir)?;
-        let named = store.map(|s| s.committed.max(synced_named));
+        let named = committed.map(|n| n.max(synced_named));
         let at_least = named.unwrap_or(0);
         // Open keeps and serves no row past `named`: an append no sync
         // covered can leave its length on the device without its rows
@@ -1898,7 +1535,7 @@ impl TxTable {
         };
         if had_txout && loc_count > 0 && (!had_spent || (!had_seqsigwit && !stem_retired)) {
             return Err(StoreError::Corrupt(
-                "schema 15 Class A missing seqsigwit/spent for existing txout creates; wipe + IBD \
+                "Class A missing seqsigwit/spent for existing txout creates; wipe + IBD \
                  (or --datadir-cold if seqsigwit is on a cold volume)",
             ));
         }
@@ -1987,11 +1624,6 @@ impl TxTable {
                     "store: tx.head meta missing with {n_bodies} Class A bodies — rebuild segmented head"
                 );
             }
-            // Wipe legacy mono head if present so create does not refuse after wipe intent.
-            let mono = dir.join("tx.head");
-            if mono.is_file() {
-                let _ = std::fs::remove_file(&mono);
-            }
             SegmentedTxHead::create(dir, crate::address_head::default_layout(opts.scale))?
         } else {
             match SegmentedTxHead::open(dir) {
@@ -2028,9 +1660,6 @@ impl TxTable {
                     }
                 }
                 Err(e) => {
-                    if crate::segmented_head::is_index_open_refuse(&e) {
-                        return Err(e);
-                    }
                     if n_bodies > 0 {
                         rbitcoin_log::warn!(
                             "store: segmented tx.head unreadable ({e}) with {n_bodies} Class A \
@@ -2049,7 +1678,7 @@ impl TxTable {
             }
         };
         let secret = crate::store_secret::StoreSecret::load_existing(dir)?;
-        let spend_pages = open_spend_delta(dir, &spent, store.map(|s| s.schema))?;
+        let spend_pages = open_spend_delta(dir, &spent)?;
         let t = Self {
             body,
             seqsigwit,
@@ -2086,27 +1715,16 @@ impl TxTable {
             settled: std::sync::atomic::AtomicU64::new(n_bodies),
         };
         t.sync_open_lengths()?;
-        match input_open_tail(t.input.count(), n_bodies, t.seqsigwit.count()) {
-            InputOpenTail::Backfill { from } => {
-                // Legacy inline prevouts (and a missing file, which starts at
-                // fk 1) rebuild edges from seqsigwit. A new-layout tail has no
-                // inline prevout: stamping n_in = 0 would seal those creates
-                // as having no parents.
-                let legacy = from == 1 || t.seqsigwit_has_inline_prevout(Fk(from))?;
-                if !legacy {
-                    return Err(StoreError::Corrupt("invariant: input tail missing"));
-                }
-                t.backfill_inputs_from_seqsigwit(from)?;
-            }
-            InputOpenTail::Unstamped { .. } => {
+        match t.input.count().cmp(&n_bodies) {
+            std::cmp::Ordering::Less => {
                 return Err(StoreError::Corrupt("invariant: input tail missing"));
             }
-            InputOpenTail::Ahead => {
+            std::cmp::Ordering::Greater => {
                 return Err(StoreError::Corrupt(
                     "invariant: input.loc ahead of create.loc",
                 ));
             }
-            InputOpenTail::Ready => {}
+            std::cmp::Ordering::Equal => {}
         }
         if n_bodies > 0 {
             let _ = t.input.n_in(Fk(1))?;
@@ -2157,66 +1775,8 @@ impl TxTable {
                 t.backfill_head_from(covered.saturating_add(1))?;
                 t.head.flush_after_rebuild()?;
             }
-            t.tag_untagged_open_heads()?;
         }
         Ok(t)
-    }
-
-    /// A meta v1 head predates slot fingerprints: every row on a chain is an
-    /// identity candidate. Mix the open segment's txids from `txid.body`,
-    /// write each row's fingerprint into its slot, then record the segment as
-    /// tagged. Runs once per upgraded datadir.
-    fn tag_untagged_open_heads(&self) -> Result<(), StoreError> {
-        let n_body = self.count();
-        for (file_id, first_fk, count) in self.head.untagged_open_ranges() {
-            let last = first_fk.saturating_add(count).saturating_sub(1);
-            if count == 0 || first_fk == 0 || last > n_body {
-                continue;
-            }
-            let t0 = std::time::Instant::now();
-            let workers = self.rebuild_workers().max(1) as u64;
-            let span = count.div_ceil(workers).max(1);
-            std::thread::scope(|sc| {
-                let handles: Vec<_> = (first_fk..=last)
-                    .step_by(span as usize)
-                    .map(|cur| {
-                        let end = (cur + span - 1).min(last);
-                        sc.spawn(move || self.tag_head_range(file_id, cur, end))
-                    })
-                    .collect();
-                for h in handles {
-                    h.join()
-                        .map_err(|_| StoreError::Corrupt("tx.head fingerprint fill panicked"))??;
-                }
-                Ok::<(), StoreError>(())
-            })?;
-            // Slots durable before the meta says they are tagged.
-            self.head.flush()?;
-            self.head.mark_tagged(file_id)?;
-            rbitcoin_log::info!(
-                "store: tx.head fingerprints written file_id={file_id} first_fk={first_fk} \
-                 count={count} workers={workers} ms={}",
-                t0.elapsed().as_millis()
-            );
-        }
-        Ok(())
-    }
-
-    fn tag_head_range(&self, file_id: u32, first: u64, last: u64) -> Result<(), StoreError> {
-        const CHUNK: u64 = 65_536;
-        let mut cur = first;
-        while cur <= last {
-            let end = (cur + CHUNK - 1).min(last);
-            let keys: Vec<([u8; 32], Fk)> = self
-                .body_txid_range(cur, end)?
-                .iter()
-                .zip(cur..)
-                .map(|(txid, fk)| (self.secret.mix_txid(txid), Fk(fk)))
-                .collect();
-            self.head.fill_fingerprints(file_id, &keys)?;
-            cur = end + 1;
-        }
-        Ok(())
     }
 
     pub fn prune_seqsigwit_mode(&self) -> bool {
@@ -2560,43 +2120,19 @@ impl TxTable {
 
     /// Meta + input prevouts only (no script/witness allocation, no outputs).
     ///
-    /// Stamped rows read `n_in` and the parent edge from `input`. Leftover
-    /// unstamped rows still take the inline prevout out of legacy `seqsigwit`.
+    /// `n_in` and the parent edges come from `input`, so prune, which drops
+    /// script and witness, does not matter here.
     pub fn get_meta_and_prevouts(&self, fk: Fk) -> Result<(TxRecord, Vec<(Fk, u32)>), StoreError> {
-        // Stamped rows read `input`. Prune drops script and witness, not edges.
-        // An unstamped row still needs the witness stem, which prune has cut.
-        let mut tx = if let Some(n_in) = self.input.n_in(fk)? {
-            TxRecord {
-                txid: [0u8; 32],
-                version: 0,
-                locktime: 0,
-                input_count: n_in,
-                output_count: 0,
-            }
-        } else if self.prune_seqsigwit_mode() {
-            return Err(StoreError::NotFound);
-        } else {
-            self.get(fk)?
+        let n_in = self.input.n_in(fk)?.ok_or(StoreError::NotFound)?;
+        let edges = self.input.edges(fk)?.ok_or(StoreError::NotFound)?;
+        let tx = TxRecord {
+            txid: self.txids.get(fk)?,
+            version: 0,
+            locktime: 0,
+            input_count: n_in,
+            output_count: 0,
         };
-        let prevs = if let Some(edges) = self.input.edges(fk)? {
-            prevouts_from_edges(&edges)
-        } else if self.prune_seqsigwit_mode() {
-            return Err(StoreError::NotFound);
-        } else {
-            let ir = self
-                .seqsigwit_loc
-                .range_batch(&[fk])?
-                .into_iter()
-                .next()
-                .flatten()
-                .ok_or(StoreError::NotFound)?;
-            let seqsigwit = self
-                .seqsigwit
-                .with_bytes_at(ir.0, ir.1, |b| Ok(b.to_vec()))?;
-            scan_seqsigwit_prevouts(&seqsigwit, tx.input_count)?
-        };
-        tx.txid = self.txids.get(fk)?;
-        Ok((tx, prevs))
+        Ok((tx, prevouts_from_edges(&edges)))
     }
 
     pub fn overlay_stamped_n_in(&self, fk: Fk, tx: &mut TxRecord) -> Result<(), StoreError> {
@@ -2620,7 +2156,7 @@ impl TxTable {
         self.get_meta_and_outputs(fk).map(|(tx, _)| tx)
     }
 
-    /// Read create identity from **`txid.body`** (schema 13+).
+    /// Read create identity from **`txid.body`**.
     ///
     /// Thin I/O: one 32-byte sidefile pread — no idx / body.
     pub fn body_txid(&self, fk: Fk) -> Result<[u8; 32], StoreError> {
@@ -2778,62 +2314,6 @@ impl TxTable {
             .into_iter()
             .map(|p| p.map(|x| x.txout))
             .collect())
-    }
-
-    #[doc(hidden)]
-    pub fn seqsigwit_has_inline_prevout(&self, fk: Fk) -> Result<bool, StoreError> {
-        // `seqsigwit_range` refuses every row once prune mode is on. The
-        // stem can still name this create. Backfill has to read that row.
-        let Some(Some((off, len))) = self.seqsigwit_loc.range_batch(&[fk])?.into_iter().next()
-        else {
-            return Ok(false);
-        };
-        if len == 0 {
-            return Ok(false);
-        }
-        let flags = self.seqsigwit.with_bytes_at(off, 1, |b| Ok(b[0]))?;
-        Ok(flags & input_flags::PREV_ON_INPUTS == 0)
-    }
-
-    #[doc(hidden)]
-    pub fn backfill_inputs_from_seqsigwit(&self, from: u64) -> Result<(), StoreError> {
-        let n = self.create_loc.count();
-        let mut id = from.max(1);
-        rbitcoin_log::info!("store: input backfill from seqsigwit n={n} start={id}");
-        let live = rbitcoin_log::progress::begin_at("input backfill", n, id - 1);
-        let mut buf = Vec::new();
-        while id <= n {
-            let end = backfill_chunk_end(id, n);
-            let fks: Vec<Fk> = (id..=end).map(Fk).collect();
-            let ranges = self.seqsigwit_loc.range_batch(&fks)?;
-            let edges = edges_from_seqsigwit_ranges(
-                &mut |off, len, buf| self.seqsigwit.with_bytes_at_into(off, len, buf, |_| Ok(())),
-                &ranges,
-                INPUT_BACKFILL_SPAN,
-                &mut buf,
-            )?;
-            self.input.append_staged(&edges)?;
-            live.set_done(end);
-            if backfill_progress_due(end, id) {
-                // A restart resumes from the last publish.
-                self.class_a_latched(|| self.input.publish_staged())?;
-                rbitcoin_log::info!("store: input backfill progress {end}/{n}");
-            }
-            let next_id = end + 1;
-            if next_id <= id {
-                return Err(StoreError::Corrupt(
-                    "invariant: input backfill did not advance",
-                ));
-            }
-            id = next_id;
-        }
-        rbitcoin_log::info!("store: input backfill complete n={n}");
-        // The witness stem can be cut after this open returns. The edges
-        // have to be durable first, or the next open has no way to rebuild them.
-        // These creates are already synced Class A, so no open cuts a torn
-        // row: the rows sync before any length that names them, here and at
-        // each progress publish.
-        self.class_a_latched(|| self.input.publish_staged())
     }
 
     /// `seqsigwit.body` range for one create.

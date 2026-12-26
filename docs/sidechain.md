@@ -108,8 +108,7 @@ deposits, and then the chain only grows when there is something to do. Without `
 computer does, which is enough for a devnet. `bitscruple-miner --help` has the rest.
 
 Other mining software can use `createauxblock <address>` and `submitauxblock <block_hash> <proof>`.
-`getblocktemplate` and `generate*` return an error: a header's own hash proves nothing here. SV2 is
-off for the same reason.
+`getblocktemplate` and `generate*` return an error: a header's own hash proves nothing here.
 
 ## Consensus rules
 

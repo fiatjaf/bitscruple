@@ -129,7 +129,7 @@ fn push_only_and_split_helpers() {
     assert!(stack_for(ScriptBuf::new()).unwrap().is_empty());
 }
 
-/// Finding 006: Core MAX_SCRIPT_ELEMENT_SIZE on every P2SH scriptSig push.
+/// Core MAX_SCRIPT_ELEMENT_SIZE on every P2SH scriptSig push.
 #[test]
 fn p2sh_scriptsig_push_over_520_rejected() {
     // Redeem = OP_TRUE padded with OP_DROP + 521-byte push inside redeem would be
@@ -192,7 +192,7 @@ fn p2sh_legacy_scriptsig_over_10k_rejected() {
     );
 }
 
-/// Finding 007 (a): non-minimal redeem push → WITNESS_MALLEATED_P2SH.
+/// Non-minimal redeem push → WITNESS_MALLEATED_P2SH.
 #[test]
 fn p2sh_nested_non_minimal_redeem_push_malleated() {
     let redeem = {
@@ -226,7 +226,7 @@ fn p2sh_nested_non_minimal_redeem_push_malleated() {
     }
 }
 
-/// Finding 007 (b): multi-push last = witness program → malleated (not legacy).
+/// Multi-push last = witness program → malleated (not legacy).
 #[test]
 fn p2sh_nested_multi_push_witness_program_malleated() {
     let redeem = {
@@ -257,7 +257,7 @@ fn p2sh_nested_multi_push_witness_program_malleated() {
     assert!(rbitcoin_consensus::script::verify_job_all_inputs(&job).is_err());
 }
 
-/// Finding 007 (c): v0 wrong-length program → WITNESS_PROGRAM_WRONG_LENGTH.
+/// v0 wrong-length program → WITNESS_PROGRAM_WRONG_LENGTH.
 #[test]
 fn p2sh_nested_v0_wrong_length_program_rejected() {
     // 0x00 0x12 <18 bytes> — IsWitnessProgram, not 20/32.

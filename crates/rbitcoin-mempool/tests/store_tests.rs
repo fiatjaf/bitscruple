@@ -1,58 +1,11 @@
 use bitcoin::hashes::Hash;
 use bitcoin::Txid;
 use rbitcoin_mempool::error::MempoolError;
-use rbitcoin_mempool::packed::{VinAux, SIGOP_COST_OFF};
 use rbitcoin_mempool::store::Mempool;
 use rbitcoin_mempool::store::*;
 use std::fs::{self, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
-
-/// Rewrite a closed current pool under `dir` as schema 2 (drop each
-/// record's sigops and accept time, stamp headers 2) — pre-upgrade fixture.
-pub(crate) fn downgrade_to_schema2(dir: &Path) {
-    downgrade_to(dir, 2);
-}
-
-/// Rewrite a closed current pool under `dir` as schema 3 (drop each
-/// record's accept time, stamp headers 3) — pre-upgrade fixture.
-pub(crate) fn downgrade_to_schema3(dir: &Path) {
-    downgrade_to(dir, 3);
-}
-
-fn downgrade_to(dir: &Path, schema: u16) {
-    let mut slots = fs::read(dir.join("slots")).unwrap();
-    let body = fs::read(dir.join("tx.body")).unwrap();
-    let cap = u32::from_le_bytes(slots[8..12].try_into().unwrap());
-    let mut new_body = body[..BODY_HEADER].to_vec();
-    for slot in 0..cap as usize {
-        let off = SLOTS_HEADER + slot * SLOT_REC;
-        if slots[off] != SLOT_LIVE {
-            continue;
-        }
-        let b_off = u64::from_le_bytes(slots[off + 4..off + 12].try_into().unwrap()) as usize;
-        let b_len = u32::from_le_bytes(slots[off + 12..off + 16].try_into().unwrap()) as usize;
-        let mut rec = body[b_off..b_off + b_len].to_vec();
-        let from = if schema == 2 {
-            SIGOP_COST_OFF
-        } else {
-            SIGOP_COST_OFF + 8
-        };
-        rec.drain(from..SIGOP_COST_OFF + 16);
-        slots[off + 4..off + 12].copy_from_slice(&(new_body.len() as u64).to_le_bytes());
-        slots[off + 12..off + 16].copy_from_slice(&(rec.len() as u32).to_le_bytes());
-        new_body.extend_from_slice(&rec);
-    }
-    let len = new_body.len() as u64;
-    new_body[8..16].copy_from_slice(&len.to_le_bytes());
-    new_body[4..6].copy_from_slice(&schema.to_le_bytes());
-    slots[4..6].copy_from_slice(&schema.to_le_bytes());
-    let mut meta = fs::read(dir.join("meta")).unwrap();
-    meta[4..6].copy_from_slice(&schema.to_le_bytes());
-    fs::write(dir.join("tx.body"), new_body).unwrap();
-    fs::write(dir.join("slots"), slots).unwrap();
-    fs::write(dir.join("meta"), meta).unwrap();
-}
 
 fn tmp_dir() -> rbitcoin_store::testutil::TempDir {
     rbitcoin_store::testutil::TempDir::labeled("mempool").unwrap()
@@ -102,51 +55,6 @@ fn has_torn_dir(dir: &Path) -> bool {
         .any(|ent| ent.file_name().to_string_lossy().starts_with("torn-"))
 }
 
-fn move_only_record(dir: &Path, to: usize) {
-    let mut slots = fs::read(dir.join("slots")).unwrap();
-    let body = fs::read(dir.join("tx.body")).unwrap();
-    let off = SLOTS_HEADER;
-    assert_eq!(slots[off], SLOT_LIVE);
-    let b_off = u64::from_le_bytes(slots[off + 4..off + 12].try_into().unwrap()) as usize;
-    let b_len = u32::from_le_bytes(slots[off + 12..off + 16].try_into().unwrap()) as usize;
-    assert!(to >= b_off);
-    let mut new_body = body[..b_off].to_vec();
-    new_body.resize(to, 0);
-    new_body.extend_from_slice(&body[b_off..b_off + b_len]);
-    let len = new_body.len() as u64;
-    new_body[8..16].copy_from_slice(&len.to_le_bytes());
-    slots[off + 4..off + 12].copy_from_slice(&(to as u64).to_le_bytes());
-    fs::write(dir.join("tx.body"), new_body).unwrap();
-    fs::write(dir.join("slots"), slots).unwrap();
-}
-
-fn cross_sector_sigop_pool(dir: &Path) -> Txid {
-    let tx = tiny_tx();
-    let tid = tx.compute_txid();
-    {
-        let mut mp = Mempool::open_or_create(dir).unwrap();
-        mp.append_live_tx(
-            &tx,
-            &tid,
-            &tx.compute_wtxid(),
-            55,
-            400,
-            12,
-            1_700_000_000,
-            &[],
-        )
-        .unwrap();
-        mp.flush().unwrap();
-    }
-    downgrade_to_schema2(dir);
-    let record = 510 - SIGOP_COST_OFF;
-    let mp = Mempool::open_or_create(dir).unwrap();
-    assert_eq!(mp.load_live_txs().unwrap()[0].packed.sigop_cost, None);
-    drop(mp);
-    move_only_record(dir, record);
-    tid
-}
-
 fn rewrite_one_record(dir: &Path, edit: impl FnOnce(&mut Vec<u8>)) {
     let mut slots = fs::read(dir.join("slots")).unwrap();
     let mut body = fs::read(dir.join("tx.body")).unwrap();
@@ -165,316 +73,50 @@ fn rewrite_one_record(dir: &Path, edit: impl FnOnce(&mut Vec<u8>)) {
     fs::write(dir.join("slots"), slots).unwrap();
 }
 
-/// Schema 2 and 3 pools migrate on open (preserving vin aux / sigop cost and
-/// stamping durable accept time), and cross-sector sigop updates stay safe
-/// across low-sector-first writes.
+/// A pool with another schema in any of its headers is refused, and no file
+/// changes.
 #[test]
-fn schema2_schema3_migration_and_cross_sector_sigop_update() {
-    let tx = tiny_tx();
-    let tid = tx.compute_txid();
-
-    // 1. Schema 2 converts with unknown sigops, preserves VinAux, and persists set_sigop_cost.
-    let dir = tmp_dir();
-    {
-        let mut mp = Mempool::open_or_create(&dir).unwrap();
-        let aux = [VinAux {
-            prev_txid: tx.input[0].previous_output.txid,
-            vout: tx.input[0].previous_output.vout,
-            script_hash: Some([0x11u8; 32]),
-            create_fk: None,
-        }];
-        mp.append_live_tx(
-            &tx,
-            &tid,
-            &tx.compute_wtxid(),
-            55,
-            400,
-            12,
-            1_700_000_000,
-            &aux,
-        )
-        .unwrap();
-        mp.flush().unwrap();
+fn another_schema_is_refused_and_left_alone() {
+    const FILES: [&str; 3] = ["meta", "slots", "tx.body"];
+    for ver in [1u16, 2, 3, MEM_SCHEMA + 1] {
+        for stamped in [&FILES[..], &FILES[..1], &FILES[1..2], &FILES[2..]] {
+            let dir = tmp_dir();
+            {
+                let mut mp = Mempool::open_or_create(&dir).unwrap();
+                put_live(&mut mp, &Txid::from_byte_array([0x21; 32]), 5, 400);
+                mp.flush().unwrap();
+            }
+            for name in stamped {
+                let mut b = fs::read(dir.join(name)).unwrap();
+                b[4..6].copy_from_slice(&ver.to_le_bytes());
+                fs::write(dir.join(name), b).unwrap();
+            }
+            let read = || FILES.map(|name| fs::read(dir.join(name)).unwrap());
+            let before = read();
+            let err = Mempool::open_or_create(&dir).err();
+            assert!(
+                matches!(err, Some(MempoolError::BadSchema(v)) if v == ver),
+                "{ver} {stamped:?}: {err:?}"
+            );
+            assert!(read() == before, "{ver} {stamped:?}");
+        }
     }
-    downgrade_to_schema2(&dir);
-    let mut mp = Mempool::open_or_create(&dir).expect("schema 2 converts");
-    for f in ["meta", "slots", "tx.body"] {
-        assert_eq!(
-            &fs::read(dir.join(f)).unwrap()[4..6],
-            &MEM_SCHEMA.to_le_bytes(),
-            "{f}"
-        );
-    }
-    let live = mp.load_live_txs().unwrap();
-    assert_eq!(live.len(), 1);
-    let p = &live[0].packed;
-    assert_eq!(
-        (p.fee_sat, p.weight, p.txid, p.sigop_cost),
-        (55, 400, tid, None)
-    );
-    assert_eq!(p.vins[0].script_hash, Some([0x11u8; 32]));
-    mp.set_sigop_cost(live[0].slot, 12).unwrap();
-    drop(mp);
-    assert_eq!(
-        Mempool::open_or_create(&dir)
-            .unwrap()
-            .load_live_txs()
-            .unwrap()[0]
-            .packed
-            .sigop_cost,
-        Some(12)
-    );
-
-    // 2. Schema 3 keeps sigop_cost and stamps a durable migrate-time accept_secs.
-    let dir = tmp_dir();
-    {
-        let mut mp = Mempool::open_or_create(&dir).unwrap();
-        mp.append_live_tx(
-            &tx,
-            &tid,
-            &tx.compute_wtxid(),
-            55,
-            400,
-            12,
-            1_700_000_000,
-            &[],
-        )
-        .unwrap();
-        mp.flush().unwrap();
-    }
-    downgrade_to_schema3(&dir);
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let mp = Mempool::open_or_create(&dir).expect("schema 3 converts");
-    for f in ["meta", "slots", "tx.body"] {
-        assert_eq!(
-            &fs::read(dir.join(f)).unwrap()[4..6],
-            &MEM_SCHEMA.to_le_bytes(),
-            "{f}"
-        );
-    }
-    let live = mp.load_live_txs().unwrap();
-    assert_eq!(live.len(), 1);
-    let p = &live[0].packed;
-    assert_eq!(
-        (p.fee_sat, p.weight, p.txid, p.sigop_cost),
-        (55, 400, tid, Some(12))
-    );
-    assert!(p.accept_secs >= before && p.accept_secs < before + 60);
-    let stamped = p.accept_secs;
-    drop(mp);
-    assert_eq!(
-        Mempool::open_or_create(&dir)
-            .unwrap()
-            .load_live_txs()
-            .unwrap()[0]
-            .packed
-            .accept_secs,
-        stamped
-    );
-
-    // 3. Cross-sector sigop cost writes durably and crash between sectors decodes as None.
-    let dir = tmp_dir();
-    let ctid = cross_sector_sigop_pool(&dir);
-    let mut mp = Mempool::open_or_create(&dir).unwrap();
-    let live = mp.load_live_txs().unwrap();
-    assert_eq!(live[0].packed.txid, ctid);
-    mp.set_sigop_cost(live[0].slot, 0x0400).unwrap();
-    assert_eq!(
-        mp.load_live_txs().unwrap()[0].packed.sigop_cost,
-        Some(0x0400)
-    );
-    drop(mp);
-    assert_eq!(
-        &fs::read(dir.join("tx.body")).unwrap()[510..518],
-        &0x0400u64.to_le_bytes()
-    );
-    assert_eq!(
-        Mempool::open_or_create(&dir)
-            .unwrap()
-            .load_live_txs()
-            .unwrap()[0]
-            .packed
-            .sigop_cost,
-        Some(0x0400)
-    );
-    let mut file = OpenOptions::new()
-        .write(true)
-        .open(dir.join("tx.body"))
-        .unwrap();
-    file.seek(SeekFrom::Start(512)).unwrap();
-    file.write_all(&[0xFFu8; 6]).unwrap();
-    drop(file);
-    assert_eq!(
-        Mempool::open_or_create(&dir)
-            .unwrap()
-            .load_live_txs()
-            .unwrap()[0]
-            .packed
-            .sigop_cost,
-        None
-    );
 }
 
-/// Legacy schema v1 converts on open, unknown future schema returns `BadSchema`,
-/// bad legacy slot ranges return `Corrupt`, and stale `meta`/`slots` headers
-/// are restamped cleanly.
+/// `set_sigop_cost` replaces the cost in place, across a reopen.
 #[test]
-fn schema_v1_unknown_bad_legacy_ranges_and_stale_header_restamp() {
-    use bitcoin::consensus::encode::serialize;
-
-    // 1. Schema v1 converts cleanly and reloads as current schema.
+fn set_sigop_cost_survives_reopen() {
     let dir = tmp_dir();
-    let tx = tiny_tx();
-    let raw = serialize(&tx);
-    let tid = tx.compute_txid();
-    let (fee, weight) = (123u64, 400u64);
-    {
-        let mut meta = [0u8; META_LEN];
-        write_meta_bytes(&mut meta, 0, 4, 1, 0);
-        meta[4..6].copy_from_slice(&1u16.to_le_bytes());
-        fs::write(dir.join("meta"), meta).unwrap();
-        let mut slots = vec![0u8; SLOTS_HEADER + 4 * SLOT_REC];
-        slots[0..4].copy_from_slice(&MEM_MAGIC);
-        slots[4..6].copy_from_slice(&1u16.to_le_bytes());
-        slots[8..12].copy_from_slice(&4u32.to_le_bytes());
-        let off = SLOTS_HEADER;
-        slots[off] = SLOT_LIVE;
-        let body_len = (16 + raw.len()) as u32;
-        slots[off + 4..off + 12].copy_from_slice(&(BODY_HEADER as u64).to_le_bytes());
-        slots[off + 12..off + 16].copy_from_slice(&body_len.to_le_bytes());
-        slots[off + 16..off + 48].copy_from_slice(tid.as_byte_array());
-        fs::write(dir.join("slots"), &slots).unwrap();
-        let mut body = vec![0u8; BODY_HEADER + body_len as usize];
-        body[0..4].copy_from_slice(&MEM_MAGIC);
-        body[4..6].copy_from_slice(&1u16.to_le_bytes());
-        body[8..16].copy_from_slice(&((BODY_HEADER + body_len as usize) as u64).to_le_bytes());
-        body[BODY_HEADER..BODY_HEADER + 8].copy_from_slice(&fee.to_le_bytes());
-        body[BODY_HEADER + 8..BODY_HEADER + 16].copy_from_slice(&weight.to_le_bytes());
-        body[BODY_HEADER + 16..].copy_from_slice(&raw);
-        fs::write(dir.join("tx.body"), &body).unwrap();
-    }
-    let mp = Mempool::open_or_create(&dir).expect("v1 converts");
-    let live = mp.load_live_txs().unwrap();
-    assert_eq!(live.len(), 1);
-    assert_eq!(
-        (
-            live[0].packed.fee_sat,
-            live[0].packed.weight,
-            live[0].packed.txid,
-            live[0].packed.wtxid
-        ),
-        (fee, weight, tid, tx.compute_wtxid())
-    );
-    assert_eq!(serialize(&live[0].packed.tx), raw);
-    assert!(live[0]
-        .packed
-        .vins
-        .iter()
-        .all(|v| v.script_hash.is_none() && v.create_fk.is_none()));
+    let mut mp = Mempool::open_or_create(&dir).unwrap();
+    let slot = put_live(&mut mp, &Txid::from_byte_array([0x22; 32]), 5, 400);
+    mp.set_sigop_cost(slot, 0x0400).unwrap();
+    mp.flush().unwrap();
     drop(mp);
-    assert_eq!(
-        &fs::read(dir.join("meta")).unwrap()[4..6],
-        &MEM_SCHEMA.to_le_bytes()
-    );
-    assert_eq!(
-        &fs::read(dir.join("tx.body")).unwrap()[4..6],
-        &MEM_SCHEMA.to_le_bytes()
-    );
-    let live2 = Mempool::open_or_create(&dir)
+    let live = Mempool::open_or_create(&dir)
         .unwrap()
         .load_live_txs()
         .unwrap();
-    assert_eq!(
-        (
-            live2.len(),
-            live2[0].packed.txid,
-            serialize(&live2[0].packed.tx)
-        ),
-        (1, tid, raw)
-    );
-
-    // 2. Unknown future schema is refused.
-    let dir = tmp_dir();
-    let next = MEM_SCHEMA + 1;
-    let mut meta = [0u8; META_LEN];
-    write_meta_bytes(&mut meta, 0, 4, 0, 0);
-    meta[4..6].copy_from_slice(&next.to_le_bytes());
-    fs::write(dir.join("meta"), meta).unwrap();
-    let mut slots = vec![0u8; SLOTS_HEADER + 4 * SLOT_REC];
-    slots[0..4].copy_from_slice(&MEM_MAGIC);
-    slots[4..6].copy_from_slice(&next.to_le_bytes());
-    fs::write(dir.join("slots"), &slots).unwrap();
-    let mut body = vec![0u8; BODY_HEADER];
-    body[0..4].copy_from_slice(&MEM_MAGIC);
-    body[4..6].copy_from_slice(&next.to_le_bytes());
-    body[8..16].copy_from_slice(&(BODY_HEADER as u64).to_le_bytes());
-    fs::write(dir.join("tx.body"), &body).unwrap();
-    assert!(matches!(Mempool::open_or_create(&dir), Err(MempoolError::BadSchema(s)) if s == next));
-
-    // 3. Schema 2 bad slot ranges return Corrupt without panicking.
-    let range_err = "legacy live slot body range";
-    for (body_off, len, want) in [
-        (None, None, range_err),
-        (None, Some(V1_BODY_PREFIX - 1), range_err),
-        (None, Some(V1_BODY_PREFIX), "packed live short"),
-        (Some(u64::MAX - 7), Some(V1_BODY_PREFIX), range_err),
-    ] {
-        let dir = tmp_dir();
-        {
-            let mut mp = Mempool::open_or_create(&dir).unwrap();
-            mp.append_live_tx(
-                &tx,
-                &tid,
-                &tx.compute_wtxid(),
-                55,
-                400,
-                12,
-                1_700_000_000,
-                &[],
-            )
-            .unwrap();
-            mp.flush().unwrap();
-        }
-        downgrade_to_schema2(&dir);
-        let mut slots = fs::read(dir.join("slots")).unwrap();
-        let body_len = fs::metadata(dir.join("tx.body")).unwrap().len() as usize;
-        let off = SLOTS_HEADER + 12;
-        let len = len.unwrap_or(body_len);
-        slots[off..off + 4].copy_from_slice(&(len as u32).to_le_bytes());
-        if let Some(body_off) = body_off {
-            slots[off - 8..off].copy_from_slice(&body_off.to_le_bytes());
-        }
-        fs::write(dir.join("slots"), slots).unwrap();
-        let r = Mempool::open_or_create(&dir).err();
-        assert!(
-            matches!(r, Some(MempoolError::Corrupt(m)) if m == want),
-            "len {len}: {r:?}"
-        );
-    }
-
-    // 4. Stale meta or slots header is restamped on open while keeping the record.
-    for stale in ["meta", "slots"] {
-        let dir = tmp_dir();
-        let stid = Txid::from_byte_array([0x21; 32]);
-        {
-            let mut mp = Mempool::open_or_create(&dir).unwrap();
-            put_live(&mut mp, &stid, 5, 400);
-            mp.flush().unwrap();
-        }
-        let mut b = fs::read(dir.join(stale)).unwrap();
-        b[4..6].copy_from_slice(&2u16.to_le_bytes());
-        fs::write(dir.join(stale), b).unwrap();
-        let mp = Mempool::open_or_create(&dir).unwrap();
-        assert_eq!(
-            &fs::read(dir.join(stale)).unwrap()[4..6],
-            &MEM_SCHEMA.to_le_bytes(),
-            "{stale}"
-        );
-        assert_eq!(mp.load_live_txs().unwrap()[0].packed.txid, stid);
-    }
+    assert_eq!((live.len(), live[0].packed.sigop_cost), (1, 0x0400));
 }
 
 /// A new `meta` is published through a synced rename; on Unix debug builds,
@@ -1109,8 +751,8 @@ fn open_or_init_meta_reads_written_fields_and_rejects_bad_files() {
     let mut buf = [0u8; META_LEN];
     write_meta_bytes(&mut buf, 17, 8, 3, 1);
     fs::write(&path, buf).unwrap();
-    let (_, gen, cap, live, schema, flags) = open_or_init_meta(&path).unwrap();
-    assert_eq!((gen, cap, live, schema, flags), (17, 8, 3, MEM_SCHEMA, 1));
+    let (_, gen, cap, live, flags) = open_or_init_meta(&path).unwrap();
+    assert_eq!((gen, cap, live, flags), (17, 8, 3, 1));
     for bad_cap in [0u32, MAX_SLOT_CAP + 1] {
         write_meta_bytes(&mut buf, 1, bad_cap, 0, 0);
         fs::write(&path, buf).unwrap();
@@ -1130,11 +772,8 @@ fn open_or_init_meta_reads_written_fields_and_rejects_bad_files() {
         open_or_init_meta(&path),
         Err(MempoolError::Io { .. })
     ));
-    let (_, gen, cap, live, schema, flags) = open_or_init_meta(&dir.join("missing-meta")).unwrap();
-    assert_eq!(
-        (gen, cap, live, schema, flags),
-        (0, DEFAULT_SLOT_CAP, 0, MEM_SCHEMA, 0)
-    );
+    let (_, gen, cap, live, flags) = open_or_init_meta(&dir.join("missing-meta")).unwrap();
+    assert_eq!((gen, cap, live, flags), (0, DEFAULT_SLOT_CAP, 0, 0));
 }
 
 #[test]
@@ -1193,38 +832,13 @@ fn slot_cap_refuses_one_past_the_image() {
     mp.testing_set_slot_cap(fit + 1);
 }
 
-/// Fault-injection tests for sigop cross-sector sync and slot-growth durability.
+/// Fault-injection tests for slot-growth durability.
 #[cfg(debug_assertions)]
 #[test]
-fn debug_sigop_sync_and_slot_growth_sync_faults() {
-    use rbitcoin_mempool::store::{set_mempool_grow_sync_fails, set_mempool_sigop_sync_fails};
+fn debug_slot_growth_sync_faults() {
+    use rbitcoin_mempool::store::set_mempool_grow_sync_fails;
 
-    // 1. Failed low-sector sync leaves high sector 0xFF so cost reads None.
-    let dir = tmp_dir();
-    let tid = cross_sector_sigop_pool(&dir);
-    let mut mp = Mempool::open_or_create(&dir).unwrap();
-    let live = mp.load_live_txs().unwrap();
-    assert_eq!(live[0].packed.txid, tid);
-    set_mempool_sigop_sync_fails(&dir, true);
-    let res = mp.set_sigop_cost(live[0].slot, 0x0400);
-    set_mempool_sigop_sync_fails(&dir, false);
-    assert!(res.is_err());
-    drop(mp);
-    assert_eq!(
-        &fs::read(dir.join("tx.body")).unwrap()[512..518],
-        &[0xFFu8; 6]
-    );
-    assert_eq!(
-        Mempool::open_or_create(&dir)
-            .unwrap()
-            .load_live_txs()
-            .unwrap()[0]
-            .packed
-            .sigop_cost,
-        None
-    );
-
-    // 2. Slot growth commit does not leave a stale death on a reused slot.
+    // 1. Slot growth commit does not leave a stale death on a reused slot.
     let dir = tmp_dir();
     let (old, new, extra) = (
         Txid::from_byte_array([0xE1; 32]),
@@ -1244,7 +858,7 @@ fn debug_sigop_sync_and_slot_growth_sync_faults() {
     let ids = live_ids(&dir);
     assert!(ids.contains(&new) && !ids.contains(&old));
 
-    // 3. Failed grow_slots sync forces retry sync on flush; death sync never publishes unsynced cap.
+    // 2. Failed grow_slots sync forces retry sync on flush; death sync never publishes unsynced cap.
     let dir = tmp_dir();
     let mut mp = Mempool::open_or_create(&dir).unwrap();
     set_mempool_grow_sync_fails(&dir, true);

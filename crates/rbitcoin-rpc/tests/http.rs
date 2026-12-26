@@ -1,6 +1,5 @@
 //! HTTP/1 framing on the connection code RPC, Esplora, and health share.
 
-#[path = "../../../fuzz/src/http_wire.rs"]
 mod http_wire;
 
 use http_wire::{check_split, check_well_formed, run_input};

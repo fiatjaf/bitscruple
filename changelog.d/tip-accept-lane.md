@@ -1,1 +1,0 @@
-- Replace the global `tip-accept` lane test gate (`LanePermit`) and hand-rolled oneshot plumbing with an instantiable `TipAcceptLane` using a bounded `VecDeque` queue and `Notify::notify_waiters()`.

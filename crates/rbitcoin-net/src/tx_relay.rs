@@ -563,7 +563,7 @@ pub fn tx_has_bip68_time_lock(tx: &Transaction) -> bool {
 /// Resolve prevouts from the relational archive (confirmed **unspent** UTXOs).
 ///
 /// Returns no coin when the create is unknown **or** a confirmed-strong spender
-/// exists (finding 010 — mirror Core coins-view spentness).
+/// exists (mirror Core coins-view spentness).
 pub struct QueryUtxoProvider<'a> {
     pub query: &'a Query,
     /// Per-call and single-threaded: set by `note_spender`, read by `get_coin`.
@@ -2554,8 +2554,8 @@ impl MempoolHub {
         Self::open_with_weight_persist_and_sigop_reserve(dir, query, max_weight_wu, persist, None)
     }
 
-    /// Open with a configured reserve applied before migrated entries are
-    /// recomputed, so admission and template selection share the same budget.
+    /// Open with a configured reserve, so admission and template selection
+    /// share the same budget.
     pub fn open_with_weight_persist_and_sigop_reserve(
         dir: impl AsRef<Path>,
         query: Arc<Query>,
@@ -2708,11 +2708,9 @@ impl MempoolHub {
             inv_buckets: Mutex::new(InvBuckets::new()),
             inv_sizes: Mutex::new(HashMap::new()),
         };
-        // Schema ≤ 2 records carry no sigop cost: fill (or evict) before serving.
         let loaded = {
             let mut g = hub.lock_write();
             g.set_node_clock(Arc::clone(&hub.mock_now));
-            g.recompute_missing_sigops(&QueryUtxoProvider::new(&hub.query));
             g.stamp_loaded_height(hub.query.tip_height().map_or(0, |h| h.0));
             g.take_loaded_accept_times()
         };

@@ -26,7 +26,7 @@ Inventory / survivors: [`docs/env-knobs.md`](../env-knobs.md).
 
 Token meanings and ring depth: [`docs/io-modality.md`](../io-modality.md).
 
-`RWF_DONTCACHE` is not used ([`SCHEMA.md`](../../SCHEMA.md) Schema 17 freeze).
+`RWF_DONTCACHE` is not used ([`SCHEMA.md`](../../SCHEMA.md) layout choices).
 
 ## Defaults and memory budgets
 
@@ -40,7 +40,7 @@ Token meanings and ring depth: [`docs/io-modality.md`](../io-modality.md).
 | ConfirmParentCache header plans | always on | Tip-ahead header + tx_fks for multi-block MTP (no create pin FIFO) |
 | Bulk store IO | **uring** (Linux) when available | `RBITCOIN_IO` only. Matrix: [`docs/io-modality.md`](../io-modality.md) |
 | Archive Class A append | **pwrite** (always) | `txout` / `seqsigwit` / `spent` plus `create.loc` / `seqsigwit.loc` |
-| `tx.head` (segmented) | fixed geometry | Default **25-bit**. Rebuild env: [`docs/env-knobs.md`](../env-knobs.md). Bytes: [`SCHEMA.md`](../../SCHEMA.md) / [`docs/heads.md`](../heads.md). Legacy mono-head datadirs require reindex |
+| `tx.head` (segmented) | fixed geometry | Default **25-bit**. Rebuild env: [`docs/env-knobs.md`](../env-knobs.md). Bytes: [`SCHEMA.md`](../../SCHEMA.md) / [`docs/heads.md`](../heads.md). |
 | Confirm stages | **lookup · load · scripts · write** | Queues and pack/wave: [`docs/concurrency.md`](../concurrency.md). RAM: [`docs/ibd-memory.md`](../ibd-memory.md) |
 | Confirm batch inputs | **8000** soft | Hardcoded. Live line: `h= n= in=` (**n** = blocks in pack, **in** = Σ inputs) |
 | Mempool weight budget | **~300e6 WU** | `--mempool-size-mb N` (maps N×1e6 WU) |
@@ -70,13 +70,12 @@ SIGINT keeps every sealed SH head; resume packs only unsealed shards (holes stay
 
 Missing `include_hwm` bootstraps from SEAL (never clamp SEAL→0). Clearing residual run files **preserves `SEAL`**. **SIGINT** mid cold keeps finished prefix shards (`scripthash.cold_progress`). Materialize status logs ~**every 10s**.
 
-On enter Direct, leftover `ibd_utxo.map` / `point.runs` / `tx.runs` from old Catchup datadirs are removed — prefer a **fresh datadir**.
 
-Layout, shard counts, ingest OA, and refuse lines: [`SCHEMA.md`](../../SCHEMA.md) and [Schema upgrade](#schema-upgrade). Working-set sizes: SCHEMA census and [`docs/ibd-memory.md`](../ibd-memory.md).
+Layout, shard counts, ingest OA, and refuse lines: [`SCHEMA.md`](../../SCHEMA.md) and [Schema version](#schema-version). Working-set sizes: SCHEMA census and [`docs/ibd-memory.md`](../ibd-memory.md).
 
 ## Spend delta size
 
-Schema 30 records every spend in `store/spent.delta/`, in 16 MiB segments. Class A writes no `spent.body` bytes, so `spent.body` is a sparse file: it holds only the pages a fold wrote, and `du` shows less than its length.
+The node records every spend in `store/spent.delta/`, in 16 MiB segments. Class A writes no `spent.body` bytes, so `spent.body` is a sparse file: it holds only the pages a fold wrote, and `du` shows less than its length.
 
 Each checkpoint reclaims segments with the smallest live byte share while that share is under a threshold of twice the delta's share of `spent.body`, and never under 5%:
 
@@ -92,7 +91,7 @@ A page a checkpoint touches folds right away when its committed record already s
 
 The decision reads no page: the directory holds each page's count of filled `spent.body` slots, which only a fold changes.
 
-A fold onto a page `spent.body` already holds, adopted from an older schema or folded before, also writes it to `spent.delta/fold` first. One onto a page nothing wrote goes straight to `spent.body`.
+A fold onto a page `spent.body` already holds from an earlier fold also writes it to `spent.delta/fold` first. One onto a page nothing wrote goes straight to `spent.body`.
 
 Folds run in rounds of 4,096 pages and wait for the durable spend marker.
 
@@ -154,73 +153,15 @@ After 60 failed checkpoints in a row (the sync thread retries about once a secon
 
 During IBD, append-only tables (`txout.body`, `seqsigwit.body`, `txid.body`, `input.body`, `txstat.body`, `header.body`, `spent.ovf`, Class C arrays, and side-index bodies) preallocate in slabs up to 1 GiB ahead to limit `fallocate` churn. Once catch-up reaches tip follow, when `rbtc-idx-wb` finishes catching up, and on a clean shutdown flush, the node truncates excess preallocated tails to a 4 KiB boundary without rewriting file headers and switches those tables to 1 MiB growth for tip follow. `input.loc` and `input.off` use 1 MiB growth throughout, matching `create.loc` and `seqsigwit.loc`.
 
-## Schema upgrade
+## Schema version
 
 Live bytes: [`SCHEMA.md`](../../SCHEMA.md) (`SCHEMA_VERSION = 31`).
 
-This section is the operator copy-paste only — do not treat it as a second layout map.
+The node opens a store of this version only. There are no migrations. Any other version stops at start with `unsupported schema version N` and changes nothing on disk: wipe the datadir and sync again. The mempool sidecar (`{datadir}/mempool/`) with another version is moved aside instead, and the pool starts empty.
 
-Open **never silently wipes** a populated store (policy: [`SCHEMA.md`](../../SCHEMA.md#changing-durable-bytes)).
+Corrupt files are **not** repaired in-process, and open **never silently wipes** a populated store.
 
-An older `store/meta` either rewrites `meta` (payload-only) or **refuses** with a one-line message that names the dirs. Corrupt files are **not** repaired in-process.
-
-Schema 31 adds page-guard marks under `store/guard/` and changes no table. Meta **30** is rewritten to 31 before anything else is written.
-
-Meta **below 29** is rewritten to 29 before the spend delta adopts `spent.body`, and to 31 only after that adoption. A kill before the second rewrite opens again and adopts again. After it, a 30 binary refuses the directory.
-
-| Incoming `meta` | What this binary does |
-|-----------------|------------------------|
-| **31** | Open. Page-guard marks may exist under `store/guard/`. No table change. |
-| **30** | Rewrite `meta` to 31 before anything else is written. No table change. `spent.delta/` already records every spend; `spent.body` holds only folded pages. A `spent.delta` from an earlier build of schema 30 refuses with `spent.delta is from an earlier schema-30 build; wipe datadir and redo IBD`. A 30 binary then refuses the directory. |
-| **29** | Read `spent.body` once to take its pages as folded and publish them as the first spend delta generation, then rewrite `meta` to 31 and remove the 29 files. A committed `spend.pages` log is refused; open once with 0.10 to adopt it. Uncommitted images are removed without being read. `spent.body` is not written. No Class A rewrite. A 29 binary then refuses the directory. |
-| **28** | Rewrite `meta` to 29 and sync the store directory, then read `spent.body` once to take its pages as folded and publish them as the first spend delta generation. No table rewrite. A committed `spend.pages` log is refused; open once with 0.10 to adopt it. Uncommitted images are removed without being read. Then rewrite `meta` to 31 and remove the 28 files. A schema-28 binary then refuses the directory. |
-| **27** | Rewrite `meta` to 29 and sync the store directory, then read `spent.body` once to take its pages as folded spend delta pages. No table rewrite. Then rewrite `meta` to 31. A 0.9.2 binary then refuses the directory. |
-| **26** | Rewrite `meta` to 29 and sync the store directory, then read `spent.body` once to take its pages as folded spend delta pages. No table rewrite. Then rewrite `meta` to 31. A 0.9.0 binary then refuses the directory. |
-| **25** | If `header.body` is still 96 B, rewrite each row to 88 B (`header.body.grow`, then rename), dropping trailing size and weight, before any `meta` write. An 88 B body is left alone. Then the same `meta` 29 stamp, spend adoption, and `meta` 31 as 28. |
-| **24** | Same header shrink as 25, before any `meta` write. Zero-extend `txstat.body` to the `create.loc` count (no `txout.body` rewrite). Unlink leftover `txfixed.body`. Then the same `meta` 29 stamp, spend adoption, and `meta` 31 as 28. |
-| **23** | Headers stay 88 B. Rewrite `meta` to 29. `txstat.body` is created and aligned to the loc count when it is missing or short. Then adopt the spend delta and rewrite `meta` to 31. |
-| **22**, occupied Class A | Rewrite `create.loc.ovf` 12 B→16 B. Headers stay 88 B. Then the same `meta` rewrite, `txstat` align, spend adoption, and `meta` 31 as 23. |
-| **22**, empty Class A | Rewrite `meta` to 29, then to 31, and open. |
-| **Below 22**, empty or occupied | **Refuse.** One line: `schema before 22 refuses this datadir; wipe datadir and redo IBD`. Wipe the datadir and redo IBD. No per-version rewrite. |
-
-On every open of meta 22–25 the node also renames leftover `inwit.*` to `seqsigwit.*` and `inputs.*` to `input.*`. A missing `input.loc` with seqsigwit prevouts backfills parent edges.
-
-A crash during the 96 B→88 B rewrite leaves the old `meta`; the next open retries the shrink. Size and weight after that come from `txstat`.
-
-A `txstat.body` cell written as four ULEBs starting with `n_in` (an unreleased 25 experiment) is not detected and is not rewritten. Resync that datadir.
-
-A **30 binary** refuses 31 `meta`. A **26 binary** refuses 27 `meta`. A **25 binary** refuses 26 `meta`. A **24 binary** refuses 25 `meta` (do not downgrade in place). A **23 binary** refuses 24+ `meta`. A **22 binary** refuses 23+ `meta`. A **21 binary** refuses 22+ `meta`. A **19 binary** refuses 20+ `meta`.
-
-When meta is below 22, the log line is:
-
-```text
-schema before 22 refuses this datadir; wipe datadir and redo IBD
-```
-
-A meta **22 or newer** datadir can still refuse leftover **index** layouts (fuse8 v1, flat `tx.head.meta`, Shared file `scripthash.body`, pack8 Paged mode 10). The line is one of:
-
-```text
-index refuses fuse8 v1; wipe store/tx.head and store/scripthash* then restart (Class A kept; tx.head rebuilds, SH rematerializes with --sh-index)
-index refuses flat tx.head.meta; wipe store/tx.head then restart (Class A kept; tx.head rebuilds)
-index refuses Shared (file) scripthash.body; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)
-index refuses pack8 Paged (mode 10) scripthash heads; wipe store/scripthash* then restart (Class A kept; SH rematerializes with --sh-index)
-```
-
-Copy-paste (node stopped with SIGTERM):
-
-```bash
-DATADIR=/path/to/datadir
-# fuse8 v1 / Shared SH body / Paged SH heads (same dirs as schema-20 index refuse):
-rm -rf "$DATADIR/store/tx.head" "$DATADIR/store/scripthash"*
-# leftover Class A `*.idx` dirs (schema 22 uses create.loc / seqsigwit.loc):
-#   rm -rf "$DATADIR/store/txout.idx" "$DATADIR/store/spent.idx" "$DATADIR/store/seqsigwit.idx"
-```
-
-Keep Class A (`txout` / `seqsigwit` / `spent` + `create.loc` / `seqsigwit.loc`, `txid.body`, headers) and Class C.
-
-Restart the same binary: `tx.head` rebuilds from Class A; with `--sh-index`, SH rematerializes. Do **not** `rm -rf store/`.
-
-**Kill-9 / crash is not a schema upgrade.** Open follows [`docs/crash-recovery.md`](../crash-recovery.md) (tip-as-commit, Class C repair above tip).
+**Kill-9 / crash is not a schema problem.** Open follows [`docs/crash-recovery.md`](../crash-recovery.md) (tip-as-commit, Class C repair above tip).
 
 Prefer SIGTERM ([`mainnet.md` catch-up](mainnet.md#catch-up)).
 
@@ -250,10 +191,6 @@ Under systemd, `Restart=always` repeats any failed start, so check the log for t
 Give a clean stop room to finish (`TimeoutStopSec`): the shutdown flush syncs the index first.
 
 Electrum/Esplora **start without** `--sh-index`. Address/scripthash methods then fail closed (`scripthash index disabled`). Txid/outpoint/block/fees still work.
-
-Matrix: [`docs/lightning.md`](../../docs/lightning.md).
-
-`--esplora-block-template` (conf `esplora_block_template=1`) enables `GET /block-template` on the Esplora listen (same JSON as RPC `getblocktemplate` template mode). Default **off** (404).
 
 `--max-sh-creates N` (conf `max_sh_creates=`) defaults to **10000**.
 
@@ -297,22 +234,6 @@ Order-of-magnitude costs (mainnet-class SSD; not a warranty):
 
 Tip-follow readiness is **independent** of SH materialize (`tip_follow_ready` ≠ `sh_tip_ready`).
 
-### Address index files from 0.10.x
-
-Up to 0.10.x, a sealed index file finds a script by a 64-bit value that anyone can compute. Two scripts with the same value can be made on purpose. Paying both can make index builds fail, or make payments to them go missing from address lookups. Chain validation is not affected. From 0.11, each new file has its own random key, so such a pair cannot be prepared.
-
-After an upgrade the old files still work, and each logs this at every start:
-
-```text
-store: <file> is an address index file from 0.10.x or earlier. It still works, but has no random key. An index rebuild (RBITCOIN_SH_FORCE_REBUILD=1) replaces every such file. See "Address index files from 0.10.x" in docs/operator/storage.md
-```
-
-The node does not rebuild the index by itself. An old file stays as it is until you do, and only new files get a key. An attack takes deliberate work and none is known, so waiting for a convenient time is reasonable.
-
-To rebuild, start once with `--sh-index` and `RBITCOIN_SH_FORCE_REBUILD=1`, and unset the variable once the rebuild has finished. It takes hours on mainnet, and address lookups are unavailable until it is done. The chain is not touched. The same rebuild repairs an index that has already lost payments this way.
-
-**Going back to 0.10.x:** it cannot open a file with a key. A rebuild writes such files, and so can normal running when it merges overflow files. 0.10.x then stops at start with `sh mphf: tag length`, with or without `--sh-index`. On 0.10.3 or 0.10.4, start once with `RBITCOIN_SH_FORCE_REBUILD=1`. On 0.10.0 to 0.10.2, stop the node, remove `store/scripthash*`, and start again. Either way the index is built again from the chain data.
-
 ### Abort / resume (tip materialize)
 
 Keep **`store/scripthash.unsorted/`** until every shard has `scripthash.head/NN.packed`. That mark is the pack commit. Pass-1 `.mphf`+`.val` without it is not sealed.
@@ -328,13 +249,12 @@ A spill whose magic is not `SHKSP01` or `SHPST01` is Corrupt — wipe `store/scr
 | No valid `DONE.keys` | Delete unsorted and restart pass 1. Seal rewrites the MPHF. |
 | `DONE.keys`, no `DONE.post` | Keep pass-1 MPHF; discard partial `post/` spills; pass 2 from fk 1 through the last create `DONE.keys` names; pack. Electrum stays down. |
 | `DONE.post`, some `.packed` | Pack only the unmarked shards. |
-| `DONE.post` past `DONE.keys` (left by v0.10.4 or older) | Drop the part-built index and start over. |
+| `DONE.post` past `DONE.keys` | Drop the part-built index and start over. |
 | All `.packed`, include mark or SEAL | Tip write-behind from that floor. A second start does not collect. Electrum stays down until the floor covers the tip, then this process binds it. |
 | All `.packed`, neither mark, Class A has creates | Delete the head and materialize from Class A. A block-by-block replay from height 0 is not the rebuild. |
-| Complete head, no marks, no extract | Soft-migrate: write `.packed`. Missing `include_hwm` is set from the create count. |
 | Kill-9 mid pack | Unfinished shard is redone. Open follows [`docs/crash-recovery.md`](../crash-recovery.md). |
 | Write-behind IO error (disk full) | The process exits non-zero after the shutdown flush. Free space and restart the same datadir; write-behind continues. If that start exits with the "torn write" error, the failed write left `store/scripthash.dirty`, which the clean shutdown does not remove: start once with `RBITCOIN_SH_FORCE_REBUILD=1`. |
-| Corrupt SH (mixed body, refuse line) | Wipe `store/scripthash*` only, keep Class A, rematerialize with `--sh-index`. Leftover live OA is removed on open. |
+| Corrupt SH (mixed body, refuse line) | Wipe `store/scripthash*` only, keep Class A, rematerialize with `--sh-index`. |
 
 Electrum waits until SH is tip-ready. Do **not** `rm -rf store/` for an SH abort.
 
@@ -366,7 +286,7 @@ A missing file, or a height the index does not cover, is an error. Neither falls
 
 Unpruned, a later enable still backfills from `seqsigwit.body` on `rbtc-idx-wb`, and an enable failure is logged while the node still starts.
 
-On disk (schema 17 dirs; leftover single files are unlinked on startup):
+On disk:
 
 | File | Contents |
 |------|----------|

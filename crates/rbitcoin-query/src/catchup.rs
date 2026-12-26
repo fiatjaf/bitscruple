@@ -113,15 +113,13 @@ impl Query {
     /// confirm (batch). Confirm does **not** enqueue SH runs or write the durable
     /// head — unsorted Class A collect + pack is tip finalize / `--shindex` only.
     ///
-    /// Best-effort removes leftover `ibd_utxo.map` / point+tx run dirs from old
-    /// Catchup datadirs. When the durable SH head already covers tip creates
+    /// When the durable SH head already covers tip creates
     /// (`include_hwm` / SEAL), SEAL is raised to HWM so restart does not re-scan.
     pub fn enter_direct_index_mode_sh(&self, shindex: bool) -> Result<(), QueryError> {
         self.set_sh_index_enabled(shindex);
         self.set_index_mode(IndexMode::Direct);
         self.set_spend_index(true);
         self.set_tx_index(true);
-        self.drop_legacy_catchup_artifacts()?;
         if !shindex {
             rbitcoin_log::info!(
                 "ibd: IndexMode::Direct without scripthash index (shindex off; no SH runs)"
@@ -207,35 +205,6 @@ impl Query {
         Ok(())
     }
 
-    /// Remove leftover Catchup artifacts (light UTXO map, point/tx run dirs).
-    #[doc(hidden)]
-    pub fn drop_legacy_catchup_artifacts(&self) -> Result<(), QueryError> {
-        let path = self.store.path().join("ibd_utxo.map");
-        if path.exists() {
-            std::fs::remove_file(&path).map_err(|e| StoreError::io(&path, e))?;
-            rbitcoin_log::info!(
-                "store: removed leftover light UTXO map {} (direct index mode)",
-                path.display()
-            );
-        }
-        for name in ["point.runs", "tx.runs"] {
-            let dir = self.store.path().join(name);
-            if dir.is_dir() {
-                match std::fs::remove_dir_all(&dir) {
-                    Ok(()) => rbitcoin_log::info!(
-                        "store: removed leftover catch-up run dir {}",
-                        dir.display()
-                    ),
-                    Err(e) => rbitcoin_log::warn!(
-                        "store: could not remove leftover run dir {}: {e}",
-                        dir.display()
-                    ),
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Delete a pack-complete head that has neither an include mark nor a
     /// SEAL, or any head or unfinished collect whose marks name creates the
     /// archive does not hold, so the next materialize scans Class A.
@@ -243,8 +212,8 @@ impl Query {
     /// Append only adds creates past each key's tail. Replaying every height
     /// from 0 cannot fill a hole under a later append, and on a long chain it
     /// is the slow path. A SEAL still names the prefix when the mark file is
-    /// missing. A mark past the create count comes from an older binary that
-    /// named creates no block range committed, which open then cut: their
+    /// missing. A mark past the create count names
+    /// creates no block range committed, which open then cut: their
     /// postings would attach to the creates that take those numbers, and a
     /// resumed collect would skip them. Start runs this before any append
     /// reuses a cut number, so that case goes with `--sh-index` off too: once
@@ -338,7 +307,7 @@ impl Query {
                      gap uses write-behind (no Class A recollect / WarmOnly)"
                     );
                 }
-                // Legacy head without include_hwm: SEAL is the inclusion floor.
+                // Head without include_hwm: SEAL is the inclusion floor.
                 {
                     let _appender = self.sh.appender.lock().unwrap();
                     self.sh_run.refresh_seal();

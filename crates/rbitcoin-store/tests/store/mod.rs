@@ -8,8 +8,6 @@ use rbitcoin_store::store::*;
 use rbitcoin_store::tx_table::{InputRecord, OutputRecord, TxRecord};
 use std::path::Path;
 
-mod legacy_rename_tests;
-
 fn tmp() -> rbitcoin_store::testutil::TempDir {
     rbitcoin_store::testutil::TempDir::labeled("store").unwrap()
 }
@@ -102,66 +100,7 @@ fn spindle_wait_blocks_only_while_datadir_hdd_is_held() {
 }
 
 #[test]
-fn occupied_schema23_header_body_opens_as_24() {
-    use rbitcoin_store::file::{TableFile, FILE_HEADER_LEN};
-    use rbitcoin_store::header_table::HeaderRecord;
-    let dir = tmp();
-    let hash = [0x44u8; 32];
-    {
-        let s = Store::create_tiny(&dir).unwrap();
-        let hdr = HeaderRecord {
-            prev_fk: Fk::NULL,
-            version: 1,
-            timestamp: 1,
-            bits: 0x1d00ffff,
-            nonce: 1,
-            merkle_root: [1u8; 32],
-            hash,
-            size: 0,
-            weight: 0,
-        };
-        s.put_header(&hdr).unwrap();
-        s.flush().unwrap();
-    }
-    {
-        let body_path = dir.join("header.body");
-        let src = TableFile::open(&body_path, rbitcoin_primitives::TableKind::Header).unwrap();
-        let rec = HeaderRecord::decode(&{
-            let mut b = [0u8; rbitcoin_store::header_table::HEADER_RECORD_LEN];
-            src.read_at(FILE_HEADER_LEN as u64, &mut b).unwrap();
-            b
-        })
-        .unwrap();
-        drop(src);
-        let dst = TableFile::create(
-            dir.join("header.body.v23tmp"),
-            rbitcoin_primitives::TableKind::Header,
-        )
-        .unwrap();
-        dst.write_at(FILE_HEADER_LEN as u64, &rec.encode()).unwrap();
-        dst.set_logical_len(
-            FILE_HEADER_LEN as u64 + rbitcoin_store::header_table::HEADER_RECORD_LEN as u64,
-        )
-        .unwrap();
-        dst.flush().unwrap();
-        drop(dst);
-        std::fs::rename(dir.join("header.body.v23tmp"), dir.join("header.body")).unwrap();
-        let mut meta = STORE_MAGIC.to_vec();
-        meta.extend_from_slice(&23u16.to_le_bytes());
-        std::fs::write(dir.join("meta"), meta).unwrap();
-    }
-    let s = Store::open_tiny(&dir).unwrap();
-    let got = s.headers.get_by_hash(&hash).unwrap().unwrap().1;
-    assert_eq!(got.hash, hash);
-    assert_eq!(got.size, 0);
-    assert_eq!(got.weight, 0);
-    drop(s);
-    let meta = std::fs::read(dir.join("meta")).unwrap();
-    assert_eq!(u16::from_le_bytes([meta[4], meta[5]]), SCHEMA_VERSION);
-}
-
-#[test]
-fn open_refuses_shared_file_scripthash_body() {
+fn open_refuses_a_file_scripthash_body() {
     let dir = tmp();
     {
         let s = Store::create_tiny(&dir).unwrap();
@@ -172,18 +111,15 @@ fn open_refuses_shared_file_scripthash_body() {
     rbitcoin_store::file::TableFile::create(&body, rbitcoin_primitives::TableKind::ScriptHash)
         .unwrap();
     match Store::open_tiny(&dir) {
-        Err(StoreError::Corrupt(m)) => {
-            assert_eq!(m, rbitcoin_store::scripthash::INDEX_REFUSE_SHARED_SH_BODY);
-            assert!(m.contains("Class A kept"), "{m}");
-        }
-        Ok(_) => panic!("Shared scripthash.body must refuse Store::open"),
-        Err(other) => panic!("expected INDEX_REFUSE_SHARED_SH_BODY, got {other}"),
+        Err(StoreError::Layout(m)) => assert!(m.contains("scripthash*"), "{m}"),
+        Ok(_) => panic!("a scripthash.body file must refuse Store::open"),
+        Err(other) => panic!("expected a layout refusal, got {other}"),
     }
     assert!(dir.join("txout.body").exists());
 }
 
 #[test]
-fn open_refuses_pack8_paged_mode_10() {
+fn open_refuses_pack8_mode_10() {
     let dir = tmp();
     {
         let s = Store::create_tiny(&dir).unwrap();
@@ -209,12 +145,9 @@ fn open_refuses_pack8_paged_mode_10() {
     }
     std::fs::write(&ingest, &bytes).unwrap();
     match Store::open_tiny(&dir) {
-        Err(StoreError::Corrupt(m)) => {
-            assert_eq!(m, rbitcoin_store::scripthash_layout::INDEX_REFUSE_PAGED_SH);
-            assert!(m.contains("Class A kept"), "{m}");
-        }
-        Ok(_) => panic!("Paged pack8 must refuse Store::open"),
-        Err(other) => panic!("expected INDEX_REFUSE_PAGED_SH, got {other}"),
+        Err(StoreError::Corrupt(m)) => assert_eq!(m, "sh unpack8: bad mode"),
+        Ok(_) => panic!("a bad pack8 mode must refuse Store::open"),
+        Err(other) => panic!("expected a pack8 mode refusal, got {other}"),
     }
     assert!(dir.join("txout.body").exists());
 }
@@ -662,37 +595,8 @@ fn store_create_open_archive_spend_and_meta_errors() {
 }
 
 #[test]
-fn open_refuses_legacy_ahead_sidecars_and_unreadable_guard_mark() {
-    for name in [
-        "confirmed.body.ahead",
-        "header_txs_first.body.ahead",
-        "header_txs_count.body.ahead",
-        "header.head.ahead",
-    ] {
-        let dir = tmp();
-        Store::create_tiny(&dir).unwrap().flush().unwrap();
-        let ahead = dir.join(name);
-        std::fs::write(&ahead, b"legacy").unwrap();
-        assert!(matches!(
-            Store::open_tiny(&dir),
-            Err(StoreError::Corrupt(m)) if m.contains(name)
-        ));
-        assert!(ahead.is_file(), "{name} must stay");
-    }
-
-    // Legacy generation sidecar.
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    std::fs::copy(dir.join("header.head"), dir.join("header.head.g1")).unwrap();
-    let ahead = dir.join("header.head.g1.ahead");
-    std::fs::write(&ahead, b"legacy").unwrap();
-    assert!(matches!(
-        Store::open_tiny(&dir),
-        Err(StoreError::Corrupt(m)) if m.contains("header.head.gN.ahead")
-    ));
-    assert!(ahead.is_file());
-
-    // Unreadable guard mark is refused, not treated as an incomplete creation.
+fn open_refuses_an_unreadable_guard_mark() {
+    // Refused, not treated as an incomplete creation.
     let dir = tmp();
     Store::create_tiny(&dir).unwrap().flush().unwrap();
     std::fs::create_dir_all(dir.join("guard")).unwrap();
@@ -701,10 +605,10 @@ fn open_refuses_legacy_ahead_sidecars_and_unreadable_guard_mark() {
     assert!(dir.join("guard/class_c").is_file());
 }
 
-/// Unnamed header tail rows, first-header-row `guard/header.body` mark
-/// retention across aborted opens, and mark-free schema-24 header conversion.
+/// Unnamed header tail rows, and first-header-row `guard/header.body` mark
+/// retention across aborted opens.
 #[test]
-fn open_header_tail_and_first_row_mark_indexing_and_v24_rewrite() {
+fn open_header_tail_and_first_row_mark_indexing() {
     use rbitcoin_store::file::FILE_HEADER_LEN;
     use rbitcoin_store::header_table::HEADER_RECORD_LEN;
 
@@ -728,19 +632,7 @@ fn open_header_tail_and_first_row_mark_indexing_and_v24_rewrite() {
     assert_eq!(s.header_count(), 2);
     drop(s);
 
-    // 2. Schema-24 96->88 rewrite uses temp+rename and arms no mark.
-    let dir = tmp();
-    {
-        let s = Store::create_tiny(&dir).unwrap();
-        s.put_header(&loose_header(0x65)).unwrap();
-        s.flush().unwrap();
-    }
-    widen_header_body_to_96(&dir);
-    let _ = std::fs::remove_dir_all(dir.join("guard"));
-    rbitcoin_store::header_table::HeaderTable::rewrite_v24_body_to_88(&dir).unwrap();
-    assert!(!dir.join("guard").exists());
-
-    // 3. First header row mark indexes cleanly and survives an earlier open failure.
+    // 2. First header row mark indexes cleanly and survives an earlier open failure.
     let dir = tmp();
     let first = arm_first_header_row_mark(&dir);
     let s = Store::open_tiny(&dir).expect("the first unindexed row was refused");
@@ -749,10 +641,11 @@ fn open_header_tail_and_first_row_mark_indexing_and_v24_rewrite() {
 
     let dir = tmp();
     let first = arm_first_header_row_mark(&dir);
-    let stop = dir.join("header.head.ahead");
+    let stop = dir.join("confirmed.body");
+    let confirmed = std::fs::read(&stop).unwrap();
     std::fs::write(&stop, b"stop the open after the body replay").unwrap();
     assert!(Store::open_tiny(&dir).is_err());
-    std::fs::remove_file(&stop).unwrap();
+    std::fs::write(&stop, confirmed).unwrap();
     let mark = dir.join(rbitcoin_store::page_guard::HEADER_BODY_MARK);
     assert!(mark.exists());
     let s = Store::open_tiny(&dir).expect("the second open refused the unindexed row");
@@ -797,41 +690,18 @@ fn assert_first_header_row_indexed(s: &Store, first: &HeaderRecord) {
     assert_eq!(s.header_count(), 1);
 }
 
-/// Corrupt `guard/sh-*` marks set `scripthash.dirty` (and rebuild if the body
-/// is also torn), and dirty scripthash indexes with torn body or torn magic
-/// request a rebuild instead of failing open.
+/// Dirty scripthash indexes with a torn body or torn magic request a rebuild
+/// instead of failing open.
 #[test]
-fn open_scripthash_corrupt_mark_and_dirty_torn_index_rebuilds() {
-    use rbitcoin_store::scripthash::{
-        sh_dirty_marked, sh_ovf_body_path, SH_DIRTY_NAME, SH_REBUILD_NAME,
-    };
+fn open_dirty_torn_scripthash_index_rebuilds() {
+    use rbitcoin_store::scripthash::{sh_ovf_body_path, SH_DIRTY_NAME, SH_REBUILD_NAME};
     use std::io::{Seek, SeekFrom, Write};
 
-    // 1. Corrupt sh mark alone marks dirty, removes mark, keeps decodable index.
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    std::fs::create_dir_all(dir.join("guard")).unwrap();
-    std::fs::write(dir.join("guard/sh-ovf"), b"not a guard file").unwrap();
-    drop(Store::open_tiny(&dir).expect("a corrupt sh mark stopped open"));
-    assert!(sh_dirty_marked(&dir));
-    assert!(!dir.join(SH_REBUILD_NAME).exists());
-    assert!(!dir.join("guard/sh-ovf").exists());
-
-    // 2. Dirty + torn alloc header, dirty + torn magic, and corrupt sh mark + torn alloc header.
     let hdr_off = rbitcoin_store::file::FILE_HEADER_LEN as u64;
-    for (use_mark, off, bytes) in [
-        (false, hdr_off, [0xffu8; 4]),
-        (false, 0, [0u8; 4]),
-        (true, hdr_off, [0xffu8; 4]),
-    ] {
+    for (off, bytes) in [(hdr_off, [0xffu8; 4]), (0, [0u8; 4])] {
         let dir = tmp();
         Store::create_tiny(&dir).unwrap().flush().unwrap();
-        if use_mark {
-            std::fs::create_dir_all(dir.join("guard")).unwrap();
-            std::fs::write(dir.join("guard/sh-ovf"), b"not a guard file").unwrap();
-        } else {
-            std::fs::write(dir.join(SH_DIRTY_NAME), [1u8]).unwrap();
-        }
+        std::fs::write(dir.join(SH_DIRTY_NAME), [1u8]).unwrap();
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .open(sh_ovf_body_path(&dir))
@@ -844,43 +714,28 @@ fn open_scripthash_corrupt_mark_and_dirty_torn_index_rebuilds() {
     }
 }
 
-/// Meta 30/31 refuses both widened 96-byte `header.body` and a modern body
-/// forged to a single 96-byte row length, leaving `header.body` untouched.
+/// A `header.body` length that is not whole 88-byte rows is refused, and the
+/// file is left untouched.
 #[test]
-fn open_refuses_96_byte_or_forged_modern_header_body() {
-    use rbitcoin_store::file::FILE_HEADER_LEN;
-    use rbitcoin_store::header_table::HEADER_RECORD_LEN_V24;
-
+fn open_refuses_a_header_body_length_of_partial_rows() {
     let dir = tmp();
     {
         let s = Store::create_tiny(&dir).unwrap();
-        s.put_header(&loose_header(0x61)).unwrap();
+        s.put_header(&loose_header(0x71)).unwrap();
+        s.put_header(&loose_header(0x72)).unwrap();
         s.flush().unwrap();
     }
-    widen_header_body_to_96(&dir);
-    write_store_meta_ver(&dir, 31);
-    let before = std::fs::read(dir.join("header.body")).unwrap();
-    assert_refuses_header_body_size(&dir);
-    assert_eq!(std::fs::read(dir.join("header.body")).unwrap(), before);
-    assert_eq!(read_store_meta_ver(&dir), 31);
-
-    for ver in [30u16, 31] {
-        let dir = tmp();
-        {
-            let s = Store::create_tiny(&dir).unwrap();
-            s.put_header(&loose_header(0x71)).unwrap();
-            s.put_header(&loose_header(0x72)).unwrap();
-            s.flush().unwrap();
-        }
-        write_store_meta_ver(&dir, ver);
-        let body = dir.join("header.body");
-        let mut bytes = std::fs::read(&body).unwrap();
-        let forged = FILE_HEADER_LEN as u64 + HEADER_RECORD_LEN_V24 as u64;
-        bytes[8..16].copy_from_slice(&forged.to_le_bytes());
-        std::fs::write(&body, &bytes).unwrap();
-        assert_refuses_header_body_size(&dir);
-        assert_eq!(std::fs::read(&body).unwrap(), bytes, "meta {ver}");
+    let body = dir.join("header.body");
+    let mut bytes = std::fs::read(&body).unwrap();
+    let forged = rbitcoin_store::file::FILE_HEADER_LEN as u64 + 96;
+    bytes[8..16].copy_from_slice(&forged.to_le_bytes());
+    std::fs::write(&body, &bytes).unwrap();
+    match Store::open_tiny(&dir) {
+        Err(StoreError::Corrupt(m)) => assert_eq!(m, "header body size"),
+        Err(other) => panic!("wrong refusal: {other}"),
+        Ok(_) => panic!("open accepted a header body length that is not 88-byte rows"),
     }
+    assert_eq!(std::fs::read(&body).unwrap(), bytes);
 }
 
 fn loose_header(byte: u8) -> HeaderRecord {
@@ -895,42 +750,6 @@ fn loose_header(byte: u8) -> HeaderRecord {
         size: 0,
         weight: 0,
     }
-}
-
-fn assert_refuses_header_body_size(dir: &Path) {
-    match Store::open_tiny(dir) {
-        Err(StoreError::Corrupt(m)) => assert_eq!(m, "header body size"),
-        Err(other) => panic!("wrong refusal: {other}"),
-        Ok(_) => panic!("open accepted a header body length that is not 88-byte rows"),
-    }
-}
-
-fn widen_header_body_to_96(dir: &Path) {
-    use rbitcoin_store::file::FILE_HEADER_LEN;
-    use rbitcoin_store::header_table::{HEADER_RECORD_LEN, HEADER_RECORD_LEN_V24};
-    let path = dir.join("header.body");
-    let bytes = std::fs::read(&path).unwrap();
-    let logical = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-    assert!(logical <= bytes.len() && logical >= FILE_HEADER_LEN);
-    let body = &bytes[FILE_HEADER_LEN..logical];
-    assert_eq!(body.len() % HEADER_RECORD_LEN, 0);
-    let n = body.len() / HEADER_RECORD_LEN;
-    let mut out = bytes[..FILE_HEADER_LEN].to_vec();
-    for i in 0..n {
-        let start = i * HEADER_RECORD_LEN;
-        out.extend_from_slice(&body[start..start + HEADER_RECORD_LEN]);
-        out.extend_from_slice(&[0u8; HEADER_RECORD_LEN_V24 - HEADER_RECORD_LEN]);
-    }
-    let new_logical = (FILE_HEADER_LEN + n * HEADER_RECORD_LEN_V24) as u64;
-    out[8..16].copy_from_slice(&new_logical.to_le_bytes());
-    std::fs::write(&path, &out).unwrap();
-}
-
-fn poke_logical_len(path: &Path, logical: u64) {
-    let mut f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    use std::io::{Seek, SeekFrom, Write};
-    f.seek(SeekFrom::Start(8)).unwrap();
-    f.write_all(&logical.to_le_bytes()).unwrap();
 }
 
 /// Every `RBT1` stamp under `dir`, as (file, offset, version).
@@ -975,108 +794,52 @@ fn restamp_store(dir: &Path, ver: u16) {
     }
 }
 
-/// Schema 24 (zero `txstat`), 27, and 30 (plain and before a later failure)
-/// all rewrite `meta` to `SCHEMA_VERSION` (31).
+/// Every schema but this build's is refused, and open writes nothing: neither
+/// a store whose `meta` alone names it nor one stamped with it throughout.
 #[test]
-fn schema_24_27_and_30_meta_upgrade_rewrites() {
-    // 1. Occupied schema-24 store creates zero-filled txstat and upgrades meta.
-    let dir = tmp();
-    {
-        let s = Store::create_tiny(&dir).unwrap();
-        let item = coinbase_item([0x25u8; 32], vec![OutputRecord::unspent(50, vec![0x51])]);
-        s.put_tx_full_batch_indexed(&[item], true).unwrap();
-        s.txs.sync_class_a_named(s.txs.count()).unwrap();
-        s.flush().unwrap();
+fn open_refuses_every_other_schema_and_leaves_the_store_alone() {
+    for ver in [13u16, 22, 24, 29, 30, SCHEMA_VERSION + 1] {
+        for whole in [false, true] {
+            let dir = tmp();
+            {
+                let s = Store::create_tiny(&dir).unwrap();
+                let item = coinbase_item([0x25u8; 32], vec![OutputRecord::unspent(50, vec![0x51])]);
+                s.put_tx_full_batch_indexed(&[item], true).unwrap();
+                s.txs.sync_class_a_named(s.txs.count()).unwrap();
+                s.flush().unwrap();
+            }
+            if whole {
+                restamp_store(&dir, ver);
+            } else {
+                write_store_meta_ver(&dir, ver);
+            }
+            let before = store_files(&dir);
+            for open in [Store::open_tiny, Store::open_or_create_tiny] {
+                assert!(
+                    matches!(open(dir.path()), Err(StoreError::BadSchema(v)) if v == ver),
+                    "schema {ver} whole {whole}"
+                );
+            }
+            assert!(store_files(&dir) == before, "schema {ver} whole {whole}");
+        }
     }
-    std::fs::remove_file(dir.join("txstat.body")).unwrap();
-    write_store_meta_ver(&dir, 24);
-    let s = Store::open_tiny(&dir).unwrap();
-    assert_eq!(s.txs.txstat.count(), 1);
-    assert_eq!(s.txs.txstat.get_cell(Fk(1)).unwrap(), [0u8; 8]);
-    drop(s);
-    assert_eq!(read_store_meta_ver(&dir), SCHEMA_VERSION);
-    assert!(dir.join("txstat.body").is_file());
-
-    // 2. Schema 27 and plain schema 30 restamp rewrite meta to 31.
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    write_store_meta_ver(&dir, 27);
-    drop(Store::open_tiny(&dir).unwrap());
-    assert_eq!(read_store_meta_ver(&dir), SCHEMA_VERSION);
-
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    restamp_store(&dir, 30);
-    assert_eq!(read_store_meta_ver(&dir), 30);
-    drop(Store::open_tiny(&dir).unwrap());
-    assert_eq!((read_store_meta_ver(&dir), SCHEMA_VERSION), (31, 31));
-
-    // 3. Schema 30 rewrites meta to 31 before a later open failure.
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    write_store_meta_ver(&dir, 30);
-    let delta = dir.join("spent.delta");
-    std::fs::remove_dir_all(&delta).unwrap();
-    std::fs::write(&delta, b"x").unwrap();
-    assert!(Store::open_tiny(&dir).is_err());
-    assert_eq!(read_store_meta_ver(&dir), SCHEMA_VERSION);
 }
 
-/// Pruned schema-26 durable meta rewrite, future-schema `BadSchema`, and
-/// pre-22 `PRE22_WIPE` refusal without mutating meta.
-#[test]
-fn pruned_schema_26_future_and_pre22_meta_checks() {
-    // 1. Pruned schema 26 keeps creates and fsyncs meta rewrite before witness cut.
-    let dir = tmp();
-    {
-        let s = Store::create_tiny(&dir).unwrap();
-        let item = coinbase_item([0x27u8; 32], vec![OutputRecord::unspent(50, vec![0x51])]);
-        s.put_tx_full_batch_indexed(&[item], true).unwrap();
-        s.txs.sync_class_a_named(s.txs.count()).unwrap();
-        s.flush().unwrap();
+/// Every file under `dir` with its bytes.
+fn store_files(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for ent in std::fs::read_dir(&d).unwrap() {
+            let p = ent.unwrap().path();
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                out.insert(p.clone(), std::fs::read(&p).unwrap());
+            }
+        }
     }
-    write_store_meta_ver(&dir, 26);
-    let header = rbitcoin_store::file::FILE_HEADER_LEN as u64;
-    for name in [
-        "seqsigwit.loc",
-        "seqsigwit.off",
-        "seqsigwit.loc.ovf",
-        "seqsigwit.body",
-    ] {
-        poke_logical_len(&dir.join(name), header);
-    }
-    std::fs::write(dir.join("seqsigwit.prune"), u32::MAX.to_le_bytes()).unwrap();
-    rbitcoin_store::file::arm_fsync_dir_trace();
-    let s = Store::open_tiny(&dir).unwrap();
-    assert_eq!(s.txs.count(), 1);
-    drop(s);
-    assert_eq!(read_store_meta_ver(&dir), SCHEMA_VERSION);
-    let synced = rbitcoin_store::file::take_fsynced_dirs();
-    assert!(synced.iter().any(|p| p == dir.path()), "synced {synced:?}");
-
-    // 2. Schema past this binary fails with BadSchema.
-    let dir = tmp();
-    write_store_meta_ver(&dir, SCHEMA_VERSION + 1);
-    assert!(matches!(
-        check_meta(&dir),
-        Err(StoreError::BadSchema(v)) if v == SCHEMA_VERSION + 1
-    ));
-
-    // 3. Pre-22 schemas refuse with PRE22_WIPE and leave meta untouched.
-    for ver in [21u16, 13u16] {
-        let dir = tmp();
-        Store::create_tiny(&dir).unwrap().flush().unwrap();
-        write_store_meta_ver(&dir, ver);
-        assert!(matches!(
-            Store::open_tiny(&dir),
-            Err(StoreError::Corrupt(m)) if m == PRE22_WIPE
-        ));
-        assert_eq!(
-            read_store_meta_ver(&dir),
-            ver,
-            "meta {ver} must not rewrite"
-        );
-    }
+    out
 }
 
 fn write_store_meta_ver(dir: &Path, ver: u16) {
@@ -1085,65 +848,9 @@ fn write_store_meta_ver(dir: &Path, ver: u16) {
     std::fs::write(dir.join("meta"), bytes).unwrap();
 }
 
-fn read_store_meta_ver(dir: &Path) -> u16 {
-    let bytes = std::fs::read(dir.join("meta")).unwrap();
-    u16::from_le_bytes([bytes[4], bytes[5]])
-}
-
-fn ovf_data_len(dir: &Path) -> u64 {
-    let bytes = std::fs::read(dir.join("create.loc.ovf")).unwrap();
-    let logical = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    logical - rbitcoin_store::file::FILE_HEADER_LEN as u64
-}
-
-fn write_legacy_create_ovf_v22(dir: &Path, rows: &[(u64, u16, u16)]) {
-    use rbitcoin_primitives::TableKind;
-    use rbitcoin_store::file::FILE_HEADER_LEN;
-    let mut payload = Vec::new();
-    for &(fk, st, n) in rows {
-        payload.extend_from_slice(&fk.to_le_bytes());
-        payload.extend_from_slice(&st.to_le_bytes());
-        payload.extend_from_slice(&n.to_le_bytes());
-    }
-    let logical = FILE_HEADER_LEN as u64 + payload.len() as u64;
-    let mut blob = vec![0u8; FILE_HEADER_LEN];
-    blob[0..4].copy_from_slice(&STORE_MAGIC);
-    blob[4..6].copy_from_slice(&22u16.to_le_bytes());
-    blob[6..8].copy_from_slice(&TableKind::DeltaLoc.as_u16().to_le_bytes());
-    blob[8..16].copy_from_slice(&logical.to_le_bytes());
-    blob.extend_from_slice(&payload);
-    std::fs::write(dir.join("create.loc.ovf"), blob).unwrap();
-}
-
-fn snapshot_create_ovf_as_v22_12b(dir: &Path) {
-    use rbitcoin_store::file::FILE_HEADER_LEN;
-    let bytes = std::fs::read(dir.join("create.loc.ovf")).unwrap();
-    let logical = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    let data = &bytes[FILE_HEADER_LEN..logical as usize];
-    let mut rows = Vec::new();
-    if data.len().is_multiple_of(16)
-        && (!data.len().is_multiple_of(12) || { data.len() >= 16 && data[10..12] == [0, 0] })
-    {
-        for chunk in data.as_chunks::<16>().0 {
-            let fk = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
-            let st = u32::from_le_bytes(chunk[8..12].try_into().unwrap());
-            let n = u32::from_le_bytes(chunk[12..16].try_into().unwrap());
-            rows.push((fk, st as u16, n as u16));
-        }
-    } else {
-        for chunk in data.as_chunks::<12>().0 {
-            let fk = u64::from_le_bytes(chunk[0..8].try_into().unwrap());
-            let st = u16::from_le_bytes(chunk[8..10].try_into().unwrap());
-            let n = u16::from_le_bytes(chunk[10..12].try_into().unwrap());
-            rows.push((fk, st, n));
-        }
-    }
-    write_legacy_create_ovf_v22(dir, &rows);
-}
-
 #[test]
-fn fat_txout_schema22_ovf_rewrite_and_seqsigwit_prevouts() {
-    // 1. Fat txout past u16 strides survives reopen; meta+prevouts & seqsigwit range work.
+fn fat_txout_reopen_and_seqsigwit_prevouts() {
+    // Fat txout past u16 strides survives reopen; meta+prevouts & seqsigwit range work.
     let dir = tmp();
     let s = Store::create_tiny(&dir).unwrap();
     let item1 = coinbase_item(
@@ -1161,57 +868,6 @@ fn fat_txout_schema22_ovf_rewrite_and_seqsigwit_prevouts() {
     drop(s);
     let s = Store::open_tiny(&dir).unwrap();
     assert_eq!(s.get_tx_full(fks[0]).unwrap().2[0].script.len(), 524_288);
-
-    // 2. Schema-22 occupied store rewrites 12-byte create.loc.ovf to 16-byte on open.
-    let dir = tmp();
-    let n_out = 256u32;
-    {
-        let s = Store::create_tiny(&dir).unwrap();
-        let outs = vec![OutputRecord::unspent(1, vec![0x51]); n_out as usize];
-        let item = coinbase_item([0x22u8; 32], outs);
-        s.put_tx_full_batch_indexed(&[item], true).unwrap();
-        s.txs.sync_class_a_named(s.txs.count()).unwrap();
-        s.flush().unwrap();
-    }
-    snapshot_create_ovf_as_v22_12b(&dir);
-    write_store_meta_ver(&dir, 22);
-    assert_eq!(ovf_data_len(&dir), 12);
-    let s = Store::open_tiny(&dir).unwrap();
-    let (tx, _ins, outs) = s.get_tx_full(Fk(1)).unwrap();
-    assert_eq!((tx.output_count, outs.len()), (n_out, n_out as usize));
-    drop(s);
-    assert_eq!(
-        (read_store_meta_ver(&dir), ovf_data_len(&dir)),
-        (SCHEMA_VERSION, 16)
-    );
-}
-
-#[test]
-fn open_scripthash_runs_leftovers_and_unreadable_error() {
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap().flush().unwrap();
-    let runs = dir.join("scripthash.runs");
-    std::fs::create_dir_all(&runs).unwrap();
-    std::fs::write(runs.join("000001.run"), b"not a catalog").unwrap();
-    std::fs::write(runs.join("SEAL"), b"seal").unwrap();
-    Store::open_tiny(&dir).unwrap();
-    assert!(!runs.join("000001.run").exists());
-    assert_eq!(std::fs::read(runs.join("SEAL")).unwrap(), b"seal");
-
-    let dir2 = tmp();
-    Store::create_tiny(&dir2).unwrap().flush().unwrap();
-    assert!(!dir2.join("scripthash.runs").exists());
-    Store::open_tiny(&dir2).unwrap();
-
-    // Unreadable scripthash.runs file fails open with path in error.
-    let dir3 = tmp();
-    Store::create_tiny(&dir3).unwrap().flush().unwrap();
-    std::fs::write(dir3.join("scripthash.runs"), b"not a directory").unwrap();
-    let msg = Store::open_tiny(&dir3)
-        .err()
-        .expect("open must fail when leftovers cannot be read")
-        .to_string();
-    assert!(msg.contains("scripthash.runs"), "{msg}");
 }
 
 #[test]
@@ -2140,55 +1796,9 @@ fn tip_then_any_connected_in_cold_beats_unconnected_hot() {
 }
 
 #[test]
-fn create_does_not_write_archive_epoch() {
+fn height_fence_has_reorg_holes() {
     let dir = tmp();
     let s = Store::create_tiny(&dir).unwrap();
-    assert!(
-        !dir.join("archive_epoch").exists(),
-        "unread leftover must not be created"
-    );
-    assert!(dir.join("spent.ovf").exists());
-    assert!(!dir.join("spenders.body").exists());
-    assert!(!dir.join("tx.body").exists());
-    assert!(!dir.join("wire").exists());
-    s.flush().unwrap();
-    drop(s);
-    std::fs::write(dir.join("archive_epoch"), b"junk").unwrap();
-    std::fs::create_dir_all(dir.join("wire")).unwrap();
-    std::fs::write(dir.join("wire").join("leftover"), b"x").unwrap();
-    std::fs::write(dir.join("sp_tweaks.idx"), b"old-idx").unwrap();
-    std::fs::write(dir.join("sp_tweaks.body"), b"old-body").unwrap();
-    rbitcoin_log::capture_logs(true);
-    let s = Store::open_tiny(&dir).unwrap();
-    let logs = rbitcoin_log::take_logs();
-    rbitcoin_log::capture_logs(false);
-    let warned = |needle: &str| {
-        logs.iter()
-            .any(|(level, line)| *level == rbitcoin_log::Level::Warn && line.contains(needle))
-    };
-    assert!(warned("dropping leftover archive_epoch"), "{logs:?}");
-    assert!(warned("dropping leftover store/wire"), "{logs:?}");
-    // The hint names the flag the node parses; `--sptweaks` exits 2.
-    assert!(
-        warned("dropping leftover sp_tweaks.idx/body files")
-            && warned("--sp-tweaks backfill regenerates"),
-        "{logs:?}"
-    );
-    assert!(!dir.join("archive_epoch").exists());
-    assert!(!dir.join("wire").exists());
-    assert!(!dir.join("sp_tweaks.idx").is_file());
-    assert!(!dir.join("sp_tweaks.body").is_file());
-    drop(s);
-}
-
-#[test]
-fn create_does_not_write_tx_height_and_fence_has_reorg_holes() {
-    let dir = tmp();
-    let s = Store::create_tiny(&dir).unwrap();
-    assert!(
-        !dir.join("tx_height.body").exists(),
-        "live create must not write tx_height.body"
-    );
     s.header_txs
         .put_range(&rbitcoin_store::ClassCWrite::new(), Fk(1), Fk(1), 2)
         .unwrap();
@@ -2212,29 +1822,9 @@ fn create_does_not_write_tx_height_and_fence_has_reorg_holes() {
     assert_eq!(s.tx_height_get(Fk(6)).unwrap(), Some(1));
     s.flush().unwrap();
     drop(s);
-    assert!(!dir.join("tx_height.body").exists());
-    // Leftover 15 file is unlinked on open.
-    std::fs::write(dir.join("tx_height.body"), b"junk").unwrap();
     let s = Store::open_tiny(&dir).unwrap();
-    assert!(!dir.join("tx_height.body").exists());
     assert_eq!(s.tx_height_get(Fk(5)).unwrap(), None);
     assert_eq!(s.tx_height_get(Fk(6)).unwrap(), Some(1));
-}
-
-#[test]
-fn open_renames_legacy_inwit_and_inputs_stems() {
-    let dir = tmp();
-    Store::create_tiny(&dir).unwrap();
-    std::fs::rename(dir.join("seqsigwit.body"), dir.join("inwit.body")).unwrap();
-    std::fs::rename(dir.join("seqsigwit.loc"), dir.join("inwit.loc")).unwrap();
-    std::fs::rename(dir.join("input.loc"), dir.join("inputs.loc")).unwrap();
-    std::fs::rename(dir.join("input.off"), dir.join("inputs.off")).unwrap();
-    std::fs::rename(dir.join("input.body"), dir.join("inputs.body")).unwrap();
-    Store::open_tiny(&dir).unwrap();
-    assert!(dir.join("seqsigwit.body").is_file() && dir.join("seqsigwit.loc").is_file());
-    assert!(!dir.join("inwit.body").exists());
-    assert!(dir.join("input.loc").is_file() && dir.join("input.body").is_file());
-    assert!(!dir.join("inputs.loc").exists());
 }
 
 #[test]
@@ -2292,15 +1882,15 @@ fn split_store_layout_reloc_guard_and_roundtrip() {
     assert!(s.tx_seqsigwit_range(fks[0]).unwrap().1 > 0);
     assert!(!hot.join("seqsigwit.body").exists());
 
-    // 2. seqsigwit_files_present triggers on any single seqsigwit filename or all three.
+    // 2. seqsigwit_files_present triggers on any single seqsigwit filename or both.
     let dir = tmp();
     assert!(!seqsigwit_files_present(&dir));
-    for name in ["seqsigwit.body", "seqsigwit.loc", "seqsigwit.idx"] {
+    for name in ["seqsigwit.body", "seqsigwit.loc"] {
         let only = tmp();
         std::fs::write(only.join(name), []).unwrap();
         assert!(seqsigwit_files_present(&only), "{name}");
     }
-    for name in ["seqsigwit.body", "seqsigwit.loc", "seqsigwit.idx"] {
+    for name in ["seqsigwit.body", "seqsigwit.loc"] {
         std::fs::write(dir.join(name), []).unwrap();
     }
     assert!(seqsigwit_files_present(&dir));
@@ -2717,9 +2307,9 @@ fn kill_first_start_unreadable_empty_store_is_not_replaced() {
     std::fs::set_permissions(&confirmed, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-/// Leftover OA artifacts open cleanly and materialize; a finished index survives reopen.
+/// An unindexed store materializes after reopen; a finished index survives one.
 #[test]
-fn kill_first_start_leftover_oa_and_finished_index_survive_reopen() {
+fn unindexed_and_finished_scripthash_survive_reopen() {
     let dir = tmp();
     let (txid, script) = ([10u8; 32], vec![0x51]);
     let fk = {
@@ -2733,15 +2323,11 @@ fn kill_first_start_leftover_oa_and_finished_index_survive_reopen() {
         fks[0]
     };
     let txid_bytes = std::fs::read(dir.join("txid.body")).unwrap();
-    std::fs::write(dir.join("scripthash.head"), b"leftover-oa").unwrap();
-    std::fs::write(dir.join("scripthash.ovf").join("000000"), b"not-shsr").unwrap();
 
     let s = Store::open_or_create_tiny(&dir).unwrap();
     assert_eq!(std::fs::read(dir.join("txid.body")).unwrap(), txid_bytes);
     assert_eq!(s.get_tx_full(fk).unwrap().0.txid, txid);
     assert!(dir.join("scripthash.body").is_dir());
-    assert!(!dir.join("scripthash.head").exists());
-    assert!(!dir.join("scripthash.ovf").join("000000").exists());
     drop(s);
     let s = Store::open_or_create_tiny(&dir).unwrap();
     assert_eq!(s.get_tx_full(fk).unwrap().0.txid, txid);
@@ -2759,7 +2345,7 @@ fn kill_first_start_leftover_oa_and_finished_index_survive_reopen() {
     assert!(!s.scripthash.entries(&sh).unwrap().is_empty());
     drop(s);
 
-    // Finished index survives reopen while corrupt overflow segment is dropped.
+    // Finished index survives reopen.
     let dir = tmp();
     let (txid, script) = ([11u8; 32], vec![0x52]);
     let fk = {
@@ -2778,13 +2364,11 @@ fn kill_first_start_leftover_oa_and_finished_index_survive_reopen() {
     let (mphf_path, val_path) = shard_mphf_val(&dir.join("scripthash.head"));
     let mphf = std::fs::read(&mphf_path).unwrap();
     let val = std::fs::read(&val_path).unwrap();
-    std::fs::write(dir.join("scripthash.ovf").join("000001"), b"not-shsr").unwrap();
 
     let s = Store::open_or_create_tiny(&dir).unwrap();
     assert_eq!(std::fs::read(dir.join("txid.body")).unwrap(), txid_bytes);
     assert_eq!(std::fs::read(&mphf_path).unwrap(), mphf);
     assert_eq!(std::fs::read(&val_path).unwrap(), val);
-    assert!(!dir.join("scripthash.ovf").join("000001").exists());
     assert_eq!(s.get_tx_full(fk).unwrap().0.txid, txid);
     assert!(s.scripthash.has_durable_index());
     let sh = rbitcoin_store::script_hash(&script);
@@ -3013,8 +2597,8 @@ fn trim_prealloc_serializes_with_concurrent_txstat_overflow_stamps() {
         .unwrap()
         .1
         .is_some());
-    // Keep the block stamp inside sector 0 (`32..432` = 400 B for 50 rows) so
-    // the write-probe sector rule stays `ONE_SECTOR`, while 80 repeated stamps
+    // The block stamp stays inside sector 0 (`32..432` = 400 B for 50 rows),
+    // while 80 repeated stamps
     // append ~40 KiB of overflow blobs across ~10 4 KiB boundaries in `txstat.ovf`.
     let n_tx = 50usize;
     let items: Vec<_> = (0..n_tx)

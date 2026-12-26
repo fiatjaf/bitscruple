@@ -1,3 +1,0 @@
-Fixed
-
-- **A disk fault while connecting a block no longer marks a valid sibling invalid, or stalls every later block.** When two equal-work blocks raced for the tip and a store fault hit the winner after it had become the tip, the other block was marked invalid on disk, though nothing was wrong with it. It is now left unjudged. With `--block-filter-index` or `--sp-tweaks`, one failed append also made every later block report a store fault until restart: confirmed transactions stayed in the mempool and subscribers heard of no new tip. Blocks now connect, and the index builder writes the missing rows.

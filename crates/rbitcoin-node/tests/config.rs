@@ -2,7 +2,6 @@ use rbitcoin_consensus::Milestone;
 use rbitcoin_node::config::*;
 use rbitcoin_store::HeadScale;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 fn tmp() -> PathBuf {
     rbitcoin_store::testutil::fresh_path("node-cfg")
@@ -225,163 +224,9 @@ fn external_ip_accepts_a_v3_onion_and_rejects_garbage() {
 }
 
 #[test]
-fn sv2_tp_apply_kv_and_listen_requires_authority() {
-    let mut c = NodeConfig::default()
-        .with_datadir(tmp())
-        .with_test_chain(rbitcoin_consensus::ChainParams::fake());
-    assert_eq!(c.sv2_tp_listen, None);
-    assert_eq!(c.sv2_tp_cert_validity_secs, 3600);
-    assert_eq!(c.sv2_tp_stale_grace, Duration::from_secs(10));
-    assert_eq!(c.sv2_tp_idle_timeout, Duration::ZERO);
-    assert_eq!(c.sv2_tp_fee_delta, 1000);
-    assert_eq!(c.sv2_tp_template_interval, Duration::from_secs(5));
-    assert_eq!(c.sv2_tp_netgroup_sessions, 4);
-    for (k, v) in [
-        ("sv2_tp_listen", "127.0.0.1:8442"),
-        ("sv2_tp_cert_validity", "600"),
-        ("sv2_tp_stale_grace", "0"),
-        ("sv2_tp_idle_timeout", "86400"),
-        ("sv2_tp_fee_delta", "0"),
-        ("sv2_tp_template_interval", "86400"),
-        ("sv2_tp_netgroup_sessions", "8"),
-    ] {
-        assert_eq!(c.apply_kv(k, v).unwrap(), ConfApply::Applied);
-    }
-    assert_eq!(c.sv2_tp_listen, Some("127.0.0.1:8442".parse().unwrap()));
-    assert_eq!(c.sv2_tp_cert_validity_secs, 600);
-    assert_eq!(c.sv2_tp_stale_grace, Duration::ZERO);
-    assert_eq!(c.sv2_tp_idle_timeout, Duration::from_secs(86400));
-    assert_eq!(c.sv2_tp_fee_delta, 0);
-    assert_eq!(c.sv2_tp_template_interval, Duration::from_secs(86400));
-    assert_eq!(c.sv2_tp_netgroup_sessions, 8);
-    let no_auth = c.validate().unwrap_err();
-    assert!(
-        format!("{no_auth}").contains("sv2-tp-authority-sec"),
-        "{no_auth}"
-    );
-    assert_eq!(
-        c.apply_kv("sv2_tp_authority_sec", &"07".repeat(32))
-            .unwrap(),
-        ConfApply::Applied
-    );
-    assert_eq!(c.sv2_tp_authority_sec, Some(Sv2AuthoritySecret([7; 32])));
-    assert!(c.validate().is_ok());
-
-    let zero = "00".repeat(32);
-    let not_hex = "zz".repeat(32);
-    for (k, v) in [
-        ("sv2_tp_listen", "nope"),
-        ("sv2_tp_authority_sec", "07"),
-        ("sv2_tp_authority_sec", zero.as_str()),
-        ("sv2_tp_authority_sec", not_hex.as_str()),
-        ("sv2_tp_cert_validity", "0"),
-        ("sv2_tp_stale_grace", "-1"),
-        ("sv2_tp_stale_grace", "86401"),
-        ("sv2_tp_idle_timeout", "-1"),
-        ("sv2_tp_idle_timeout", "86401"),
-        ("sv2_tp_cert_validity", "4294967296"),
-        ("sv2_tp_fee_delta", "-1"),
-        ("sv2_tp_template_interval", "0"),
-        ("sv2_tp_template_interval", "86401"),
-        ("sv2_tp_netgroup_sessions", "0"),
-        ("sv2_tp_netgroup_sessions", "9"),
-    ] {
-        let e = format!("{}", c.apply_kv(k, v).unwrap_err());
-        assert!(e.contains(k), "garbage must name the knob: {e}");
-    }
-}
-
-/// Authority secrets load from hex or key-utils base58check (inline or file)
-/// and never echo in `Debug` output or error messages.
-#[test]
-fn sv2_tp_authority_secret_file_base58check_and_redaction() {
-    let dir = tmp();
-    std::fs::create_dir_all(&dir).unwrap();
-    let hex = "07".repeat(32);
-    let mut c = NodeConfig::default().with_datadir(dir.clone());
-    let key = dir.join("sv2-authority.key");
-    std::fs::write(&key, format!("{hex}\n")).unwrap();
-    assert_eq!(
-        c.apply_kv("sv2_tp_authority_sec_file", key.to_str().unwrap())
-            .unwrap(),
-        ConfApply::Applied
-    );
-    assert_eq!(c.sv2_tp_authority_sec, Some(Sv2AuthoritySecret([7; 32])));
-
-    let mut inline = NodeConfig::default();
-    inline.apply_kv("sv2_tp_authority_sec", &hex).unwrap();
-    let dbg = format!("{inline:?}");
-    assert!(
-        dbg.contains("sv2_tp_authority_sec") && !dbg.contains("[7, 7") && !dbg.contains(&hex),
-        "never print the key: {dbg}"
-    );
-    let e = format!(
-        "{}",
-        inline
-            .apply_kv("sv2_tp_authority_sec_file", &hex)
-            .unwrap_err()
-    );
-    assert!(
-        e.contains("sv2_tp_authority_sec_file") && !e.contains(&hex),
-        "never echo the key: {e}"
-    );
-
-    let bad = dir.join("sv2-bad.key");
-    std::fs::write(&bad, "00".repeat(32)).unwrap();
-    let missing = dir.join("sv2-missing.key");
-    for p in [&bad, &missing] {
-        let e = format!(
-            "{}",
-            c.apply_kv("sv2_tp_authority_sec_file", p.to_str().unwrap())
-                .unwrap_err()
-        );
-        assert!(
-            e.contains("sv2_tp_authority_sec_file") && !e.contains(&"00".repeat(32)),
-            "never echo the key: {e}"
-        );
-    }
-
-    // key-utils 1.2.0 vector: SRI base58check secret -> expected pubkey.
-    let secret = "zmBEmPhqo3A92FkiLVvyCz6htc3e53ph3ZbD4ASqGaLjwnFLi";
-    let b58_file = dir.join("sv2-authority-b58.key");
-    std::fs::write(&b58_file, format!("{secret}\n")).unwrap();
-    for (k, v) in [
-        ("sv2_tp_authority_sec", secret),
-        ("sv2_tp_authority_sec_file", b58_file.to_str().unwrap()),
-    ] {
-        let mut cfg = NodeConfig::default().with_datadir(dir.clone());
-        assert_eq!(cfg.apply_kv(k, v).unwrap(), ConfApply::Applied);
-        let kp = bitcoin::secp256k1::Keypair::from_seckey_slice(
-            &bitcoin::secp256k1::Secp256k1::new(),
-            &cfg.sv2_tp_authority_sec.unwrap().0,
-        )
-        .unwrap();
-        let mut pk = vec![1, 0];
-        pk.extend(kp.x_only_public_key().0.serialize());
-        assert_eq!(
-            bitcoin::base58::encode_check(&pk),
-            "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan"
-        );
-    }
-    let bad_check = format!("{}1", &secret[..secret.len() - 1]);
-    let e = format!(
-        "{}",
-        NodeConfig::default()
-            .apply_kv("sv2_tp_authority_sec", &bad_check)
-            .unwrap_err()
-    );
-    assert!(
-        e.contains("sv2_tp_authority_sec") && !e.contains(&bad_check),
-        "never echo the key: {e}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn max_sh_creates_and_esplora_block_template_apply_kv() {
+fn max_sh_creates_apply_kv() {
     let mut c = NodeConfig::default();
     assert_eq!(c.max_sh_creates, rbitcoin_query::DEFAULT_MAX_SH_CREATES);
-    assert!(!c.esplora_block_template);
     assert_eq!(
         c.apply_kv("max_sh_creates", "100").unwrap(),
         ConfApply::Applied
@@ -413,16 +258,6 @@ fn max_sh_creates_and_esplora_block_template_apply_kv() {
         format!("{bad}").contains("max_sh_creates"),
         "garbage must name the knob: {bad}"
     );
-    assert_eq!(
-        c.apply_kv("esplora_block_template", "1").unwrap(),
-        ConfApply::Applied
-    );
-    assert!(c.esplora_block_template);
-    match c.apply_kv("esplorablocktemplate", "0").unwrap() {
-        ConfApply::Unknown(k) => assert_eq!(k, "esplorablocktemplate"),
-        other => panic!("{other:?}"),
-    }
-    assert!(c.esplora_block_template);
 }
 
 #[test]

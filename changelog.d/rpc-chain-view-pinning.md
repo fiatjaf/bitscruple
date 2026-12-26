@@ -1,1 +1,0 @@
-- Unify `rbitcoin-rpc` reorg pinning (`getblockheader`, `getblock`, `rest::headers`, `getblockstats`, `getmininginfo`, `gettxoutsetinfo`, `getrawtransaction`) onto `ChainView` helpers on `RpcContext` and collapse 7 debug `thread_local!` reorg hooks into one scoped `ChainViewHookPoint` seam.

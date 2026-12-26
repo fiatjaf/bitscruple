@@ -98,7 +98,7 @@ impl PackedCreate for std::sync::Arc<(TxRecord, Vec<OutputRecord>)> {
 pub enum InputParent {
     /// `PREV_ON_INPUTS`: `input.body` has not been applied.
     Unstamped,
-    /// Legacy `NULL_PREV` / consensus coinbase null prevout.
+    /// Consensus coinbase null prevout.
     Coinbase,
     /// Wire input whose Class A parent fk is not known yet. Vout is the wire index.
     Unlinked { vout: u32 },
@@ -130,9 +130,7 @@ impl InputParent {
 /// Class A input + BIP141 witness.
 ///
 /// `seqsigwit` stores sequence, scriptSig, and witness. The parent edge is
-/// `input.body`. New records set [`input_flags::PREV_ON_INPUTS`] and omit
-/// `create_fk` and vout. A record without that bit is the legacy layout:
-/// coinbase `NULL_PREV`, otherwise `create_fk:u64` LE plus CompactSize vout.
+/// `input.body`, never here: every record sets [`input_flags::PREV_ON_INPUTS`].
 ///
 /// [`Self::prev_txid`] is a soft cache for wire rebuild. Encoding never writes it.
 /// [`Self::parent`] on a new record is filled from `input.body` after decode.
@@ -232,24 +230,6 @@ impl InputRecord {
         out
     }
 
-    /// Skip past one legacy input after reading its inline prevout.
-    ///
-    /// Returns `(create_fk, prev_index, bytes_consumed)`. Coinbase → `(NULL, u32::MAX, …)`.
-    /// A [`input_flags::PREV_ON_INPUTS`] record has no prevout here.
-    pub fn decode_prevout_at(buf: &[u8]) -> Result<(Fk, u32, usize), StoreError> {
-        if buf.is_empty() {
-            return Err(StoreError::Corrupt("short input record"));
-        }
-        let flags = buf[0];
-        let mut off = 1usize;
-        check_seqsigwit_flags(flags)?;
-        let Some((create_fk, prev_index)) = read_inline_prevout(buf, flags, &mut off)? else {
-            return Err(StoreError::Corrupt("seqsigwit prevout is on inputs"));
-        };
-        skip_seq_script_witness(buf, flags, &mut off)?;
-        Ok((create_fk, prev_index, off))
-    }
-
     /// Decode one input; returns (record, bytes_consumed).
     ///
     /// `prev_txid` is left zero; fill from create body when wire needs it.
@@ -260,22 +240,6 @@ impl InputRecord {
         let flags = buf[0];
         let mut off = 1usize;
         check_seqsigwit_flags(flags)?;
-        let parent = match read_inline_prevout(buf, flags, &mut off)? {
-            Some((create_fk, prev_index)) => {
-                if create_fk.is_null() {
-                    if prev_index != u32::MAX {
-                        return Err(StoreError::Corrupt("invariant: input parent sentinel"));
-                    }
-                    InputParent::Coinbase
-                } else {
-                    InputParent::Prevout {
-                        create_fk,
-                        vout: prev_index,
-                    }
-                }
-            }
-            None => InputParent::Unstamped,
-        };
         let sequence = if flags & input_flags::SEQ_FINAL != 0 {
             u32::MAX
         } else {
@@ -325,7 +289,7 @@ impl InputRecord {
         Ok((
             Self {
                 prev_txid: [0u8; 32],
-                parent,
+                parent: InputParent::Unstamped,
                 sequence,
                 script_sig,
                 witness,
@@ -421,14 +385,6 @@ pub fn encode_input_run_secret(
     }
 }
 
-/// Inline `create_fk` and vout are present only when neither location bit is set.
-fn has_inline_prevout(flags: u8) -> bool {
-    if flags & input_flags::NULL_PREV != 0 {
-        return false;
-    }
-    flags & input_flags::PREV_ON_INPUTS == 0
-}
-
 /// XOR script_sig + witness item bytes inside an already-encoded input record.
 pub fn xor_script_regions_in_input(
     buf: &mut [u8],
@@ -440,17 +396,6 @@ pub fn xor_script_regions_in_input(
     }
     let flags = buf[start];
     let mut off = start + 1;
-    if has_inline_prevout(flags) {
-        if off + 8 > buf.len() {
-            return;
-        }
-        off += 8;
-        let Ok((vout, n)) = read_compact_size(&buf[off..]) else {
-            return;
-        };
-        let _ = vout;
-        off += n;
-    }
     if flags & input_flags::SEQ_FINAL == 0 {
         off += 4;
     }
@@ -577,10 +522,10 @@ fn check_input_count_fits(buf: &[u8], count: u32) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// OS page size (legacy constant; body packing is 8-byte aligned only in schema 13).
+/// OS page size (body packing itself is 8-byte aligned).
 pub const BODY_PAGE_SIZE: u64 = 4096;
 
-/// Encode `txout.body` (schema 17) with optional at-rest XOR of scriptPubKey.
+/// Encode `txout.body` with optional at-rest XOR of scriptPubKey.
 ///
 /// Inputs and witness go to [`encode_seqsigwit_with_secret`]. Spender slots
 /// go to [`encode_spent_zeros`]. `inputs` is the count assert only.
@@ -646,101 +591,15 @@ pub fn u64_span_fits(buf_len: usize, off: usize, n: u64) -> bool {
 
 #[doc(hidden)]
 pub fn check_seqsigwit_flags(flags: u8) -> Result<(), StoreError> {
-    if flags & input_flags::RESERVED_HIGH != 0 {
+    if flags & input_flags::RESERVED != 0 {
         return Err(StoreError::Corrupt("seqsigwit reserved flags"));
     }
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn skip_seq_script_witness(buf: &[u8], flags: u8, off: &mut usize) -> Result<(), StoreError> {
-    skip_sequence(buf, flags, off)?;
-    skip_script(buf, flags, off)?;
-    skip_witness(buf, flags, off)
-}
-
-#[doc(hidden)]
-pub fn skip_sequence(buf: &[u8], flags: u8, off: &mut usize) -> Result<(), StoreError> {
-    if flags & input_flags::SEQ_FINAL != 0 {
-        return Ok(());
-    }
-    if buf.len() < *off + 4 {
-        return Err(StoreError::Corrupt("input sequence truncated"));
-    }
-    *off += 4;
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn skip_script(buf: &[u8], flags: u8, off: &mut usize) -> Result<(), StoreError> {
-    if flags & input_flags::EMPTY_SCRIPT != 0 {
-        return Ok(());
-    }
-    let (slen, n) = read_compact_size(&buf[*off..])?;
-    *off += n;
-    if !u64_span_fits(buf.len(), *off, slen) {
-        return Err(StoreError::Corrupt("input script truncated"));
-    }
-    *off += slen as usize;
-    Ok(())
-}
-
-#[doc(hidden)]
-pub fn skip_witness(buf: &[u8], flags: u8, off: &mut usize) -> Result<(), StoreError> {
-    if flags & input_flags::EMPTY_WITNESS != 0 {
-        return Ok(());
-    }
-    let (nw, n) = read_compact_size(&buf[*off..])?;
-    *off += n;
-    if !u64_span_fits(buf.len(), *off, nw) {
-        return Err(StoreError::Corrupt("witness item truncated"));
-    }
-    for _ in 0..nw {
-        skip_witness_item(buf, off)?;
+    if flags & input_flags::PREV_ON_INPUTS == 0 {
+        return Err(StoreError::Corrupt(
+            "seqsigwit record without its input flag",
+        ));
     }
     Ok(())
-}
-
-#[doc(hidden)]
-pub fn skip_witness_item(buf: &[u8], off: &mut usize) -> Result<(), StoreError> {
-    let (ilen, n) = read_compact_size(&buf[*off..])?;
-    *off += n;
-    if !u64_span_fits(buf.len(), *off, ilen) {
-        return Err(StoreError::Corrupt("witness item truncated"));
-    }
-    *off += ilen as usize;
-    Ok(())
-}
-
-/// `Some` is a legacy inline prevout. `None` means [`input_flags::PREV_ON_INPUTS`].
-#[doc(hidden)]
-pub fn read_inline_prevout(
-    buf: &[u8],
-    flags: u8,
-    off: &mut usize,
-) -> Result<Option<(Fk, u32)>, StoreError> {
-    if flags & input_flags::PREV_ON_INPUTS != 0 {
-        return Ok(None);
-    }
-    if flags & input_flags::NULL_PREV != 0 {
-        return Ok(Some((Fk::NULL, u32::MAX)));
-    }
-    if buf.len() < *off + 8 {
-        return Err(StoreError::Corrupt("input create_fk truncated"));
-    }
-    let mut word = [0u8; 8];
-    word.copy_from_slice(&buf[*off..*off + 8]);
-    let id = u64::from_le_bytes(word);
-    *off += 8;
-    if id == 0 {
-        return Err(StoreError::Corrupt("non-coinbase create_fk is null"));
-    }
-    let (vout, n) = read_compact_size(&buf[*off..])?;
-    *off += n;
-    if vout > u64::from(u32::MAX) {
-        return Err(StoreError::Corrupt("prev_index too large"));
-    }
-    Ok(Some((Fk(id), vout as u32)))
 }
 
 /// Fill [`InputRecord::parent`] from `input.body`. Coinbase edge → null prevout.
@@ -764,7 +623,7 @@ pub fn apply_input_edges(
     Ok(())
 }
 
-/// Prevouts in the shape [`scan_seqsigwit_prevouts`] returns. Coinbase → `(NULL, u32::MAX)`.
+/// Prevouts as `(create_fk, vout)`. Coinbase → `(NULL, u32::MAX)`.
 pub fn prevouts_from_edges(edges: &[crate::input::InputEdge]) -> Vec<(Fk, u32)> {
     edges
         .iter()
@@ -933,22 +792,6 @@ pub fn txout_first_page_covers_need(raw: &[u8], n_out: u32, need_vouts: &[u32]) 
         }
     }
     take_all || need_i == need_vouts.len()
-}
-
-/// Prevout edges from an `seqsigwit.body` payload (`in_count` from `txout` meta).
-///
-/// Each edge is `(create_fk, vout)`; coinbase → `(Fk::NULL, u32::MAX)`.
-pub fn scan_seqsigwit_prevouts(raw: &[u8], in_count: u32) -> Result<Vec<(Fk, u32)>, StoreError> {
-    check_input_count_fits(raw, in_count)?;
-    let mut off = 0usize;
-    let mut prevouts = Vec::with_capacity(in_count as usize);
-    for _ in 0..in_count {
-        let (create_fk, prev_index, used) = InputRecord::decode_prevout_at(&raw[off..])?;
-        off += used;
-        prevouts.push((create_fk, prev_index));
-    }
-    check_trailing_zero_pad(raw, off)?;
-    Ok(prevouts)
 }
 
 /// Decode packed `txout` body (meta + outputs) plus dense relative offsets of each

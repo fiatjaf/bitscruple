@@ -44,10 +44,6 @@ RPC auth is a unix socket (`--rpc`) or Bearer `{datadir}/rpc.token` (TCP).
 `--rpc-cookie-file` additionally accepts a Core `username:password` cookie over
 TCP. There is no `--rpcuser` / `--rpcpassword`.
 
-Core names (`-maxconnections`, `-whitelist`, `-blocksonly`, `-minimumchainwork`,
-…) are translated by the functional `bitcoind` shim only
-([`docs/core-functional.md`](../core-functional.md)).
-
 Clean smoke:
 
 ```bash
@@ -94,11 +90,11 @@ Clean smoke:
 | `--prune-seqsigwit-keep-heights N` | `prune_seqsigwit_keep_heights=` | `288`. Floor 288. No maximum. Omitting the flag is 288, including on a later start, and that is how extra heights leave an already-cut stem. A value above 20160 logs a warning only when this start also sets `--prune-seqsigwit`. The value is still stored either way. Startup only. Growing it does not restore witness already dropped. Lowering it, or omitting a wider value, drops the extra heights at the next start only when that cut is allowed. If an existing tweak index still needs witness the cut would drop and the stem still names rows, startup refuses and leaves the stem. If the stem is already cut and the index still covers the recorded prune height, startup seals the rows through the new drop when that gap fits the startup repair, then advances. A larger gap refuses the advance and those files stay. Raise the keep until the index covers the drop and start again. A lost `seqsigwit.prune` after the stem is cut records the highest unbroken run of window files at or below the tip. A gap does not keep a lower run, and a missing tip file does not either. The shorter keep does not delete below that floor until this check allows the advance. The decoded RAM cache stays at most 288 heights. |
 | `--prune-seqsigwit-ram-threshold-bytes N` | `prune_seqsigwit_ram_threshold_bytes=` | `268435456` (256 MiB). `0` keeps nothing in RAM: every height, including tiny IBD blocks, is read from its file |
 | `--electrum-max-subs N` | `electrum_max_subs=` | **10000** — `blockchain.scripthash.subscribe` per Electrum connection (>= 1). Wallets subscribe every receive/change address up to their gap limit. |
-| `--electrum-idle-timeout SECS` | `electrum_idle_timeout=` | **600** — an Electrum connection that sends no request for SECS is closed (1 to 86400). Pushes to it do not count, so a wallet that subscribes and waits must ping within SECS. Writes to a client that stops reading still stall out at 120 s. NixOS `services.rbitcoin.electrum.idleTimeout` (null omits the flag) |
+| `--electrum-idle-timeout SECS` | `electrum_idle_timeout=` | **600** — an Electrum connection that sends no request for SECS is closed (1 to 86400). Pushes to it do not count, so a wallet that subscribes and waits must ping within SECS. Writes to a client that stops reading still stall out at 120 s. |
 | `--electrum-max-sp-subs N` | `electrum_max_sp_subs=` | **16** — `blockchain.silentpayments.subscribe` addresses per Electrum connection (>= 1). One address is one Silent Payments wallet. Each scans every new block, and each subscribe may scan the chain from its start. |
 | `--electrum-max-conn-per-source N` | `electrum_max_conn_per_source=` | **16** — concurrent Electrum connections one source address may hold: IPv4 `/32`, IPv6 `/64`. **0** turns the cap off. Loopback peers and `--wallet-trusted-proxy` addresses are exempt, so a local reverse proxy must enforce its own per-client limit. More than 16 wallets behind one NAT or CGNAT address share the cap; raise it for such a network. |
 | `--max-sh-creates N` | `max_sh_creates=` | **10000** — unpaged SH join above N is refused (503 / JSON-RPC error). **0** is unlimited. A height-ascending page that closes before reading every create still returns, and so does a newest-first page of a script with no more creates than the page limit, above the create count; that page still takes the output bounds (a transaction with more than N outputs, or more than N outputs paying the script beyond one per transaction, is refused). Any other newest-first page, including the first page of a script above the cap, and a `from_height` window, take the cap and, above it, are refused. |
-| `--heavy-sh-creates N` | `heavy_sh_creates=` | **10000**: an unpaged SH join above N waits until no other such join runs, across every Electrum and Esplora client. **0** turns the wait off. Matters once `--max-sh-creates` is raised above it. NixOS `services.rbitcoin.heavyShCreates` (null omits the flag) |
+| `--heavy-sh-creates N` | `heavy_sh_creates=` | **10000**: an unpaged SH join above N waits until no other such join runs, across every Electrum and Esplora client. **0** turns the wait off. Matters once `--max-sh-creates` is raised above it. |
 | `--sp-tweaks` | `sp_tweaks=` | **off** — thin BIP-352 tweak index (`sp_tweaks.*`). IBD seals it from the taproot origin when the flag is on from the start. A later enable still materializes after catch-up on `rbtc-idx-wb` (with block filters, one read of Class A). New tips are sealed on the confirm write thread once the watermark has caught the chain. Heights not yet sealed are served by the naive walk. With `--prune-seqsigwit`, a later enable is allowed before taproot, and after taproot once every height from that origin through the dropped range is sealed or still inside the keep window (`--prune-seqsigwit-keep-heights`, default 288). It is refused when the watermark does not already cover every height that has been dropped or will be dropped. Prune can be turned on after the index is built when that watermark already covers every height the cut will drop. Confirm then seals tweaks from the wire block even when the filter watermark is behind. Omitting this flag while the index files exist and `--prune-seqsigwit` is on logs how many blocks remain before the index cannot be enabled again. A caught-up index has the keep depth (default 288). The error that refuses a first enable over a short index says to delete `store/sp_tweaks.idx` and `store/sp_tweaks.body`, to catch the index up without `--prune-seqsigwit` and then turn prune on, or to raise `--prune-seqsigwit-keep-heights` until the index covers the drop. An interrupted cut, while the witness stem still names rows, says to restart with a wider keep or to delete those index files. A proposed advance on a stem that is already cut, when the witness that the index still covers is on disk, says to raise `--prune-seqsigwit-keep-heights` until the index covers the drop, or to delete those index files. Raising the keep does not bring back witness the recorded prune height already dropped. Once the index is at or below that recorded height, the error says only to delete the index. An unpruned node logs a tweak enable failure and still starts. With prune on, a silent-payment scan and `blockchain.tweaks.subscribe` read the sealed index. An unsealed tip still in the keep window is built from that window. A height the index does not cover is an error. Neither falls through to the witness walk. Unpruned, a later enable still backfills on `rbtc-idx-wb` from `seqsigwit.body` |
 | `--sp-tweaks-dust SATS` | `sp_tweaks_dust=` | **1000** — omit served P2TR outs with `value <= SATS` (`0` = serve all; **545** matches Cake electrs at its 546 floor) |
 | `--electrum-listen [ADDR]` | `electrum_listen=` | disabled; omit ADDR → `127.0.0.1:50001`. Address/scripthash methods need `--sh-index` |
@@ -113,22 +109,21 @@ Clean smoke:
 | `--esplora-max-conn-per-source N` | `esplora_max_conn_per_source=` | **16** — concurrent Esplora connections one source address may hold: IPv4 `/32`, IPv6 `/64`. **0** turns the cap off. Loopback peers and `--wallet-trusted-proxy` addresses are exempt; unix listeners are not capped. More than 16 wallets behind one NAT or CGNAT address share the cap; raise it for such a network. |
 | `--wallet-trusted-proxy ADDR` | `wallet_trusted_proxy=` | repeatable. IP address of a reverse proxy exempt from both wallet listeners' per-source cap (Electrum and Esplora). Loopback is already exempt. |
 | `--esplora-min-drain-rate BYTES` | `esplora_min_drain_rate=` | **16384** — minimum average rate an Esplora response write must sustain, in bytes per second (>= 1). A write may stall for the request timeout. Its total stalled time must stay under that timeout plus bytes-written/rate, so a client that accepts a little before each no-progress deadline is still closed. Lower it for slow clients on large histories. Raise it on a busy public listener. |
-| `--esplora-block-template` | `esplora_block_template=` | **off** — `GET /block-template` is 404; on = GBT JSON (same as RPC template mode) |
 | `--rpc` | `rpc=` | **off** — unix JSON-RPC `{datadir}/rpc.sock` (mode 0600) |
 | `--rpc-listen [ADDR]` | `rpc_listen=` | disabled — implies `--rpc`; omit ADDR → `127.0.0.1` and Core-matching RPC port |
 | `--rest` | `rest=` | **off** — unauthenticated `/rest/` on the RPC listener. Own queue. Needs `--rpc` or `--rpc-listen` |
 | `--rpc-token-file PATH` | `rpc_token_file=` | `{datadir}/rpc.token` (CSPRNG hex; TCP Bearer). Created mode 0600. An existing file must stay owner-only on Unix. Delete a wider file and start again. A new token is minted only when the file is gone or zero-length. chmod 0600 keeps a secret that may already have been readable. Windows has no mode bits |
 | `--rpc-cookie-file PATH` | `rpc_cookie_file=` | disabled — existing Core `username:password` cookie (no trailing newline) enables TCP HTTP Basic alongside Bearer |
-| `--rpc-cookie-perms owner\|group\|all` | `rpc_cookie_perms=` | **owner** — Unix mode ceiling. `group` is at most 0640. `all` is at most 0644. Windows ignores the flag. The node does not chmod the file. NixOS `services.rbitcoin.rpc.cookiePerms` |
-| `--store-read-budget N` | `store_read_budget=` | omitted — concurrent API store reads across RPC, REST, Electrum, Esplora, and BlindBit. `N >= 1` is that many and overrides `--datadir-hdd`. Omitted or `0` is 1 when `--datadir-hdd` is set, otherwise one less than the core count, minimum 1. The surfaces you enable (RPC, REST, Electrum, and Esplora with BlindBit) are each sure of an even split of it when it has a permit for each (each split is at least 1), and a busy surface borrows idle permits up to one short of the budget, or all of it when it is the only surface on. A surface that is off reserves nothing. A freed permit goes first to a surface below its split, and when several surfaces are below their split they take freed permits in turn. A running read is never taken back, so a surface whose split a borrower holds waits for running reads to finish. On a 4-core node (budget 3) with all four surfaces on, each may hold 2, and a freed permit goes first to a surface holding none. With a budget of 1 every surface takes turns at the one permit. Waiters do not hold a blocking-pool thread. A permit stays held until that read finishes. A call that does not read the store, including `getblockcount`, does not take one. NixOS `services.rbitcoin.storeReadBudget` (null omits the flag) |
+| `--rpc-cookie-perms owner\|group\|all` | `rpc_cookie_perms=` | **owner** — Unix mode ceiling. `group` is at most 0640. `all` is at most 0644. Windows ignores the flag. The node does not chmod the file. |
+| `--store-read-budget N` | `store_read_budget=` | omitted — concurrent API store reads across RPC, REST, Electrum, Esplora, and BlindBit. `N >= 1` is that many and overrides `--datadir-hdd`. Omitted or `0` is 1 when `--datadir-hdd` is set, otherwise one less than the core count, minimum 1. The surfaces you enable (RPC, REST, Electrum, and Esplora with BlindBit) are each sure of an even split of it when it has a permit for each (each split is at least 1), and a busy surface borrows idle permits up to one short of the budget, or all of it when it is the only surface on. A surface that is off reserves nothing. A freed permit goes first to a surface below its split, and when several surfaces are below their split they take freed permits in turn. A running read is never taken back, so a surface whose split a borrower holds waits for running reads to finish. On a 4-core node (budget 3) with all four surfaces on, each may hold 2, and a freed permit goes first to a surface holding none. With a budget of 1 every surface takes turns at the one permit. Waiters do not hold a blocking-pool thread. A permit stays held until that read finishes. A call that does not read the store, including `getblockcount`, does not take one. |
 | `--rpc-work-queue N` | `rpc_work_queue=` | **16** in-flight HTTP RPC (Core `-rpcworkqueue`). One POST is one slot (array batches still run). Full permit is HTTP **503** `Work queue depth exceeded`. **0** is the default queue of 16. A call holds its work-queue slot while it waits for `--store-read-budget`. A long-poll does not hold either slot while it waits. A `getblocktemplate` without a `longpollid` is not a long-poll. After a long-poll, the next call in that POST waits for a work-queue slot. A POST that has not run a call is still HTTP 503 before the long-poll tip poll. The template build confirms the tip after the disk permit and does not wait on connect while it holds that permit. Transaction selection runs after that permit is dropped |
 | `--rpc-client-version N` | `rpc_client_version=` | **190000** — integer `getnetworkinfo.version` reports (`1`–`1000000`). Adds no RPC. Bark captaind needs `310000` |
 | `--min-relay-tx-fee BTC` | `min_relay_tx_fee=` | unset — Libre default 100 sat/kvB; `0` = no floor; garbage/negatives fail start |
 | `--mempool-expiry HOURS` | `mempool_expiry=` | unset — hub default; min 1 |
 | `--blocks-only` | `blocks_only=` | off |
 | `--prefill-compact[=0\|1]` | `prefill_compact=` | **on** — extra BIP152 compact prefills (10 KiB cap); `=0` disables |
-| `--peer-mempool-sync[=0\|1]` | `peer_mempool_sync=` | off. On: once tx relay is on, send BIP35 `mempool` once to each `--connect` or `--trust-peer` peer that relays transactions, and once more when tx relay returns after a pause (addrman, `addnode`-only, block-relay-only, feeler and inbound peers are never asked), so the node learns the peer's mempool after a restart. The peer must grant this node the `mempool` permission, or it disconnects (with only `noban` it stays connected and does not answer): `whitelist=mempool@<this node's address>` on Core, `--net-permission mempool@<this node's address>` on rbitcoin. NixOS `services.rbitcoin.mempool.peerMempoolSync` |
-| `--peer-mempool-max-mb N` | `peer_mempool_max_mb=` | **300** (Core's `-maxmempool` default). Set it to the peer's `-maxmempool`. A session keeps at most N × 1,000,000 / 584 reply entries waiting for the tx request tracker (584 bytes is the least a 64-bit Core counts per mempool transaction), 33 bytes each: 513,698 entries and 16,952,034 bytes at 300. Must be at least 1. NixOS `services.rbitcoin.mempool.peerMempoolMaxMb` (null omits the flag) |
+| `--peer-mempool-sync[=0\|1]` | `peer_mempool_sync=` | off. On: once tx relay is on, send BIP35 `mempool` once to each `--connect` or `--trust-peer` peer that relays transactions, and once more when tx relay returns after a pause (addrman, `addnode`-only, block-relay-only, feeler and inbound peers are never asked), so the node learns the peer's mempool after a restart. The peer must grant this node the `mempool` permission, or it disconnects (with only `noban` it stays connected and does not answer): `whitelist=mempool@<this node's address>` on Core, `--net-permission mempool@<this node's address>` on rbitcoin. |
+| `--peer-mempool-max-mb N` | `peer_mempool_max_mb=` | **300** (Core's `-maxmempool` default). Set it to the peer's `-maxmempool`. A session keeps at most N × 1,000,000 / 584 reply entries waiting for the tx request tracker (584 bytes is the least a 64-bit Core counts per mempool transaction), 33 bytes each: 513,698 entries and 16,952,034 bytes at 300. Must be at least 1. |
 | `--persist-mempool[=0\|1]` | `persist_mempool=` | on |
 | `--trusted` | `trusted=` | off — inbound is not evicted/banned |
 | `--always-relay` | `always_relay=` | off — always announce inbound txs |
@@ -240,7 +235,7 @@ network's default P2P port plus one (8334 on mainnet). Check that the port is
 free before upgrading.
 
 If it is occupied, the node stops at startup and names the address. If RPC,
-Electrum, Esplora, health, or SV2 is configured to overlap that TCP socket, the
+Electrum, Esplora, or health is configured to overlap that TCP socket, the
 startup error names both listeners. A wildcard that includes IPv4 loopback
 overlaps the Tor socket even on systems that allow both binds.
 
@@ -324,16 +319,6 @@ the per-IP limit.
 Those peers also skip the ten-minute netgroup wait after an inbound eviction, as
 on the marked listener. Other TCP sources allow up to eight unfinished
 handshakes per IP.
-
-On NixOS, set the Tor listener beside the module-managed P2P listener. It needs
-`listenOnion`, or an onion `externalIp` for a hidden service you run yourself:
-
-```nix
-services.rbitcoin.p2p.listenOnion = true;
-services.rbitcoin.p2p.onionListen = "127.0.0.1:8334";
-```
-
-The module refuses a `v1` bind on that port and never opens it in the firewall.
 
 `--tor-control [HOST:PORT]` talks to **system tor** (SAFECOOKIE/COOKIE or
 password). Omit ADDR for `127.0.0.1:9051`. Failed AUTH is a start error. Unset:
@@ -452,18 +437,13 @@ same `127.0.0.1` reach as the onion switches. Wallet sessions retain their
 existing recovery rule: rebuild the same destination and any forward, with the
 wait growing from 1 to 300 seconds and resetting after 300 seconds of uptime.
 
-NixOS: `services.rbitcoin.i2p.sam` / `i2p.acceptIncoming`; the unit
-`After`/`Wants` `i2pd.service` when SAM is set. Do not start i2pd from this
-module.
-
 `--cjdns-reachable` treats BIP155 `fc00::/8` as the kernel CJDNS overlay: dial
 with ordinary TCP (OS routing), advertise a `--listen` on that IPv6, keep tagged
 rows in `peers` v2. Off (default): do not dial CJDNS; do not treat `fc00::/8` as
 advertisable. `--only-net=cjdns` without the flag is a start error.
 
 `--listen [fc00:…]:port` binds that address when the OS has it; no cjdns daemon
-in-process and no TUN in CI. NixOS: `cjdns.reachable`; `After`/`Wants`
-`cjdns.service`. Do not start a cjdns router from this module.
+in-process and no TUN in CI.
 
 `--datadir` holds the node root (`store/`, `mempool/`, `peers`, `network`,
 `rpc.token`, `rpc.sock`). Use one `--datadir` per chain: the node never adds a
@@ -573,14 +553,13 @@ tip: best=<hash> height=<n> version=<v> tx=<n> date=<unix>
 
 Emitted from the tip-follow / wire accept path (`ChainHub::connect_at`). IBD
 bulk confirm does **not** spam this line per block — use the periodic IBD status
-below. Core functional tests still grep `UpdateTip: …` via the debug.log map
-([`docs/core-functional.md`](../core-functional.md)).
+below.
 
 ### Tip-follow status lines (after catch-up + tip SH ready)
 
 | Line | Level | Use |
 |------|-------|-----|
-| `tip: perf` | DEBUG | One JSON object every ~5s: follow peers, blocks this window, mempool accept/reject + wall µs, inv/getdata/announce, Esplora/Electrum req counts + avg/max µs, historical block serve (`serve_n`, `serve_bytes`, `serve_tx`, `serve_avg_us`, `serve_max_us`), and SV2 (`sv2_checks`, `sv2_builds`, `sv2_build_avg_us`, `sv2_build_max_us`; zeros without `--sv2-tp-listen`) |
+| `tip: perf` | DEBUG | One JSON object every ~5s: follow peers, blocks this window, mempool accept/reject + wall µs, inv/getdata/announce, Esplora/Electrum req counts + avg/max µs, historical block serve (`serve_n`, `serve_bytes`, `serve_tx`, `serve_avg_us`, `serve_max_us`) |
 | `tip: accept` | DEBUG | One JSON object per accepted tip block: `_ns` timings for wall/load/script/class_a/class_c/spend/strong/tip/lookup/structural/drain/mp_strip/pres/bf, `bf_lag`, `sh_lag`, and an `sh` object (not emitted on reject) |
 | `tip: best=` | INFO | New best hash/height after connect |
 | `mempool: slow compact on accept` | INFO | Only when an accept compacts the pool first and that takes at least 3 s (`SLOW_ACCEPT_COMPACT_LOG`): `ms=` `live=` `rebuilt=`. The accept holds the pool write lock for that time, and reads wait on it. `rebuilt=true` means the compaction fell back to reloading the graph |
@@ -728,7 +707,7 @@ those can take minutes (a schema backfill) to hours (IBD). Because
 deferred Electrum or Esplora listeners bind whenever tip work is still below
 `--min-chain-work` or `--sh-index` is still catching up. The health listener
 answers through all of it. A configured listener that cannot bind stops the node
-with exit 1 when its turn comes, so a busy Electrum, Esplora, or SV2 port can
+with exit 1 when its turn comes, so a busy Electrum or Esplora port can
 end a run after catch-up.
 
 | Route | Answer |
@@ -753,7 +732,7 @@ probe-only network.
 | Reason | Meaning |
 |--------|---------|
 | `busy` | 4 checks are already running, so this one did not start |
-| `opening` | Store open: schema migration, backfill, spend replay |
+| `opening` | Store open and spend replay |
 | `starting` | P2P, mempool, and proxy bring-up |
 | `catch-up` | Initial block download |
 | `indexing` | Tip-mode entry (scripthash materialize), follow peers, listeners |
@@ -765,7 +744,7 @@ probe-only network.
 | `scripthash index N blocks behind tip` | With `--sh-index`, the index trails the tip by more than 6 (`sh_lag` on `tip: accept`) |
 
 Point liveness at `/healthz` and readiness at `/readyz`. Never use `/readyz` for
-liveness: a restart during a migration or IBD starts that work over.
+liveness: a restart during an index rebuild or IBD starts that work over.
 
 ```yaml
 livenessProbe:
@@ -845,9 +824,7 @@ A scrape runs on the blocking pool: chain reads (`best_header_height`, the tip
 header, `in_ibd`, and scripthash lag with `--sh-index`), one peer snapshot and a
 byte-total walk, and one mempool fold for `rbitcoin_mempool_bytes` (the same
 fold as `getmempoolinfo`) plus the min-fee, weight cap, orphan count, and
-unbroadcast count, and one short lock on the progress registry. NixOS:
-`services.rbitcoin.health.enable` and `services.rbitcoin.metrics`
-([setup](setup.md#nixos-service)).
+unbroadcast count, and one short lock on the progress registry.
 
 | Metric | Type | Equals |
 |--------|------|--------|
@@ -876,8 +853,6 @@ unbroadcast count, and one short lock on the progress registry. NixOS:
 | `rbitcoin_electrum_requests_total` / `_request_seconds_total` | counter | Lifetime sum of `tip: perf` JSON `electrum_n`, and of that handler's wall time in seconds. The DEBUG line is the last ~5s window (`electrum_avg_us` in microseconds) |
 | `rbitcoin_api_settle_waits_total` / `_wait_seconds_total` / `_gave_up_total` / `_refused_total` | counter | Esplora and Electrum reads that met a block connect, disconnect or reorg holding the pool: how many waited, for how long in total, how many holds outlasted the 5 s bound (one per hold, however many reads gave up), and how many read attempts the settle check refused as `chain view moved` (a bound reached, or a tip move during the read). An Electrum `get_balance` or `listunspent` a tip move refused pins once more on a new sample, so its refused attempt counts even when that read then answers. Each 5 s window with a wait or a refusal also logs one INFO `api: settle waits=` line. Once a read gives up on a hold, the other reads during that hold answer at once. Reads at a named block (`asof`) never wait |
 | `rbitcoin_block_serve_total` / `_bytes_total` | counter | Lifetime sum of `tip: perf` JSON `serve_n` / `serve_bytes`. That line is the last ~5s window |
-| `rbitcoin_sv2_fee_checks_total` | counter | Lifetime sum of `tip: perf` JSON `sv2_checks` (with `--sv2-tp-listen`): about one per SV2 session per `--sv2-tp-template-interval` |
-| `rbitcoin_sv2_template_builds_total` / `_template_build_seconds_total` | counter | Lifetime sum of `tip: perf` JSON `sv2_builds`, and of the build wall time in seconds. Every template sent is a build; a fee check whose gain is under the delta builds one it does not send |
 | `rbitcoin_mempool_accepts_total` / `_rejects_total` | counter | Lifetime sum of `tip: perf` JSON `accepts` / `rejects`. That line is the last ~5s window |
 | `process_resident_memory_bytes` | gauge | Same RSS reading as `ibd: perf` JSON `rss_kb` and `tip: perf` JSON `rss.rss_kb`, in bytes (`rss_kb * 1024`). Linux and macOS |
 | `process_start_time_seconds` | gauge | Unix time `rbitcoin-node` started |
@@ -940,21 +915,18 @@ Widespread mid-chain header graph poison still means a clean datadir.
 
 **Mempool recovery:** `{datadir}/mempool/` is a private sidecar (not Class A),
 schema **4** (each record keeps its accept time, so `getmempoolentry.time` and
-`-mempoolexpiry` survive a restart). Leftover schema **1** (pre-packed
-`fee‖weight‖bitcoin-serialize`), **2** or **3** converts to schema 4 on the next
-open, and its records count their accept time from that open (Class A
-untouched). Verification evidence is process-local and never persisted: every
+`-mempoolexpiry` survive a restart). Any other schema is unreadable: open moves the pool aside and
+starts empty (Class A untouched). Verification evidence is process-local and never persisted: every
 saved row loads unchecked, so a block carrying it is fully script-verified and
 the row never enters a template before it is rechecked. After startup a
 background recheck verifies loaded rows under the current rules (scripts,
 BIP 54 and the other consensus transaction checks), drops invalid entries with
 their descendants, recomputes sigops, and marks passing entries checked so
 templates and block-connect script skips can use them. `getmempoolinfo.loaded`
-is `false` until that recheck finishes. The sidecar's legacy flags bytes are
-ignored on read and written zero.
+is `false` until that recheck finishes. The meta flags bytes are
+reserved: ignored on read and written zero.
 
-Wipe `{datadir}/mempool/` only if the sidecar is damaged or an unknown
-schema/old 4k-slot table was left wedged — the next start recreates it empty and
+Wipe `{datadir}/mempool/` only if the sidecar is damaged — the next start recreates it empty and
 redownloads unconfirmed txs. Do **not** wipe `store/` for mempool
 slot/full/schema errors.
 
@@ -967,9 +939,7 @@ slot/full/schema errors.
 - **IBD `getdata` serve** reconstructs witness blocks from contiguous Class A
   spans (`txout.body` + `seqsigwit.body`), off the session reactor. Serve volume
   is on DEBUG `tip: perf` (`serve_n`, `serve_bytes`, `serve_tx`, `serve_avg_us`, `serve_max_us`), not a
-  per-block line. Host throughput probe:
-  `python3 scripts/ibd-serve-bench.py 127.0.0.1:8333` (needs `cryptography`
-  and a BIP324 client; see [`TESTING.md`](../../TESTING.md) § P2P serve bench).
+  per-block line.
 - **Discovery** queries Core DNS seeds for `NETWORK|WITNESS|P2P_V2`
   (`x809.<seed>` first; the bare seed name only if that returns nothing).
   Learned `addr` / `addrv2` is ingested only when the row advertises `P2P_V2`
@@ -994,7 +964,7 @@ slot/full/schema errors.
 
   Next, each reachable network with no address in the book
   gets Core's fixed seeds for it (`crates/rbitcoin-net/seeds/`, from Core's
-  `contrib/seeds`; refresh with `scripts/core-fixed-seeds.sh COMMIT`). A
+  `contrib/seeds`). A
   warm `peers` file or a DNS answer for IPv4 and IPv6 leaves only the empty
   overlays to fill.
 

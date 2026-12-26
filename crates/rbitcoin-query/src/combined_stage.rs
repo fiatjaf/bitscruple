@@ -37,7 +37,7 @@ pub struct CombinedCreate {
 /// Load creates by fk via loc→body, decode once.
 ///
 /// Ranges are always
-/// resolved from `create.loc` (`range=None` on jobs). Callers fill schema-13 zero
+/// resolved from `create.loc` (`range=None` on jobs). Callers fill zero
 /// body `TxRecord.txid` from plan RAM maps when needed — this path never seeds
 /// a process pin map and does not fill txid from `txid.body` for that purpose.
 ///

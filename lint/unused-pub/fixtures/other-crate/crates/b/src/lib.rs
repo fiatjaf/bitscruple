@@ -1,3 +1,0 @@
-fn caller() {
-    a::used();
-}

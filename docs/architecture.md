@@ -98,12 +98,6 @@ Product / wire intentional differences: [`COMPAT.md`](../COMPAT.md).
 | Unconfirmed | Mempool attached in-process | Depends on Core mempool RPC |
 | Consensus | This binary validates blocks/scripts | Trusts the node it indexes |
 
-### vs other full nodes (Hornet, satd)
-
-Core / Fulcrum stay in the tables above. Snapshot of **Hornet Node** and
-**satd** (tests, designs, explicit non-copies):
-[`peer-clients.md`](./peer-clients.md). Do not paste that comparison here.
-
 ---
 
 ## Novel on-disk model
@@ -145,7 +139,7 @@ rewind may drop 65,536 blocks.
 
 Tip-follow cannot assemble a side branch that forks more than 288 blocks below
 the tip (held-body window), and does not hand off to the IBD rewind. Deeper
-reorgs are open ([088](./external_findings/088-tip-chain-selection.md)).
+reorgs are open.
 
 Tip-follow pending cap is **128** (`MAX_PENDING_BLOCKS`), so a ≥99-block
 divergence can still be assembled.
@@ -154,8 +148,7 @@ Catch-up `getdata` is windowed to **16** (`MAX_SERVE_BLOCKS`), so it matches
 per-session reconstruct serve. Drain continues the header path after that
 window connects. An inbound `getdata` serves until 16 bodies or 4 MiB sit in
 the writer queue (RAM cap). The rest stays on the session, which reads no new
-message until it is served, as Core `ProcessGetData` does on `fPauseSend`
-([090](./external_findings/090-getdata-serve-pause.md)).
+message until it is served, as Core `ProcessGetData` does on `fPauseSend`.
 
 A getdata body and a `getblocktxn` reply each take a `serve_inflight` slot and
 each frees one; a compact tip announce is not counted. `blocktxn` is charged

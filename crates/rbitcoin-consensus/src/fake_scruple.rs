@@ -257,7 +257,8 @@ pub fn grind_header_midstate_one(
     }
 }
 
-/// Fuzzer / tests keep txdata + version. Harness owns prev/bits/time/merkle/nonce.
+/// Set prev, time, bits, and merkle root, and grind the nonce. Transactions
+/// and version stay as they are.
 pub fn prepare_regtest_candidate(block: &mut Block, prev: BlockHash, time: u32) {
     block.header.prev_blockhash = prev;
     block.header.bits = CompactTarget::from_consensus(REGTEST_POW_BITS);

@@ -2,8 +2,7 @@
 //!
 //! `base.mphf` is BDZ3 (2-bit `g` + occupancy), `n` 8 B tag words
 //! (not loaded into RAM), then a 24 B `SHMX` footer carrying this file's
-//! SipHash-2-4 key `(k0, k1)`. Files written without that footer still open
-//! with the legacy unkeyed `lo ^ hi` mix. `base.val` is `n × 8` pack8. A key
+//! SipHash-2-4 key `(k0, k1)`. `base.val` is `n × 8` pack8. A key
 //! not in the set fails the tag check.
 
 use bitcoin_hashes::siphash24;
@@ -27,16 +26,16 @@ const SEEDS_PER_SALT: u32 = 8;
 pub const MIX_FOOTER_LEN: usize = 24;
 
 #[derive(Clone, Copy)]
-enum MixKey {
-    Legacy,
-    Keyed { k0: u64, k1: u64 },
+struct MixKey {
+    k0: u64,
+    k1: u64,
 }
 
 impl MixKey {
     fn generate() -> Self {
         let mut raw = [0u8; 16];
         getrandom::fill(&mut raw).expect("CSPRNG for sh mphf mix key");
-        Self::Keyed {
+        Self {
             k0: le_u64!(raw, 0),
             k1: le_u64!(raw, 8),
         }
@@ -49,28 +48,22 @@ impl MixKey {
         if le_u32!(footer, 4) != MIX_FOOTER_VERSION {
             return Err(StoreError::Corrupt("sh mphf: bad mix footer version"));
         }
-        Ok(Self::Keyed {
+        Ok(Self {
             k0: le_u64!(footer, 8),
             k1: le_u64!(footer, 16),
         })
     }
 
     fn write_footer(self, dst: &mut [u8]) {
-        let Self::Keyed { k0, k1 } = self else {
-            unreachable!("new mphf heads always write a keyed SHMX footer");
-        };
         dst[0..4].copy_from_slice(MIX_FOOTER_MAGIC);
         dst[4..8].copy_from_slice(&MIX_FOOTER_VERSION.to_le_bytes());
-        dst[8..16].copy_from_slice(&k0.to_le_bytes());
-        dst[16..24].copy_from_slice(&k1.to_le_bytes());
+        dst[8..16].copy_from_slice(&self.k0.to_le_bytes());
+        dst[16..24].copy_from_slice(&self.k1.to_le_bytes());
     }
 
     #[inline]
     fn mix(self, key: &ShHeadKey) -> u64 {
-        match self {
-            Self::Legacy => mix_key16(key),
-            Self::Keyed { k0, k1 } => siphash24::Hash::hash_to_u64_with_keys(k0, k1, key),
-        }
+        siphash24::Hash::hash_to_u64_with_keys(self.k0, self.k1, key)
     }
 }
 
@@ -258,23 +251,16 @@ impl MphfHead {
         let Some(tag_bytes) = n.checked_mul(8) else {
             return Err(StoreError::Corrupt("sh mphf: tag length"));
         };
-        let Some(legacy_len) = tags_off.checked_add(tag_bytes) else {
+        let Some(footer_off) = tags_off.checked_add(tag_bytes) else {
             return Err(StoreError::Corrupt("sh mphf: tag length"));
         };
-        let mix = if mphf_len == legacy_len {
-            rbitcoin_log::warn!(
-                "store: {} is an address index file from 0.10.x or earlier. It still works, but has no random key. An index rebuild (RBITCOIN_SH_FORCE_REBUILD=1) replaces every such file. See \"Address index files from 0.10.x\" in docs/operator/storage.md",
-                mp.display()
-            );
-            MixKey::Legacy
-        } else if legacy_len.checked_add(MIX_FOOTER_LEN as u64) == Some(mphf_len) {
-            let mut footer = [0u8; MIX_FOOTER_LEN];
-            pread_file_exact(&mphf_file, legacy_len, &mut footer)
-                .map_err(|e| StoreError::io(&mp, e))?;
-            MixKey::from_footer(&footer)?
-        } else {
+        if footer_off.checked_add(MIX_FOOTER_LEN as u64) != Some(mphf_len) {
             return Err(StoreError::Corrupt("sh mphf: tag length"));
-        };
+        }
+        let mut footer = [0u8; MIX_FOOTER_LEN];
+        pread_file_exact(&mphf_file, footer_off, &mut footer)
+            .map_err(|e| StoreError::io(&mp, e))?;
+        let mix = MixKey::from_footer(&footer)?;
         Ok(Self {
             base,
             mphf_file,

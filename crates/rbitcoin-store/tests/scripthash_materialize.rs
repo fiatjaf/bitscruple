@@ -274,7 +274,6 @@ fn keys_spill_corrupt_leftover_and_any_unsorted() {
         Err(StoreError::Corrupt(m)) => assert!(m.contains("wipe store/scripthash.unsorted"), "{m}"),
         other => panic!("must refuse leftover keys file, got {other:?}"),
     }
-    assert!(leftover_legacy_unsorted(dir_lo.path()));
 
     let dir_bad = TempDir::labeled("sh-bad-magic").expect("temp");
     fs::create_dir_all(unsorted_keys_path(dir_bad.path(), 0)).unwrap();
@@ -422,7 +421,6 @@ fn posts_spill_corrupt_padding_and_leftover_refuse() {
         Err(StoreError::Corrupt(m)) => assert!(m.contains("wipe store/scripthash.unsorted"), "{m}"),
         other => panic!("must refuse leftover post file, got {other:?}"),
     }
-    assert!(leftover_legacy_unsorted(dir_lo.path()));
     assert!(leftover_post_file(dir_lo.path()));
 
     let dir_bad = TempDir::labeled("sh-post-bad-magic").expect("temp");
@@ -477,31 +475,7 @@ fn posts_spill_corrupt_padding_and_leftover_refuse() {
 }
 
 #[test]
-fn phase_done_legacy_markers_and_collect_plan() {
-    let dir_v3 = TempDir::labeled("sh-done-v3").expect("temp");
-    let mut v3 = Vec::new();
-    v3.extend_from_slice(b"SHUNSRT3");
-    v3.extend_from_slice(&2u32.to_le_bytes());
-    v3.extend_from_slice(&1u64.to_le_bytes());
-    v3.extend_from_slice(&0u64.to_le_bytes());
-    v3.extend_from_slice(&0u64.to_le_bytes());
-    fs::write(dir_v3.join("DONE"), &v3).unwrap();
-    fs::write(unsorted_shard_path(dir_v3.path(), 0), [0u8; 24]).unwrap();
-    fs::write(unsorted_shard_path(dir_v3.path(), 1), []).unwrap();
-    assert!(unsorted_done_last_fk(dir_v3.path(), 2).is_none());
-    assert!(leftover_legacy_unsorted(dir_v3.path()));
-
-    let dir_v2 = TempDir::labeled("sh-done-v2").expect("temp");
-    let mut v2 = Vec::new();
-    v2.extend_from_slice(b"SHUNSRT2");
-    v2.extend_from_slice(&2u32.to_le_bytes());
-    v2.extend_from_slice(&0u64.to_le_bytes());
-    v2.extend_from_slice(&0u64.to_le_bytes());
-    fs::write(dir_v2.join("DONE"), &v2).unwrap();
-    fs::write(unsorted_shard_path(dir_v2.path(), 0), []).unwrap();
-    fs::write(unsorted_shard_path(dir_v2.path(), 1), []).unwrap();
-    assert!(unsorted_done_last_fk(dir_v2.path(), 2).is_none());
-
+fn phase_done_markers_and_collect_plan() {
     let dir_p = TempDir::labeled("sh-phase-done").expect("temp");
     write_phase_done(dir_p.path(), KEYS_DONE_NAME, KEYS_DONE_MAGIC, 42, &[3, 4]).unwrap();
     assert_eq!(

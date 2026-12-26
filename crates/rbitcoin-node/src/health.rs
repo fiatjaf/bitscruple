@@ -3,7 +3,7 @@
 //! running now, and `GET /metrics` with `--metrics`.
 //!
 //! It binds at the top of [`crate::run_p2p`], before the store opens, so it
-//! answers through a schema migration, catch-up, and index materialize. The
+//! answers through catch-up and index materialize. The
 //! RPC, Electrum, and Esplora listeners bind only after those.
 
 #[doc(hidden)]
@@ -46,7 +46,7 @@ pub const READY_LAG_BLOCKS: u32 = 6;
 /// Where [`crate::run_p2p`] is in bring-up. `/readyz` is 503 until `Following`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// Store open: schema migration, backfill, spend replay.
+    /// Store open: backfill, spend replay.
     Opening,
     /// P2P, mempool, and proxy bring-up before catch-up.
     Starting,
@@ -104,7 +104,6 @@ pub struct NodeStatus {
     pub chain: OnceLock<Arc<ChainHub>>,
     pub peers: OnceLock<Arc<PeerHub>>,
     pub mempool: OnceLock<Arc<MempoolHub>>,
-    pub sv2: OnceLock<Arc<rbitcoin_sv2::Sv2TpStats>>,
     /// [`LISTEN_OFF`], [`rbitcoin_electrum::LISTEN_UP`], or [`LISTEN_DOWN`].
     pub electrum_listen: Arc<AtomicU8>,
 }
@@ -118,7 +117,6 @@ impl NodeStatus {
             chain: OnceLock::new(),
             peers: OnceLock::new(),
             mempool: OnceLock::new(),
-            sv2: OnceLock::new(),
             electrum_listen: Arc::new(AtomicU8::new(LISTEN_OFF)),
         })
     }
@@ -134,10 +132,6 @@ impl NodeStatus {
 
     pub fn attach_mempool(&self, mempool: &Arc<MempoolHub>) {
         let _ = self.mempool.set(Arc::clone(mempool));
-    }
-
-    pub fn attach_sv2(&self, stats: Arc<rbitcoin_sv2::Sv2TpStats>) {
-        let _ = self.sv2.set(stats);
     }
 
     #[doc(hidden)]

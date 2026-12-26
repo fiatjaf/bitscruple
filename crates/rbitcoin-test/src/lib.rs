@@ -11,8 +11,6 @@ pub mod jsonrpc;
 pub mod listeners;
 pub mod mine;
 pub mod node;
-#[cfg(feature = "overlay")]
-pub mod overlay;
 
 pub use i2p_dest::i2p_b32_from_dest;
 

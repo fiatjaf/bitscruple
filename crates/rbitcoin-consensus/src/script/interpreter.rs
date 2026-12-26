@@ -1163,7 +1163,7 @@ pub fn eval_script<'a>(
                     }
                     0xb2 => {
                         // BIP112: decode (5-byte) → disable-flag NOP → version < 2 fails
-                        // (not NOP). docs/external_findings/004-csv-nop-and-scriptnum-width.md
+                        // (not NOP).
                         if !ctx.bip112_active {
                             continue;
                         }

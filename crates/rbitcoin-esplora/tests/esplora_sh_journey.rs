@@ -497,173 +497,6 @@ async fn untrusted_header_is_ignored(q: Arc<Query>, sh1: [u8; 32]) {
     );
 }
 
-async fn template_cached_until_tip_moves(q: Arc<Query>, prev: Fk, parent: [u8; 32]) {
-    let calls = Arc::new(AtomicU64::new(0));
-    let c = Arc::clone(&calls);
-    let qh = Arc::clone(&q);
-    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
-        let n = c.fetch_add(1, Ordering::Relaxed);
-        let tip = qh.tip_height().expect("tip");
-        let hash = qh.header_at_height(tip).unwrap().unwrap().1.hash;
-        Ok(json!({
-            "height": 1,
-            "rules": ["segwit"],
-            "previousblockhash": block_hash_hex(&hash),
-            "gen": n,
-        }))
-    })));
-    let handle = run_esplora(cfg, Arc::clone(&q), None)
-        .await
-        .expect("listen");
-    let (st, raw, body) = http_get_raw(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 200, "{body}");
-    assert!(
-        raw.to_ascii_lowercase().contains("cache-control: no-store"),
-        "{raw}"
-    );
-    let v: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(v["height"], 1);
-    assert_eq!(v["gen"], 0);
-    let (st, again) = http_get(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 200, "{again}");
-    let again: Value = serde_json::from_str(&again).unwrap();
-    assert_eq!(again["gen"], 0, "cached body stays the first template");
-    assert_eq!(calls.load(Ordering::Relaxed), 1, "15s cache");
-    let (h3, t3) = coinbase(3, prev, Some(parent));
-    q.connect_block(Height(3), &h3, &[t3]).unwrap();
-    let (st, _) = http_get(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 200);
-    assert_eq!(calls.load(Ordering::Relaxed), 2, "tip change invalidates");
-    handle.shutdown().await;
-
-    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.block_template = Some(BlockTemplateFn(Arc::new(|| Err("no hub".into()))));
-    let handle = run_esplora(cfg, q, None).await.expect("listen");
-    let (st, body) = http_get(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 503, "{body}");
-    assert!(body.contains("no hub"), "{body}");
-    handle.shutdown().await;
-}
-
-/// Core `getblocktemplate` reuse: a mempool change within 5 s keeps the
-/// cached template. Concurrent misses share one build instead of each
-/// running their own.
-async fn template_build_is_shared_and_keeps_through_pool_churn() {
-    let (dir, q) = temp_query("gbt-shared");
-    let (h0, cb0) = coinbase(0, Fk::NULL, None);
-    q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    let q = Arc::new(q);
-    let mp_dir = dir.join("mp");
-    let mp = Arc::new(rbitcoin_net::MempoolHub::open(&mp_dir, Arc::clone(&q)).unwrap());
-    let calls = Arc::new(AtomicU64::new(0));
-    let c = Arc::clone(&calls);
-    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
-        let n = c.fetch_add(1, Ordering::Relaxed);
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        Ok(json!({"height": 1, "rules": ["segwit"], "gen": n}))
-    })));
-    let handle = run_esplora(cfg, Arc::clone(&q), Some(Arc::clone(&mp)))
-        .await
-        .expect("listen");
-    let addr = handle.local_addr;
-    let gets: Vec<_> = (0..8)
-        .map(|_| tokio::spawn(async move { http_get(addr, "/block-template").await }))
-        .collect();
-    for g in gets {
-        let (st, body) = g.await.unwrap();
-        assert_eq!(st, 200, "{body}");
-    }
-    assert_eq!(calls.load(Ordering::Relaxed), 1, "concurrent misses share one build");
-    mp.note_template_update();
-    let (st, body) = http_get(addr, "/block-template").await;
-    assert_eq!(st, 200, "{body}");
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        1,
-        "a pool change within 5 s keeps the template"
-    );
-    handle.shutdown().await;
-}
-
-/// A miss that waits for another request's build holds no store permit,
-/// so a store read is served meanwhile. The builder drops its own permit
-/// before selection, as the node's does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn template_waiter_holds_no_store_permit() {
-    let (dir, q) = temp_query("gbt-waiter");
-    let (h0, cb0) = coinbase(0, Fk::NULL, None);
-    q.connect_block(Height(0), &h0, &[cb0]).unwrap();
-    q.set_api_read_budget(1);
-    let q = Arc::new(q);
-    let mp = Arc::new(rbitcoin_net::MempoolHub::open(dir.join("mp"), Arc::clone(&q)).unwrap());
-    let started = Arc::new(tokio::sync::Notify::new());
-    let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-    let (s, g) = (Arc::clone(&started), Arc::clone(&gate));
-    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.block_template = Some(BlockTemplateFn(Arc::new(move || {
-        rbitcoin_net::release_store_permit();
-        s.notify_one();
-        let (open, cv) = &*g;
-        let mut open = open.lock().unwrap();
-        while !*open {
-            open = cv.wait(open).unwrap();
-        }
-        Ok(json!({"height": 1}))
-    })));
-    let handle = run_esplora(cfg, Arc::clone(&q), Some(Arc::clone(&mp)))
-        .await
-        .expect("listen");
-    let addr = handle.local_addr;
-    let leader = tokio::spawn(async move { http_get(addr, "/block-template").await });
-    tokio::time::timeout(Duration::from_secs(5), started.notified())
-        .await
-        .expect("the first request builds");
-    let waiter = tokio::spawn(async move { http_get(addr, "/block-template").await });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while handle.admit.holding() < 2 {
-        assert!(Instant::now() < deadline, "the second request was not admitted");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // Let the waiter reach the build lock.
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let read = tokio::time::timeout(Duration::from_secs(3), http_get(addr, "/blocks")).await;
-    {
-        let (open, cv) = &*gate;
-        *open.lock().unwrap() = true;
-        cv.notify_all();
-    }
-    let (st, body) = read.expect("a store read waited behind a template waiter");
-    assert_eq!(st, 200, "{body}");
-    for r in [leader, waiter] {
-        let (st, body) = r.await.unwrap();
-        assert_eq!(st, 200, "{body}");
-    }
-    handle.shutdown().await;
-}
-
-async fn template_missing_tip_or_knob() {
-    let (_dir, empty) = temp_query("gbt-notip");
-    let mut cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    cfg.block_template = Some(BlockTemplateFn(Arc::new(|| Ok(json!({"height": 1})))));
-    let handle = run_esplora(cfg, Arc::new(empty), None)
-        .await
-        .expect("listen");
-    let (st, body) = http_get(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 503, "{body}");
-    handle.shutdown().await;
-
-    let (_dir, q) = temp_query("gbt-404");
-    let cfg = EsploraConfig::new("127.0.0.1:0".parse().unwrap());
-    let handle = run_esplora(cfg, Arc::new(q), None)
-        .await
-        .expect("listen");
-    let (st, body) = http_get(handle.local_addr, "/block-template").await;
-    assert_eq!(st, 404, "{body}");
-    handle.shutdown().await;
-}
-
 /// Cap below the create count: chain stats stay 503, and `/txs` matches
 /// `/txs/summary` including each row's net value.
 #[tokio::test]
@@ -891,7 +724,7 @@ async fn dropped_request_keeps_its_sh_guard_until_the_blocking_read_ends() {
 }
 
 #[tokio::test]
-async fn esplora_sh_join_and_template() {
+async fn esplora_sh_join() {
     let (a1, spk1) = regtest_p2wpkh();
     let (a2, spk2) = regtest_p2wpkh_sk(9);
     let sh1 = script_hash(spk1.as_bytes());
@@ -902,17 +735,16 @@ async fn esplora_sh_join_and_template() {
     let (h1, cb1) = coinbase(1, prev, Some(h0.hash));
     let prev = q.connect_block(Height(1), &h1, &[cb1]).unwrap();
     let (h2, cb2) = coinbase(2, prev, Some(h1.hash));
-    let prev = q
-        .connect_block(
-            Height(2),
-            &h2,
-            &[
-                cb2,
-                two_script_pay(0x11, spk1),
-                two_script_pay(0x22, spk2),
-            ],
-        )
-        .unwrap();
+    q.connect_block(
+        Height(2),
+        &h2,
+        &[
+            cb2,
+            two_script_pay(0x11, spk1),
+            two_script_pay(0x22, spk2),
+        ],
+    )
+    .unwrap();
     let q = Arc::new(q);
     let cache = Arc::new(Mutex::new(JoinCache::default()));
     let app = app_with_join(Arc::clone(&q), Arc::clone(&cache), true);
@@ -922,9 +754,6 @@ async fn esplora_sh_join_and_template() {
     last1_and_second_client(&app, &cache, sh1, sh2).await;
     bulk_page_leaves_wallet_slot_empty(&app, &cache, sh1, sh2).await;
     untrusted_header_is_ignored(Arc::clone(&q), sh1).await;
-    template_cached_until_tip_moves(q, prev, h2.hash).await;
-    template_missing_tip_or_knob().await;
-    template_build_is_shared_and_keeps_through_pool_churn().await;
 }
 
 /// One transaction paying `spk` with `outputs` outputs.

@@ -14,12 +14,6 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Mutex;
 
-const CONFIRMED_BODY_AHEAD: &str =
-    "confirmed.body.ahead is a legacy page image; this open does not restore it";
-const HEADER_TXS_FIRST_AHEAD: &str =
-    "header_txs_first.body.ahead is a legacy page image; this open does not restore it";
-const HEADER_TXS_COUNT_AHEAD: &str =
-    "header_txs_count.body.ahead is a legacy page image; this open does not restore it";
 const HEADER_TXS_SPLIT_TIERS: &str =
     "header_txs_first and header_txs_count lengths straddle the in-RAM cap; reindex";
 
@@ -51,7 +45,6 @@ impl ConfirmedTable {
 
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let path = dir.join("confirmed.body");
-        crate::file::refuse_if_present(&dir.join("confirmed.body.ahead"), CONFIRMED_BODY_AHEAD)?;
         // Every flush rewrites page 0 (the length) and the block that holds
         // the previous tip. A torn one comes back from the synced image.
         page_guard::restore_store_group(dir, page_guard::CLASS_C_MARK)?;
@@ -591,14 +584,6 @@ impl HeaderTxsTable {
     }
 
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
-        crate::file::refuse_if_present(
-            &dir.join("header_txs_first.body.ahead"),
-            HEADER_TXS_FIRST_AHEAD,
-        )?;
-        crate::file::refuse_if_present(
-            &dir.join("header_txs_count.body.ahead"),
-            HEADER_TXS_COUNT_AHEAD,
-        )?;
         // One mark images first and count together, so a crash cannot leave
         // the pair split. Restore before any slot read.
         page_guard::restore_store_group(dir, page_guard::CLASS_C_MARK)?;

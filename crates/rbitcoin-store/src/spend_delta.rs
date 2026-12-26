@@ -1,4 +1,4 @@
-//! Schema-30 spend delta: where every historical spend slot is recorded.
+//! Spend delta: where every historical spend slot is recorded.
 //!
 //! `spent.body` holds one 8-byte slot per output, but Class A writes none of
 //! its bytes: an append only moves its published end, and the file stays as
@@ -90,9 +90,7 @@ use crate::file::{
     fsync_parent_dir, write_synced_tmp_rename, GrowPolicy, TableFile, FILE_HEADER_LEN,
 };
 use crate::tx_table::BODY_PAGE_SIZE;
-use rbitcoin_primitives::{
-    schema_file_openable, DisjointBits, TableKind, SCHEMA_VERSION, STORE_MAGIC,
-};
+use rbitcoin_primitives::{DisjointBits, TableKind, SCHEMA_VERSION, STORE_MAGIC};
 #[cfg(debug_assertions)]
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -340,7 +338,7 @@ const LOG_ENTRY: u64 = 4 + DIR_ENTRY;
 const BLOCK: u64 = 4096;
 /// Directory pages read per `pread` at load.
 const LOAD_CHUNK_PAGES: u64 = 32 * 1024;
-/// Commit layout tag. Earlier schema-30 builds wrote layouts 0 and 2 to 5.
+/// Commit layout tag.
 const COMMIT_LAYOUT: u16 = 6;
 /// `(generation, sealed tip)` pairs the commit keeps.
 const RING: usize = 8;
@@ -1196,11 +1194,11 @@ impl Commit {
             return Err(StoreError::BadMagic);
         }
         let ver = rd_u16(b, 4);
-        if !schema_file_openable(ver) {
+        if ver != SCHEMA_VERSION {
             return Err(StoreError::BadSchema(ver));
         }
         if b.len() != COMMIT_LEN || rd_u16(b, 6) != COMMIT_LAYOUT {
-            return Err(StoreError::Corrupt(EARLIER_BUILD));
+            return Err(StoreError::Corrupt("spent.delta commit layout"));
         }
         let ring_len = rd_u32(b, 20) as usize;
         if ring_len > RING {
@@ -1225,9 +1223,6 @@ impl Commit {
         })
     }
 }
-
-const EARLIER_BUILD: &str =
-    "spent.delta is from an earlier schema-30 build; wipe datadir and redo IBD";
 
 fn read_commit(path: &Path) -> Result<Option<Commit>, StoreError> {
     match std::fs::read(path) {
@@ -1667,9 +1662,6 @@ impl SpendPageLog {
         policy: Policy,
     ) -> Result<Self, StoreError> {
         let dir = store.join(SPEND_DELTA_DIR);
-        if dir.is_file() {
-            return Err(StoreError::Corrupt(EARLIER_BUILD));
-        }
         if !dir.exists() {
             return Self::create_with(store, policy);
         }
@@ -2437,75 +2429,28 @@ impl SpendPageLog {
         self.publish(&mut w, plan, &mut CheckpointReport::default())
     }
 
-    /// Install a schema-29 `spent.body` and page log as the first generation.
-    ///
-    /// A 29 body was written by Class A and folds alike, so every page with
-    /// a nonzero slot becomes a page that reads `spent.body`, with its
-    /// count; one pass reads the body once. The page straddling the
-    /// published end keeps its slots as a record over zeroes, so bytes a
-    /// crashed 29 append left past the end are never read.
-    ///
-    /// A delta that already published a generation skips this: an earlier
-    /// open adopted the body and stopped before the 29 files were removed.
-    #[doc(hidden)]
-    pub fn adopt_v29(&self, body: &dyn SpentBody) -> Result<(), StoreError> {
-        let mut w = self.writer();
-        if self.lock().commit.generation != 0 {
-            return Ok(());
-        }
-        let end = body.published_len();
+    /// Publish every whole page of `body` with a nonzero slot as one a fold
+    /// wrote, so a test can plant `spent.body` bytes and read them back.
+    #[cfg(feature = "testutil")]
+    pub fn mark_body_folded(&self, body: &dyn SpentBody) -> Result<(), StoreError> {
         let mut plan = Plan {
             seal: Seal::Raise(0),
             ..Plan::default()
         };
-        let mut chunk = vec![0u8; (LOAD_CHUNK_PAGES * PAGE) as usize];
-        let mut page_off = 0u64;
-        while page_off < end {
-            let n = (end - page_off).min(chunk.len() as u64) as usize;
-            body.read(page_off, &mut chunk[..n])?;
-            for (i, page) in chunk[..n].chunks(PAGE as usize).enumerate() {
-                let off = page_off + i as u64 * PAGE;
-                let mut slots = BTreeMap::new();
-                let whole = off + PAGE <= end;
-                if !whole {
-                    for (rel, meta) in page
-                        .as_chunks::<SLOT>()
-                        .0
-                        .iter()
-                        .enumerate()
-                        .skip(first_rel(off))
-                    {
-                        if meta.as_slice() != ZERO.as_slice() {
-                            slots
-                                .entry(rel as u16)
-                                .or_insert_with(|| meta.as_slice().try_into().expect("one slot"));
-                        }
-                    }
-                }
-                let base = if whole {
-                    Base::of(filled_in(off, page))
-                } else {
-                    Base::ZERO
-                };
-                if !slots.is_empty() {
-                    plan.pages.push_slots(off, base, slots);
-                } else if base.is_body() {
-                    plan.folded.push((off, Placed::body(base)));
-                }
+        let pages = body.published_len() / PAGE;
+        let mut page = vec![0u8; PAGE as usize];
+        for off in (0..pages).map(|p| p * PAGE) {
+            body.read(off, &mut page)?;
+            let base = Base::of(filled_in(off, &page));
+            if base.is_body() {
+                plan.folded.push((off, Placed::body(base)));
             }
-            page_off += n as u64;
         }
-        if plan.pages.is_empty() && plan.folded.is_empty() {
+        if plan.folded.is_empty() {
             return Ok(());
         }
-        plan.dir_pages = u32::try_from(end.div_ceil(PAGE))
-            .map_err(|_| StoreError::Corrupt("spent.delta idx past u32 pages"))?;
-        rbitcoin_log::info!(
-            "store: spend delta adopts a schema-29 spent.body: {} pages read it, {} records",
-            plan.folded.len(),
-            plan.pages.len()
-        );
-        self.publish(&mut w, plan, &mut CheckpointReport::default())
+        plan.dir_pages = pages as u32;
+        self.publish(&mut self.writer(), plan, &mut CheckpointReport::default())
     }
 
     /// Generation of each page's committed record entry, zero where none.

@@ -1,11 +1,10 @@
 //! Neighborhood pins for packed tx cursors the broader suite does not reach.
-use rbitcoin_primitives::{write_compact_size, write_uleb128, Fk};
+use rbitcoin_primitives::{write_uleb128, Fk};
 use rbitcoin_store::compact::{
-    input_flags, SCRIPT_KIND_V17_OP_TRUE, SCRIPT_KIND_V17_P2PKH, SCRIPT_KIND_V17_P2TR,
+    SCRIPT_KIND_V17_OP_TRUE, SCRIPT_KIND_V17_P2PKH, SCRIPT_KIND_V17_P2TR,
 };
 use rbitcoin_store::tx_table::packed::*;
 use rbitcoin_store::tx_table::{OutputRecord, TxRecord};
-use rbitcoin_store::StoreError;
 
 fn secret() -> rbitcoin_store::store_secret::StoreSecret {
     rbitcoin_store::store_secret::StoreSecret::from_bytes([0x5a; 32])
@@ -53,39 +52,6 @@ fn xor_kind_flips_a_full_hash_and_keeps_a_short_payload() {
     assert_eq!(short32, [0x22u8; 31]);
 }
 
-/// Four sequence bytes are part of the prevout span when the sequence is not final.
-#[test]
-fn skip_sequence_counts_four_bytes_when_the_sequence_is_not_final() {
-    let flags = input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS;
-    let mut buf = vec![flags];
-    buf.extend_from_slice(&9u64.to_le_bytes());
-    buf.push(4);
-    buf.extend_from_slice(&0x11u32.to_le_bytes());
-    let (fk, vout, used) = InputRecord::decode_prevout_at(&buf).unwrap();
-    assert_eq!((fk, vout, used), (Fk(9), 4, buf.len()));
-}
-
-/// Eight fk bytes with no vout byte are not a truncated fk.
-#[test]
-fn read_inline_prevout_rejects_a_missing_vout_after_a_full_fk() {
-    let exact = 7u64.to_le_bytes();
-    match read_inline_prevout(&exact, 0, &mut 0) {
-        Err(StoreError::Corrupt(m)) => {
-            assert!(m.contains("compact size empty"), "{m}");
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-/// `u32::MAX` is a legal prevout index.
-#[test]
-fn read_inline_prevout_accepts_vout_at_u32_max() {
-    let mut buf = 3u64.to_le_bytes().to_vec();
-    write_compact_size(&mut buf, u64::from(u32::MAX));
-    let got = read_inline_prevout(&buf, 0, &mut 0).unwrap();
-    assert_eq!(got, Some((Fk(3), u32::MAX)));
-}
-
 /// The u40 fk and the u16 vin are both legal at the top of the field.
 #[test]
 fn pack_spent_field_accepts_the_top_of_each_cap() {
@@ -127,19 +93,6 @@ fn txout_first_page_covers_a_later_vout_and_the_last_one() {
     assert!(txout_first_page_covers_need(&two, 2, &[1]));
     let one = packed_outs(&[(10, vec![0x51])]);
     assert!(txout_first_page_covers_need(&one, 1, &[0]));
-}
-
-/// Two inline prevouts. The second edge starts after the first record.
-#[test]
-fn scan_seqsigwit_prevouts_reads_the_second_edge() {
-    let mut raw = Vec::new();
-    for (fk, vout) in [(Fk(4), 1u8), (Fk(8), 2u8)] {
-        raw.push(input_flags::EMPTY_SCRIPT | input_flags::EMPTY_WITNESS | input_flags::SEQ_FINAL);
-        raw.extend_from_slice(&fk.0.to_le_bytes());
-        raw.push(vout);
-    }
-    let got = scan_seqsigwit_prevouts(&raw, 2).unwrap();
-    assert_eq!(got, vec![(Fk(4), 1), (Fk(8), 2)]);
 }
 
 /// Mantissa 128 is two ULEB bytes. The x-only key starts after both.

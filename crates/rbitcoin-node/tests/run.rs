@@ -724,7 +724,7 @@ async fn onion_seednode_reaches_socks_from_operator_config() {
 /// tail, so the store flush still syncs a dirty scripthash index. Returning
 /// early skipped it and the next start was refused (#2138). The first
 /// mempool task is the one tip entry runs; the second is the first perf tick
-/// in the tip-follow loop. A failed run binds no SV2 listener.
+/// in the tip-follow loop.
 #[tokio::test]
 async fn a_failed_task_mid_run_still_runs_the_shutdown_tail() {
     for (skip, in_loop) in [(0, false), (1, true)] {
@@ -734,12 +734,6 @@ async fn a_failed_task_mid_run_still_runs_the_shutdown_tail() {
         cfg.apply_kv("max_inbound", "0").unwrap();
         cfg.max_run_secs = Some(30);
         cfg.tip_perf_every = Duration::from_millis(50);
-        cfg.apply_kv("sv2_tp_listen", "127.0.0.1:0").unwrap();
-        cfg.apply_kv(
-            "sv2_tp_authority_sec",
-            "zmBEmPhqo3A92FkiLVvyCz6htc3e53ph3ZbD4ASqGaLjwnFLi",
-        )
-        .unwrap();
         cfg.validate().unwrap();
         arm_fail_mempool_task(skip);
         let fut = run_p2p(cfg);
@@ -771,11 +765,6 @@ async fn a_failed_task_mid_run_still_runs_the_shutdown_tail() {
         assert!(
             logged("node: shutdown steps"),
             "skip={skip}: no tail in {lines:?}"
-        );
-        assert_eq!(
-            logged("sv2 TP on"),
-            in_loop,
-            "skip={skip}: SV2 binds only on a run that reached the loop: {lines:?}"
         );
     }
 }
@@ -2460,7 +2449,6 @@ async fn start_esplora_applies_max_inflight() {
     let handles = start_esplora_if_ready(
         true,
         Some(EsploraListen::Tcp("127.0.0.1:0".parse().unwrap())),
-        None,
         1,
         rbitcoin_electrum::DEFAULT_MAX_CONNECTIONS_PER_SOURCE,
         Vec::new(),
@@ -2566,7 +2554,6 @@ async fn wallet_listeners_stay_unbound_when_not_ready() {
     let handles = start_esplora_if_ready(
         false,
         Some(EsploraListen::Tcp(addr)),
-        None,
         1,
         rbitcoin_electrum::DEFAULT_MAX_CONNECTIONS_PER_SOURCE,
         Vec::new(),

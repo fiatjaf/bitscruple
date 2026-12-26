@@ -85,7 +85,7 @@ fn prepare_opts(report_orphans: bool) -> PrepareOpts {
     }
 }
 
-/// Finding 011: absolute nLockTime finality (checked before parent lookup),
+/// Absolute nLockTime finality (checked before parent lookup),
 /// coinbase maturity, and Core's ordering of BIP68 before coinbase maturity.
 #[test]
 fn finality_coinbase_maturity_and_bip68_ordering() {
@@ -1250,75 +1250,6 @@ fn package_and_single_admits_record_sigop_cost() {
     assert_eq!(live_sigops(&mp, &child), 80);
 }
 
-/// Schema-2 pool: costs unknown after migrate; the open-time pass recomputes
-/// from live parents + chain coins, evicts unresolvable / over-budget
-/// entries, and writes costs back so the next open needs no pass.
-#[test]
-fn schema2_pool_recomputes_sigops_after_open() {
-    let dir = tmp_dir();
-    let (mut utxos, p2sh, p2wsh) = p2sh_p2wsh_multisig_spends();
-    let mut child = spend_tx(
-        OutPoint {
-            txid: p2sh.compute_txid(),
-            vout: 0,
-        },
-        80_000,
-    );
-    child.output.push(rbitcoin_consensus::testutil::tx_out(
-        1,
-        ScriptBuf::from_bytes(vec![0xae]),
-    ));
-    let (gone_op, _, extra) = chain_utxo(100_000);
-    utxos.map.extend(extra.map);
-    let gone = spend_tx(gone_op, 90_000);
-    let probe_op = OutPoint {
-        txid: Txid::from_byte_array([0xa3; 32]),
-        vout: 0,
-    };
-    utxos.map.insert(probe_op, utxos.map[&gone_op].clone());
-    let probe = multisig_outputs_tx(probe_op, 1001);
-    {
-        let mut mp = ActiveMempool::open_or_create(&dir).unwrap();
-        for tx in [&p2sh, &p2wsh, &child, &gone] {
-            mp.accept_tx(tx, &utxos, TIP_OK).unwrap();
-        }
-        // Admitted by a pre-sigop-check build.
-        let (pid, pw) = (probe.compute_txid(), probe.compute_wtxid());
-        mp.store
-            .append_live_tx(
-                &probe,
-                &pid,
-                &pw,
-                1_000,
-                probe.weight().to_wu(),
-                0,
-                1_700_000_000,
-                &[],
-            )
-            .unwrap();
-        mp.flush().unwrap();
-    }
-    crate::store_tests::downgrade_to_schema2(dir.as_ref());
-    utxos.map.remove(&gone_op);
-
-    let mut mp = ActiveMempool::open_or_create(&dir).unwrap();
-    assert_eq!(mp.live_count(), 5);
-    assert!(mp.graph.iter().all(|(_, e)| e.sigop_cost == u64::MAX));
-    mp.recompute_missing_sigops(&utxos);
-    assert_eq!(mp.live_count(), 3);
-    assert!(!mp.graph.contains(&gone.compute_txid()), "prevout gone");
-    assert!(!mp.graph.contains(&probe.compute_txid()), "over budget");
-    assert_eq!(live_sigops(&mp, &p2sh), 8);
-    assert_eq!(live_sigops(&mp, &p2wsh), 2);
-    assert_eq!(live_sigops(&mp, &child), 80);
-    drop(mp);
-
-    let mp = ActiveMempool::open_or_create(&dir).unwrap();
-    assert_eq!(mp.live_count(), 3);
-    assert_eq!(live_sigops(&mp, &p2sh), 8, "written back");
-    assert_eq!(live_sigops(&mp, &child), 80);
-}
-
 #[test]
 fn prepare_evaluate_and_commit_after_script_contracts() {
     let dir = tmp_dir();
@@ -1909,9 +1840,9 @@ fn extra_compact_count_cap_and_witness_bytes() {
         .is_some());
 }
 
-/// Slot table growth under accept: legacy tiny sidecar must not fail as Durable corrupt.
+/// Slot table growth under accept: a tiny sidecar must not fail as Durable corrupt.
 #[test]
-fn accept_grows_legacy_tiny_slot_table() {
+fn accept_grows_a_tiny_slot_table() {
     use std::fs;
     let dir = tmp_dir();
     fs::create_dir_all(&dir).unwrap();
@@ -1919,17 +1850,17 @@ fn accept_grows_legacy_tiny_slot_table() {
     {
         let mut meta = [0u8; 64];
         meta[0..4].copy_from_slice(b"rBMP");
-        meta[4..6].copy_from_slice(&2u16.to_le_bytes());
+        meta[4..6].copy_from_slice(&rbitcoin_mempool::store::MEM_SCHEMA.to_le_bytes());
         meta[16..20].copy_from_slice(&4u32.to_le_bytes());
         fs::write(dir.join("meta"), meta).unwrap();
         let mut slots = vec![0u8; 16 + 4 * 48];
         slots[0..4].copy_from_slice(b"rBMP");
-        slots[4..6].copy_from_slice(&2u16.to_le_bytes());
+        slots[4..6].copy_from_slice(&rbitcoin_mempool::store::MEM_SCHEMA.to_le_bytes());
         slots[8..12].copy_from_slice(&4u32.to_le_bytes());
         fs::write(dir.join("slots"), &slots).unwrap();
         let mut body = vec![0u8; 16];
         body[0..4].copy_from_slice(b"rBMP");
-        body[4..6].copy_from_slice(&2u16.to_le_bytes());
+        body[4..6].copy_from_slice(&rbitcoin_mempool::store::MEM_SCHEMA.to_le_bytes());
         body[8..16].copy_from_slice(&16u64.to_le_bytes());
         fs::write(dir.join("tx.body"), &body).unwrap();
     }

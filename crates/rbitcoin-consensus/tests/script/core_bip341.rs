@@ -17,7 +17,7 @@ use serde_json::Value;
 use std::fs;
 
 fn load_root() -> Value {
-    let path = super::core_fixture::stage_core_json("bip341_wallet_vectors.json");
+    let path = super::core_fixture("bip341_wallet_vectors.json");
     let s = fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {path:?}: {e}"));
     serde_json::from_str(&s).expect("bip341_wallet_vectors.json")
 }

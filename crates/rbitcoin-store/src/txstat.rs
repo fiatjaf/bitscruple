@@ -1,6 +1,6 @@
 //! Dense **create_fk-ordered** confirm-time econ (`txstat.body`).
 //!
-//! Layout (schema 25):
+//! Layout:
 //! ```text
 //! txstat.body  offset 0..32              — TableFile 16 + 16 pad
 //!              offset 32+(fk-1)×8        — 8-byte cell
@@ -282,19 +282,6 @@ impl TxStat {
     }
 
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
-        // The page-guard mark replaced `*.ahead`. A journal left by the
-        // previous binary is not replayed, so opening would serve a torn page.
-        // Any entry at that name is refused, and so is one open cannot stat.
-        let ahead = dir.join("txstat.body.ahead");
-        match std::fs::symlink_metadata(&ahead) {
-            Ok(_) => return Err(StoreError::Corrupt("txstat.body.ahead")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(StoreError::io(&ahead, e)),
-        }
-        let leftover = dir.join("txfixed.body");
-        if leftover.exists() {
-            std::fs::remove_file(&leftover).map_err(|e| StoreError::io(&leftover, e))?;
-        }
         let body_path = Self::body_path(dir);
         let body = if body_path.exists() {
             TableFile::open(body_path, TableKind::TxStat)?

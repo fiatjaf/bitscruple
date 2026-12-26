@@ -1,13 +1,10 @@
 # Compatibility with Bitcoin Core
 
-Pinned reference version: **Bitcoin Core v32.1** (the release nightly fuzz
-runs).
-Core's tests run from master `f9e4b897`, after v32.1
-([`docs/core-functional.md`](./docs/core-functional.md)).
+Reference version: **Bitcoin Core v32.1**.
 
 BIP324 v2 interop.
 Package wire tracks BIP331 when rust-bitcoin exposes the messages
-(**Q-48** / RB-007).
+(RB-007).
 
 **0.x** is not a full Bitcoin Core RPC clone.
 It is not Fulcrum.
@@ -43,7 +40,7 @@ admission) and optional **Esplora-compatible REST** for the same role (history,
 UTXO, broadcast, block/tx fetch by id). Optional **Core-class JSON-RPC subset**
 (see [`docs/rpc.md`](./docs/rpc.md)) — not full Core wallet / mining parity.
 
-**Scripthash index (`--sh-index`) defaults off**. Electrum/Esplora **start without it**; address/scripthash methods fail closed (`scripthash index disabled`). Txid/outpoint/block/broadcast/fees work. Which wallets use that surface: [`docs/wallets.md`](./docs/wallets.md). Lightning chain sources: [`docs/lightning.md`](./docs/lightning.md).
+**Scripthash index (`--sh-index`) defaults off**. Electrum/Esplora **start without it**; address/scripthash methods fail closed (`scripthash index disabled`). Txid/outpoint/block/broadcast/fees work. Which wallets use that surface: [`docs/wallets.md`](./docs/wallets.md).
 
 On/off costs and start/IBD/tip behavior: [`docs/operator/storage.md`](./docs/operator/storage.md)
 (Scripthash index). Disable later leaves SH files on disk; follow does not
@@ -102,9 +99,6 @@ search is **not** in 0.8 (**404**). Surface table below.
 
 **Non-goal (stays):** address-prefix autocomplete, Liquid/assets, in-binary
 mempool.space catalogue UI (`/api/v1/`).
-
-Opt-in `GET /block-template`
-is GBT (same JSON as RPC), not explorer search.
 
 Block/tx **by full id** and
 address/**exact** scripthash history exist so wallets, APIs, and (after 0.8)
@@ -190,15 +184,12 @@ txid once (`:1080-1090`). Regtest:
 Shape and owner row: [Esplora REST surface](#esplora-rest-surface).
 
 **Product:** `/tx/:txid/outspend/:vout` and `/outspends` emit Blockstream
-`vin` (spending input index) from the schema-22 spent slot. Mempool overlay
+`vin` (spending input index) from the spent slot. Mempool overlay
 uses the hub tx’s input index. Unspent remains `{spent:false}` with no `vin`.
 
 Full `/tx/:txid` JSON still has `vin[]`. Electrum has no outspend-vin surface.
 
 ## Intentional differences
-
-When a Core functional script is red, whether the node or the harness
-changes is [When a script is red](./docs/core-functional.md#when-a-script-is-red).
 
 | Area | This node | Bitcoin Core |
 |------|-----------|--------------|
@@ -221,7 +212,6 @@ changes is [When a script is red](./docs/core-functional.md#when-a-script-is-red
 | Package submit | RPC `submitpackage` / Esplora `POST /txs/package` (no P2P package command). `submitpackage` skips Core's `IsChildWithParentsTree` `-25` unless `RBITCOIN_RPC_PACKAGE_DIALECT` is on, so a 3-generation chain or unrelated transactions are evaluated. When package evaluation fails, a member that was missing inputs alone keeps `bad-txns-inputs-missingorspent` ([`docs/rpc.md`](./docs/rpc.md)). `package_msg` is Core's bare `unspent-dust` or `too-large-cluster` when that evaluation fails one of those rules alone (an unspent ephemeral anchor, or the cluster cap); Core's TRUC and package-RBF reasons carry detail text, so those stay `transaction failed`. Check order differs: members are admitted one at a time (scripts, TRUC, ephemeral, RBF, cluster cap), while Core checks the package as a whole (TRUC, feerate, package RBF, cluster cap, ephemeral, then scripts), so a package that fails several rules, or a script, may report a different reason | BIP331 wire. `submitpackage` rejects any other topology with `-25`, and a failed package evaluation names the member that failed and its reason |
 | Pruning / GUI | Unpruned: `seqsigwit.body`. `--prune-seqsigwit`: witness only in the keep-window height files under `store/seqsigwit.keep/` (`--prune-seqsigwit-keep-heights`, default and floor 288) plus a RAM cap (`--prune-seqsigwit-ram-threshold-bytes`, `0` = files only); pinned heights are kept below that window until `unpinseqsigwit` or a reorg disconnect (`getblockfrompeer`). `seqsigwit.body` stays a header, and enabling the flag on an archive copies that window out and cuts the stem. `txout`, `input`, `txstat`, and filters stay. `--sp-tweaks` is allowed when enabled before taproot; sealed rows serve from `sp_tweaks` plus `txout`, and a restart gap still inside the keep window is repaired from those height files. A later enable is allowed before taproot, and after taproot once every height from that origin through the dropped range is sealed or still inside that keep window. It is refused when the index does not cover every dropped height. Prune can be turned on after the index is built when that index covers every height the cut will drop; sealed rows still serve from `sp_tweaks` plus `txout`. Not a rolling stem. Not Core `-prune` of headers/txout | Supported |
 | Mining template RPC | `getblocktemplate` / `getmininginfo` / `prioritisetransaction` (selector; no stratum) | GBT + stratum / pool stack |
-| SV2 Template Distribution | In-process TDP v2 server over Noise NX (`--sv2-tp-listen`, default off): `NewTemplate` / `SetNewPrevHash` per tip, `NewTemplate` on a same-tip fee gain (`--sv2-tp-fee-delta`, `--sv2-tp-template-interval`, sv2-tp defaults), `RequestTransactionData`, `SubmitSolution` → block accept. No templates during IBD; every template on the tip kept, up to 64 per session. No plaintext, no pool / JD roles | No TDP in Core; sv2-apps `bitcoin-core-sv2` bridges Core's IPC mining interface to TDP |
 | Wallets | Electrum clients (requires `--sh-index`) | Descriptor + legacy |
 | Scripthash index | Optional (`--sh-index`, default **off**); bulk at tip when on | External ElectrumX / Fulcrum; Core `-txindex` is different (txid→block) |
 | JSON-RPC | Documented **subset** ([`docs/rpc.md`](./docs/rpc.md)); Bearer token or opt-in Core cookie (`--rpc-cookie-file`), no `--rpcuser` / `--rpcpassword`; `rbitcoin-cli`. `--rpc-work-queue` defaults to **16** (HTTP occupancy, 503 when full; **0** is that default); a JSON-RPC array is one POST. `rbitcoin-cli` refuses a negative `--rpcclienttimeout` or `--rpcwaittimeout`, and `--rpcwaittimeout` defaults to 30 s. `--rest` replies not yet written share a 64 MiB budget; a new REST request is 503 while it is spent | Full Core RPC; `-rpcworkqueue` is in-flight HTTP jobs (503); REST replies have no byte budget; `bitcoin-cli` reads a negative `-rpcclienttimeout` or `-rpcwaittimeout` as no limit, and waits forever by default |
@@ -238,7 +228,7 @@ changes is [When a script is red](./docs/core-functional.md#when-a-script-is-red
 | Milestone script skip | A height-only `--milestone HEIGHT` skips scripts at and below that height with no anchor hash, including when the header lookup is empty. The default anchor skips once two height-to-hash lookups match: this block, and the anchor hash at the anchor height. It does not walk parents, does not read `min_work_be`, and does not require two weeks of burial. Prevouts, double spends, maturity, and fees still run. An output whose script starts with `OP_RETURN`, or is longer than 10,000 bytes, is still not a coin under the skip | Core runs scripts unless the assumevalid block is an ancestor, the best header is on that chain, chain work meets `nMinimumChainWork`, and the proof-equivalent time from the assumevalid block to the best header is more than two weeks |
 | Invalid marks across restart | A block that failed connect on a consensus rule stays invalid across restart (`store/block.invalid`, the newest 4096). An operator `invalidateblock` does not: it lasts until the process exits | Both live in the block index (`BLOCK_FAILED_VALID`) and survive restart |
 | `getchaintips` side tips across restart | Side tips (`valid-fork`, held `valid-headers`, header-only) live in process memory. After a restart `getchaintips` does not list a side branch until its blocks or headers arrive again. A block from a branch that connected and lost before the restart is `valid-headers` when it arrives again, because the store does not record that it connected: a Class A body can also be left by a connect that failed after the archive write | The block index keeps `BLOCK_VALID_SCRIPTS` and every side tip across restart, so that branch stays `valid-fork` |
-| `--trust-peer ADDR` | Default off. One peer (see [`docs/operator/operations.md`](./docs/operator/operations.md)). Checks still run; this is not a faster script skip. The waiver applies only to a block or transaction from that peer's current session. A warn-and-apply fault logs `trust-peer: applied block <hash> height <h>: <reason>` or `trust-peer: applied tx <txid>: <reason>` (the same reason text as today's reject). A script fault's applied line, and a lookup or load structural warn, are written only after that block connects. A header fault's applied line is written when that header check is kept. The fault is kept: script failure where scripts run; header median time, future time, version, and the BIP 54 period-start time (`time-timewarp-attack`); BIP34; non-final locktime; sigop limit; subsidy mismatch; BIP68; immature coinbase; BIP30 overwrite (the new outputs are the ones a later spend resolves). Mempool script, immature, non-final, and BIP68 faults from that session stay through reorg eviction and a replacement that does not commit. Opening with the mode off removes those transactions. If a marked body or a descendant of it cannot be removed, open fails and the mark stays. The mark is loaded again only while the mode stays on. A block template skips a marked transaction, and a locally submitted block rechecks that transaction's script. A local non-final transaction is rejected. Two warnable faults in one block are two lines and one connect. The trusted session is not selected as a BIP152 high-bandwidth peer. A hostname used as `--trust-peer` or `--connect` keeps one current socket: a later resolution replaces it and disconnects the previous socket when no other current target still uses it. Proof-of-work (`high-hash`, `bad-diffbits`, a target above the pow limit) is not applied: the header is not stored and chain work does not move. A body that does not match its header (merkle root, witness commitment, or witness nonce) is not applied, stays refetchable, and is not marked permanently failed. Other hard rejects are unchanged: undecodable bytes; empty or mis-shaped block; duplicate txid; oversize weight; missing or already-spent prevout; duplicate input; same-block future spend; unspendable or genesis-coinbase spend; a value that does not fit a u64 fee. A missing confirmed mempool parent still leaves the pool. Local submit, `submitblock`, `getblocktemplate` proposals, SV2 block submission, `sendrawtransaction`, Electrum broadcast, and Esplora `POST /tx` stay strict and do not log a `trust-peer:` line. A wrong proposal prev stays `inconclusive-not-best-prevblk`. With `--proxy` or `--onion`, this node's own transactions are still announced on that one session. Isolated broadcast stays off, so no other peer is dialed and no other peer's transactions are waived. Standardness, dust, minimum relay fee, replace-by-fee, package limits, negative fee, and a missing parent stay policy rejects and are not `trust-peer:` lines. Flag off: those faults still reject, high-bandwidth selection is unchanged, and the log has no `trust-peer:` substring. `getnetworkinfo.warnings` and `getblockchaininfo.warnings` contain one string naming this peer while the mode is on, and omit that string when the mode is off. That string does not run `-alertnotify`. The template `warnings` key holds that string while the mode is on, and is absent when the array would be empty. The node will store and serve a chain it considers invalid | Core has no single-peer warn-and-apply mode |
+| `--trust-peer ADDR` | Default off. One peer (see [`docs/operator/operations.md`](./docs/operator/operations.md)). Checks still run; this is not a faster script skip. The waiver applies only to a block or transaction from that peer's current session. A warn-and-apply fault logs `trust-peer: applied block <hash> height <h>: <reason>` or `trust-peer: applied tx <txid>: <reason>` (the same reason text as today's reject). A script fault's applied line, and a lookup or load structural warn, are written only after that block connects. A header fault's applied line is written when that header check is kept. The fault is kept: script failure where scripts run; header median time, future time, version, and the BIP 54 period-start time (`time-timewarp-attack`); BIP34; non-final locktime; sigop limit; subsidy mismatch; BIP68; immature coinbase; BIP30 overwrite (the new outputs are the ones a later spend resolves). Mempool script, immature, non-final, and BIP68 faults from that session stay through reorg eviction and a replacement that does not commit. Opening with the mode off removes those transactions. If a marked body or a descendant of it cannot be removed, open fails and the mark stays. The mark is loaded again only while the mode stays on. A block template skips a marked transaction, and a locally submitted block rechecks that transaction's script. A local non-final transaction is rejected. Two warnable faults in one block are two lines and one connect. The trusted session is not selected as a BIP152 high-bandwidth peer. A hostname used as `--trust-peer` or `--connect` keeps one current socket: a later resolution replaces it and disconnects the previous socket when no other current target still uses it. Proof-of-work (`high-hash`, `bad-diffbits`, a target above the pow limit) is not applied: the header is not stored and chain work does not move. A body that does not match its header (merkle root, witness commitment, or witness nonce) is not applied, stays refetchable, and is not marked permanently failed. Other hard rejects are unchanged: undecodable bytes; empty or mis-shaped block; duplicate txid; oversize weight; missing or already-spent prevout; duplicate input; same-block future spend; unspendable or genesis-coinbase spend; a value that does not fit a u64 fee. A missing confirmed mempool parent still leaves the pool. Local submit, `submitblock`, `getblocktemplate` proposals, `sendrawtransaction`, Electrum broadcast, and Esplora `POST /tx` stay strict and do not log a `trust-peer:` line. A wrong proposal prev stays `inconclusive-not-best-prevblk`. With `--proxy` or `--onion`, this node's own transactions are still announced on that one session. Isolated broadcast stays off, so no other peer is dialed and no other peer's transactions are waived. Standardness, dust, minimum relay fee, replace-by-fee, package limits, negative fee, and a missing parent stay policy rejects and are not `trust-peer:` lines. Flag off: those faults still reject, high-bandwidth selection is unchanged, and the log has no `trust-peer:` substring. `getnetworkinfo.warnings` and `getblockchaininfo.warnings` contain one string naming this peer while the mode is on, and omit that string when the mode is off. That string does not run `-alertnotify`. The template `warnings` key holds that string while the mode is on, and is absent when the array would be empty. The node will store and serve a chain it considers invalid | Core has no single-peer warn-and-apply mode |
 | Equal-work fork choice | A connected tip is replaced only by strictly greater chain work, or by `preciousblock` at equal work. After `invalidateblock`, equal work prefers precious, then the earlier held tip. When two equal-work siblings for the same parent are both in hand, this node runs both script phases and connects the first that fully validates; the other is parked and stays a `valid-headers` side tip. With no sibling in hand, the earlier held tip still wins. Header ranking before either chain is connected also stays with the chain already chosen when work is equal ([`docs/architecture.md`](./docs/architecture.md) layer 1). A block that was stored earlier but was not yet connectable does not take the tip later | When work is equal, Core prefers the block seen first (`nSequenceId`). Core validates one block at a time, so it does not race two equal-work siblings. A block stored earlier but not yet connectable becomes the tip once it can be connected, even if a later equal-work block is already the tip. Neither rule makes a block valid on one side and invalid on the other |
 
 Compact reconstruct fills short-ids from the live mempool graph, the orphanage,
@@ -360,7 +350,7 @@ Electrum `testmempoolaccept` and Esplora `POST /txs/test` use the same walk.
 | relayfee / estimatefee / histogram / `mempool.get_info` | done | `blockchain.relayfee`, `blockchain.estimatefee`, `mempool.get_fee_histogram` and `mempool.get_info` report fees and mempool state. Details follow. |
 | outpoint.get_status / subscribe / unsubscribe | done | `blockchain.outpoint.get_status`, `blockchain.outpoint.subscribe` and `blockchain.outpoint.unsubscribe` serve outpoint status. Details follow. |
 | silentpayments.subscribe / unsubscribe | done | `blockchain.silentpayments.subscribe` and `blockchain.silentpayments.unsubscribe` run the remote scanner. Details follow. |
-| TLS | external | terminate at reverse proxy for **clearnet**; onion is plain TCP (`ADD_ONION` to loopback). In-binary 50002 + TLS is parked **Q-63**. |
+| TLS | external | terminate at reverse proxy for **clearnet**; onion is plain TCP (`ADD_ONION` to loopback). In-binary 50002 + TLS is not offered. |
 
 ### server.version / banner / features
 
@@ -509,7 +499,7 @@ A tx whose txid is already in the mempool, under this witness or another, answer
 A refused tx's error message carries the reason `sendrawtransaction` gives (`min relay fee not met`, `bad-txns-inputs-missingorspent`, `Transaction outputs already in utxo set`), as electrs reports it, at electrs's daemon-error code 2.
 A malformed request is still 1.
 The `-27` test needs the tx index, as RPC's does.
-`broadcast_package` wraps `accept_package` (Electrum **1.6**; P2P BIP331 still Q-48).
+`broadcast_package` wraps `accept_package` (Electrum **1.6**; P2P BIP331 is missing).
 Without `verbose`, it answers the 1.6 dictionary: `{"success": true}`, or `{"success": false, "errors": [{"txid", "error"}]}` for a refused package.
 A refusal names the member whose own admit failed, and every member when the package fails as a whole.
 A malformed request, an over-size package, and a node with no mempool are still JSON-RPC errors.
@@ -583,7 +573,7 @@ Electrum 4.8 wallets speak 1.4–1.6; ElectrumX advertises 1.7.
 `block.headers` is concatenated `hex` for 1.4.x and a `headers` list for 1.6.
 `scriptpubkey.*` still missing — do **not** advertise 1.7 yet.
 
-P2P BIP331 package messages remain **Q-48**. Local Electrum
+P2P BIP331 package messages are not implemented. Local Electrum
 `broadcast_package` uses the same `accept_package` as Esplora.
 
 ### Why `server.version` says electrs
@@ -694,7 +684,6 @@ App `ServeLimits` always on (same model as Electrum).
 | electrs `/internal/*` | done | `POST /internal/txs`, `/internal/mempool/txs`, `/internal/block/:hash/txs`, `/internal/txs/outspends/*`, `/internal/address/*` and `/internal/scripthash/*` serve electrs internals. Details follow. |
 | Unix listen | done | `--esplora-listen` takes a filesystem path (mode **0660**) for public REST plus `/internal/*`. Details follow. |
 | Unknown path | 404 | plain body (including `/address-prefix`) |
-| `GET /block-template` | opt-in | `GET /block-template` serves a GBT template when `--esplora-block-template` is on. Details follow. |
 | **Non-goal / never** | — | Address-prefix search, Liquid/assets. mempool.space `/api/v1/` catalogue stays their Node. |
 
 ### Tip
@@ -866,7 +855,7 @@ Malformed, unknown, and header-only hashes are **404** `Not Found`.
 Stale blocks disconnected by this process are readable.
 It uses the same live-tip stamp.
 It reads stamped `txstat` plus `txout` values, so a `--prune-seqsigwit` block still answers.
-An active block whose `txstat` rows predate schema 25 is answered from the reconstructed block and nothing is written.
+An active block whose `txstat` rows are unstamped is answered from the reconstructed block and nothing is written.
 Pruned that is **404** `pruned`.
 An unstamped stale block is **404** without reconstruction.
 No `--sh-index`.
@@ -877,7 +866,7 @@ This row covers `/mempool`, `/mempool/txids`, `/mempool/txids/page[/:last]`, `/m
 A `/mempool/recent` row's `value` is the sum of the tx's prevout values, so its outputs plus its fee, as mempool/electrs `e55bd2a` fills `TxOverview.value` (`src/new_index/mempool.rs:529`; Blockstream/electrs `a5e1bd6` `:459` the same).
 `/mempool/txids` is encoded directly to JSON bytes.
 It is shared across concurrent and sequential hits at the same `mempool_sequence` via singleflight.
-It is bounded with `GET /block-template` by a 64 MiB reply-byte budget held across 64 KiB write frames until dropped.
+It is bounded by a 64 MiB reply-byte budget held across 64 KiB write frames until dropped.
 A miss waits up to 30 s and answers **503** `reply budget exceeded` when spent.
 A single reply larger than 64 MiB takes the whole budget so one still goes out at a time.
 `/fee-estimates` is sat/vB at the estimator's 1 sat/kvB resolution, each at least `mempoolminfee`.
@@ -959,16 +948,6 @@ Snapshot JSON is published on the hub (no admit-path build).
 `--esplora-listen` filesystem path (mode **0660**).
 It serves public REST plus `/internal/*`.
 TCP `--esplora-listen host:port` never mounts `/internal`.
-
-### `GET /block-template`
-
-`--esplora-block-template` is required (default off → **404**).
-It returns the same JSON as RPC `getblocktemplate` `{"rules":["segwit"]}` template mode.
-It is **503** without tip or when the shared 64 MiB Esplora reply-byte budget stays spent for 30 s (`reply budget exceeded`).
-`Cache-Control: no-store`.
-It caches pre-encoded bytes for 15 s, invalidated on a new tip, or on a mempool change (`template_updates`) once the template is 5 s old (Core `getblocktemplate`).
-Concurrent misses share one build and cache hits share the encoded buffer zero-copy.
-No proposal/longpoll HTTP (parked **Q-64**).
 
 ### BlindBit oracle v1 (silent payments over HTTP)
 

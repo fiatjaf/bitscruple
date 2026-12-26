@@ -23,15 +23,12 @@ rbitcoin-ibd = { workspace = true, features = ["testutil"] }
 rbitcoin-rpc = { workspace = true, features = ["testutil"] }
 rbitcoin-electrum = { workspace = true }
 rbitcoin-esplora = { workspace = true }
-rbitcoin-sv2 = { workspace = true, features = ["testutil"] }
 rbitcoin-node = { workspace = true }
 rbitcoin-scruple = { workspace = true, features = ["testutil"] }
 rbitcoin-log = { workspace = true }
 bitcoin = { workspace = true }
 tokio = { workspace = true }
 serde_json = { workspace = true }
-binary_sv2 = { workspace = true }
-template_distribution_sv2 = { workspace = true }
 
 [dev-dependencies]
 base64 = "0.23"
@@ -47,17 +44,9 @@ name = "suite"
 path = "tests/suite.rs"
 
 [features]
-mutants = []
 # Skip file flushes in `suite` (`cargo test --workspace --features
 # skip-flushes`, TESTING.md).
 skip-flushes = []
-# Live private-mesh journeys. Default `cargo test` stays fake SOCKS/SAM/control.
-overlay = []
-
-[[test]]
-name = "overlay"
-path = "tests/overlay.rs"
-required-features = ["overlay"]
 
 [lints]
 workspace = true

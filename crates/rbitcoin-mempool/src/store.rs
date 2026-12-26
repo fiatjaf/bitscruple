@@ -7,9 +7,9 @@
 //! | `{datadir}/store/tx.body` | **Class A** confirmed archive — confirm commit sole writer |
 //! | `{datadir}/mempool/tx.body` | **This file** — unconfirmed live set only |
 //!
-//! Schema **4** packed live records (`fee‖weight‖sigops‖accept_secs‖…`); schema 1–3
-//! recode on open. The body grows by appends (`body_persisted_len`); only the
-//! sigop-cost backfill rewrites a committed record. `persist_due` appends the
+//! Schema **4** packed live records (`fee‖weight‖sigops‖accept_secs‖…`). Any other
+//! schema refuses. The body grows by appends (`body_persisted_len`); only the
+//! startup recheck rewrites the sigop cost of a committed record. `persist_due` appends the
 //! new records, syncs them, then writes and syncs
 //! the body length, and only then publishes the new LIVE slots and meta as
 //! one `guard/flush` mark. Compact still renames packed images. An admit
@@ -29,13 +29,11 @@
 
 use crate::error::MempoolError;
 use crate::packed::{
-    decode_packed_live, decode_packed_live_v2, decode_packed_live_v3, encode_packed_live,
-    PackedLive, VinAux, ACCEPT_SECS_OFF, SIGOP_COST_OFF,
+    decode_packed_live, encode_packed_live, PackedLive, VinAux, ACCEPT_SECS_OFF, SIGOP_COST_OFF,
 };
-use bitcoin::consensus::encode::deserialize;
 use bitcoin::hashes::Hash;
 use bitcoin::{Transaction, Txid, Wtxid};
-use rbitcoin_primitives::{bytes, le_u16, le_u32, le_u64};
+use rbitcoin_primitives::{bytes, le_u32, le_u64};
 use rbitcoin_store::durability::Durable as _;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -46,7 +44,7 @@ use std::time::Instant;
 pub const MEM_MAGIC: [u8; 4] = *b"rBMP";
 /// Schema version stamped in the meta, slots, and body headers.
 pub const MEM_SCHEMA: u16 = 4;
-// Meta bytes 6..8 are reserved. Legacy drafts-unchecked values are ignored:
+// Meta bytes 6..8 are reserved. Their value is ignored:
 // verification evidence is process-local and every loaded row is rechecked.
 
 #[doc(hidden)]
@@ -67,11 +65,9 @@ const LIVE_LIMIT: u32 = MAX_SLOT_CAP - 65_536;
 /// Slot record: status(1) + trust(1) + pad(2) + body_off(8) + body_len(4) + txid(32) = 48.
 ///
 /// `trust` is 1 when this live tx was warn-and-applied from the trusted
-/// session. Schema 4 already had these bytes. Older files leave them 0.
+/// session.
 #[doc(hidden)]
 pub const SLOT_REC: usize = 48;
-/// The device writes a 512-byte sector whole (docs/crash-recovery.md).
-const SECTOR: usize = 512;
 
 /// One slot record. `off` names a record inside a table of
 /// `SLOTS_HEADER + cap * SLOT_REC` bytes.
@@ -87,10 +83,6 @@ pub const BODY_HEADER: usize = 16;
 /// Prefix before each packed live record in `mempool/tx.body` (min size).
 #[doc(hidden)]
 pub const BODY_TX_PREFIX: usize = 88;
-/// Schema 1 payload: `fee(8)‖weight(8)‖bitcoin-serialize`.
-#[doc(hidden)]
-pub const V1_BODY_PREFIX: usize = 16;
-
 #[doc(hidden)]
 pub const SLOT_FREE: u8 = 0;
 #[doc(hidden)]
@@ -203,7 +195,7 @@ impl Mempool {
         let slots_path = dir.join("slots");
         let body_path = dir.join("tx.body");
 
-        let (meta_file, generation, slot_cap, live_count, meta_schema, _meta_flags) =
+        let (meta_file, generation, slot_cap, live_count, _meta_flags) =
             open_or_init_meta(&meta_path)?;
         let (slots_file, slots) = open_or_init_slots(&slots_path, slot_cap)?;
         let slots_len_synced = slots_file
@@ -243,20 +235,6 @@ impl Mempool {
             #[cfg(debug_assertions)]
             slots_scanned: std::sync::atomic::AtomicU64::new(0),
         };
-        let mut body_hdr = [0u8; BODY_HEADER];
-        body_hdr.copy_from_slice(&mp.body[..BODY_HEADER]);
-        let body_schema = le_u16!(body_hdr, 4);
-        let mut slots_hdr = [0u8; SLOTS_HEADER];
-        slots_hdr.copy_from_slice(&mp.slots[..SLOTS_HEADER]);
-        let slots_schema = le_u16!(slots_hdr, 4);
-        if body_schema != MEM_SCHEMA {
-            mp.migrate_to_current(body_schema)?;
-        } else if meta_schema != MEM_SCHEMA || slots_schema != MEM_SCHEMA {
-            // Crash after the migrate renamed body+slots, before meta.
-            mp.slots[4..6].copy_from_slice(&MEM_SCHEMA.to_le_bytes());
-            mp.body[4..6].copy_from_slice(&MEM_SCHEMA.to_le_bytes());
-            mp.persist_slots_and_meta()?;
-        }
         // Validate before deleting abandoned compact tmps so a corrupt image
         // can still be moved aside with those tmps.
         mp.load_live_txs()?;
@@ -452,7 +430,7 @@ impl Mempool {
             wtxid,
             fee_sat,
             weight,
-            Some(sigop_cost),
+            sigop_cost,
             accept_secs,
             vins,
         )?;
@@ -633,109 +611,12 @@ impl Mempool {
         Ok((self.live_count, packed_len))
     }
 
-    /// Recode leftover schema-1 (`fee‖weight‖raw_tx`), schema-2 or schema-3
-    /// packed LIVE slots into schema 4.
+    /// Update a LIVE record's sigop cost.
     ///
-    /// Same install as compact (tmp+rename). Older records carry no accept
-    /// time, so each gets the migrate's wall-clock second: expiry counts from
-    /// this open. Schema ≤ 2 sigop cost is written unknown;
-    /// [`crate::ActiveMempool::recompute_missing_sigops`] fills it after open.
-    /// Schema-1 vin aux is empty (SH reindex batch-fills). Other schemas refuse
-    /// at header read ([`accepted_schema`]).
-    #[doc(hidden)]
-    pub fn migrate_to_current(&mut self, from: u16) -> Result<(), MempoolError> {
-        let accept_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let logical = body_logical_len(&self.body)?;
-        let mut new_body = vec![0u8; BODY_HEADER];
-        new_body[0..4].copy_from_slice(&MEM_MAGIC);
-        new_body[4..6].copy_from_slice(&MEM_SCHEMA.to_le_bytes());
-        let mut new_slots = vec![0u8; SLOTS_HEADER + (self.slot_cap as usize) * SLOT_REC];
-        new_slots[0..4].copy_from_slice(&MEM_MAGIC);
-        new_slots[4..6].copy_from_slice(&MEM_SCHEMA.to_le_bytes());
-        new_slots[8..12].copy_from_slice(&self.slot_cap.to_le_bytes());
-
-        let mut next_slot = 0u32;
-        for slot in 0..self.slot_cap {
-            let off = SLOTS_HEADER + (slot as usize) * SLOT_REC;
-            if self.slots[off] != SLOT_LIVE {
-                continue;
-            }
-            let rec = slot_rec(&self.slots, off);
-            let body_off = le_u64!(rec, 4);
-            let body_len = le_u32!(rec, 12) as usize;
-            if live_slot_past_body(body_off, body_len as u64, logical as u64)
-                || body_len < V1_BODY_PREFIX
-            {
-                return Err(MempoolError::Corrupt("legacy live slot body range"));
-            }
-            let rec = &self.body[body_off as usize..body_off as usize + body_len];
-            let old = if from == 1 {
-                let tx: Transaction = deserialize(&rec[V1_BODY_PREFIX..])
-                    .map_err(|_| MempoolError::Corrupt("v1 tx deserialize"))?;
-                let mut head = [0u8; V1_BODY_PREFIX];
-                head.copy_from_slice(&rec[..V1_BODY_PREFIX]);
-                PackedLive {
-                    fee_sat: le_u64!(head, 0),
-                    weight: le_u64!(head, 8),
-                    sigop_cost: None,
-                    accept_secs: 0,
-                    txid: tx.compute_txid(),
-                    wtxid: tx.compute_wtxid(),
-                    tx,
-                    vins: Vec::new(),
-                }
-            } else if from == 2 {
-                decode_packed_live_v2(rec)?
-            } else {
-                decode_packed_live_v3(rec)?
-            };
-            let payload = encode_packed_live(
-                &old.tx,
-                &old.txid,
-                &old.wtxid,
-                old.fee_sat,
-                old.weight,
-                old.sigop_cost,
-                accept_secs,
-                &old.vins,
-            )?;
-            let new_off = new_body.len() as u64;
-            let plen = payload.len() as u32;
-            new_body.extend_from_slice(&payload);
-            let dst = SLOTS_HEADER + (next_slot as usize) * SLOT_REC;
-            new_slots[dst] = SLOT_LIVE;
-            new_slots[dst + 4..dst + 12].copy_from_slice(&new_off.to_le_bytes());
-            new_slots[dst + 12..dst + 16].copy_from_slice(&plen.to_le_bytes());
-            new_slots[dst + 16..dst + 48].copy_from_slice(old.txid.as_byte_array());
-            next_slot += 1;
-        }
-        let packed_len = new_body.len();
-        new_body[8..16].copy_from_slice(&(packed_len as u64).to_le_bytes());
-        self.install_images(
-            new_body,
-            new_slots,
-            next_slot,
-            packed_len.saturating_sub(BODY_HEADER) as u64,
-        )?;
-        self.clear_dirty();
-        rbitcoin_log::info!(
-            "mempool: converted schema {from} sidecar to schema {MEM_SCHEMA} (live={next_slot})"
-        );
-        Ok(())
-    }
-
-    /// Fill a LIVE record's sigop cost (post-migrate recompute).
-    ///
-    /// RAM image plus an 8-byte `pwrite` (no fsync) so the next open does not
-    /// recompute it. A 512-byte sector lands whole, so a field inside one
-    /// sector reads old (unknown) or new after a crash. A field that crosses
-    /// a sector could tear into a cost under the block limit, so its lower
-    /// sector is written and synced first: new low bytes under the old 0xFF
-    /// high bytes decode as unknown. A record still in the unpersisted tail is
-    /// rewritten from RAM by the next tail persist.
+    /// RAM image plus an 8-byte `pwrite` (no fsync). A crash can tear it: a
+    /// loaded record is unchecked until the startup recheck, which writes the
+    /// cost again. A record still in the unpersisted tail is rewritten from
+    /// RAM by the next tail persist.
     pub fn set_sigop_cost(&mut self, slot: u32, cost: u64) -> Result<(), MempoolError> {
         if slot >= self.slot_cap {
             return Err(MempoolError::Corrupt("slot OOB"));
@@ -750,29 +631,10 @@ impl Mempool {
         let bytes = cost.to_le_bytes();
         self.body[at..at + 8].copy_from_slice(&bytes);
         let path = self.dir.join("tx.body");
-        // Little-endian: the low-order bytes sit in the lower sector. Synced
-        // under the old 0xFF high bytes, they decode above the block limit.
-        let split = (SECTOR - at % SECTOR).min(8);
-        let file = &mut self.body_file;
-        let write = |file: &mut File, from: usize| -> std::io::Result<()> {
-            let end = if from == 0 { split } else { 8 };
-            file.seek(SeekFrom::Start((at + from) as u64))?;
-            file.write_all(&bytes[from..end])
-        };
-        write(file, 0).map_err(|e| MempoolError::io(&path, e))?;
-        if split < 8 {
-            #[cfg(all(debug_assertions, feature = "testutil"))]
-            if sigop_sync_fails(&self.dir) {
-                return Err(MempoolError::io(
-                    &path,
-                    std::io::Error::other("injected sigop sync failure"),
-                ));
-            }
-            file.durable_sync_data()
-                .map_err(|e| MempoolError::io(&path, e))?;
-            write(file, split).map_err(|e| MempoolError::io(&path, e))?;
-        }
-        Ok(())
+        self.body_file
+            .seek(SeekFrom::Start(at as u64))
+            .and_then(|_| self.body_file.write_all(&bytes))
+            .map_err(|e| MempoolError::io(&path, e))
     }
 
     /// `accept_secs` of a LIVE slot's record, read from RAM.
@@ -970,7 +832,7 @@ impl Mempool {
             self.free_scan_from = s;
             return Ok(s);
         }
-        // Grow once so a full live set under a small legacy cap is not a hard fail.
+        // Grow once so a full live set under a small cap is not a hard fail.
         self.grow_slots()?;
         let s = self.find_free_slot().ok_or(MempoolError::Full)?;
         self.free_scan_from = s;
@@ -1036,7 +898,7 @@ impl Mempool {
 
     /// Mark a LIVE slot as warn-and-applied from the trusted session.
     ///
-    /// The byte sits in the schema-4 pad. Compact copies it. A dead slot is
+    /// The byte sits in the slot pad. Compact copies it. A dead slot is
     /// not reloaded, so clearing it is unnecessary.
     pub fn set_slot_trust_kept(&mut self, slot: u32, on: bool) {
         let off = SLOTS_HEADER + (slot as usize) * SLOT_REC + 1;
@@ -1689,30 +1551,6 @@ fn grow_sync_fails(dir: &Path) -> bool {
 }
 
 #[cfg(all(debug_assertions, feature = "testutil"))]
-static FAIL_SIGOP_SYNC: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
-
-/// While set for `dir`, the sync between the two sector writes of a sigop
-/// cost that crosses a sector fails.
-#[cfg(all(debug_assertions, feature = "testutil"))]
-#[doc(hidden)]
-pub fn set_mempool_sigop_sync_fails(dir: &Path, fails: bool) {
-    let mut armed = FAIL_SIGOP_SYNC.lock().unwrap_or_else(|e| e.into_inner());
-    armed.retain(|p| p != dir);
-    if fails {
-        armed.push(dir.to_path_buf());
-    }
-}
-
-#[cfg(all(debug_assertions, feature = "testutil"))]
-fn sigop_sync_fails(dir: &Path) -> bool {
-    FAIL_SIGOP_SYNC
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .iter()
-        .any(|p| p == dir)
-}
-
-#[cfg(all(debug_assertions, feature = "testutil"))]
 thread_local! {
     static COMPACT_STRETCH: std::cell::RefCell<Option<(PathBuf, std::time::Duration)>> =
         const { std::cell::RefCell::new(None) };
@@ -1940,17 +1778,16 @@ pub fn quarantine_sidecar(dir: &Path) -> Result<PathBuf, MempoolError> {
     Ok(dest)
 }
 
-#[doc(hidden)]
-pub fn accepted_schema(schema: u16) -> Result<u16, MempoolError> {
-    if matches!(schema, 1..=3) || schema == MEM_SCHEMA {
-        Ok(schema)
+fn require_schema(schema: u16) -> Result<(), MempoolError> {
+    if schema == MEM_SCHEMA {
+        Ok(())
     } else {
         Err(MempoolError::BadSchema(schema))
     }
 }
 
 #[doc(hidden)]
-pub fn open_or_init_meta(path: &Path) -> Result<(File, u64, u32, u32, u16, u16), MempoolError> {
+pub fn open_or_init_meta(path: &Path) -> Result<(File, u64, u32, u32, u16), MempoolError> {
     if path.exists() {
         let mut file = OpenOptions::new()
             .read(true)
@@ -1963,7 +1800,7 @@ pub fn open_or_init_meta(path: &Path) -> Result<(File, u64, u32, u32, u16, u16),
         if buf[0..4] != MEM_MAGIC {
             return Err(MempoolError::BadMagic);
         }
-        let schema = accepted_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
+        require_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
         let flags = u16::from_le_bytes([buf[6], buf[7]]);
         let generation = le_u64!(buf, 8);
         let slot_cap = le_u32!(buf, 16);
@@ -1971,7 +1808,7 @@ pub fn open_or_init_meta(path: &Path) -> Result<(File, u64, u32, u32, u16, u16),
         if !(1..=MAX_SLOT_CAP).contains(&slot_cap) {
             return Err(MempoolError::Corrupt("slot_cap range"));
         }
-        Ok((file, generation, slot_cap, live_count, schema, flags))
+        Ok((file, generation, slot_cap, live_count, flags))
     } else {
         // Published whole: a crash leaves no `meta` or this one, never a short file.
         let mut buf = [0u8; META_LEN];
@@ -1985,7 +1822,7 @@ pub fn open_or_init_meta(path: &Path) -> Result<(File, u64, u32, u32, u16, u16),
             .write(true)
             .open(path)
             .map_err(|e| MempoolError::io(path, e))?;
-        Ok((file, 0, DEFAULT_SLOT_CAP, 0, MEM_SCHEMA, 0))
+        Ok((file, 0, DEFAULT_SLOT_CAP, 0, 0))
     }
 }
 
@@ -2027,7 +1864,7 @@ pub fn open_or_init_slots(path: &Path, slot_cap: u32) -> Result<(File, Vec<u8>),
         if buf[0..4] != MEM_MAGIC {
             return Err(MempoolError::BadMagic);
         }
-        accepted_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
+        require_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
         Ok((file, buf))
     } else {
         let mut file = OpenOptions::new()
@@ -2082,7 +1919,7 @@ pub fn open_or_init_body(path: &Path) -> Result<(File, Vec<u8>), MempoolError> {
         if buf[0..4] != MEM_MAGIC {
             return Err(MempoolError::BadMagic);
         }
-        accepted_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
+        require_schema(u16::from_le_bytes([buf[4], buf[5]]))?;
         let logical = body_logical_len(&buf)?;
         if logical > len {
             return Err(MempoolError::Corrupt("body logical past file"));

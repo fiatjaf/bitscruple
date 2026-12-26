@@ -1,3 +1,0 @@
-fn target() {
-    a::decode();
-}

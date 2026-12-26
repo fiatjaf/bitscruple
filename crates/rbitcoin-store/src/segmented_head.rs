@@ -10,8 +10,6 @@
 //!     …
 //! ```
 //!
-//! Leftover flat `tx.head.meta` **refuses** (wipe `store/tx.head`; Class A kept).
-//!
 //! **Relative fks:** slot stores `rel` where `0` = empty and
 //! `fk = first_fk + rel - 1` (1-based relative within the segment).
 //!
@@ -34,14 +32,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 
-/// v2 adds [`FLAG_TAGGED`]. A v1 meta still opens: its unsealed OAs predate
-/// slot fingerprints and get them written on that open.
 const META_VERSION: u32 = 2;
-const META_V1_UNTAGGED: u32 = 1;
 const META_HEADER_LEN: usize = 24;
 const SEG_DESC_LEN: usize = 32;
 const FLAG_SEALED: u32 = 1;
-/// Every slot of this unsealed OA carries its key's fingerprint.
+/// Slots carry their key's fingerprint. Set on every segment.
 const FLAG_TAGGED: u32 = 2;
 /// Seal wrote `NNNNNN.mlt`. A sealed segment with this bit and no file, or a
 /// short file, is corrupt. A segment without the bit still treats a missing
@@ -63,9 +58,6 @@ pub struct Segment {
     pub count: AtomicU64,
     pub file_id: u32,
     pub sealed: bool,
-    /// Unsealed OA whose slots all carry fingerprints (false only for a
-    /// meta v1 head until `TxTable` writes them).
-    pub tagged: AtomicBool,
     /// `FLAG_MLT` was persisted for this segment. Set only after `write_mlt`.
     pub mlt_present: bool,
     pub head: Option<Arc<AddressHead>>,
@@ -130,7 +122,7 @@ pub fn arm_sealed_tip_probe(file_id: u32, hook: impl FnOnce() + 'static) {
 impl SegmentedTxHead {
     pub fn create(dir: &Path, layout: HeadLayout) -> Result<Self, StoreError> {
         let dir = dir.to_path_buf();
-        refuse_legacy_mono_head(&dir)?;
+        prepare_head_dir(&dir)?;
         write_meta(&dir, layout.bits, &[])?;
         Ok(Self {
             dir,
@@ -147,7 +139,7 @@ impl SegmentedTxHead {
 
     pub fn open(dir: &Path) -> Result<Self, StoreError> {
         let dir = dir.to_path_buf();
-        refuse_legacy_mono_head(&dir)?;
+        prepare_head_dir(&dir)?;
         let (bits, descs) = read_meta(&dir)?;
         let layout = HeadLayout::new(bits)?;
         let max_keys = max_keys_for_layout(layout);
@@ -156,7 +148,6 @@ impl SegmentedTxHead {
         for d in descs {
             let path = segment_head_path(&dir, d.file_id);
             let sealed = d.flags & FLAG_SEALED != 0;
-            let tagged = sealed || d.flags & FLAG_TAGGED != 0;
             let mlt_present = d.flags & FLAG_MLT != 0;
             let (head, pack) = if sealed {
                 if !TxHeadMphf::exists(&path) {
@@ -198,7 +189,6 @@ impl SegmentedTxHead {
                 count: AtomicU64::new(d.count),
                 file_id: d.file_id,
                 sealed,
-                tagged: AtomicBool::new(tagged),
                 mlt_present,
                 head,
                 loaded_generation: None,
@@ -218,7 +208,6 @@ impl SegmentedTxHead {
                     count: AtomicU64::new(count),
                     file_id: last.file_id,
                     sealed: false,
-                    tagged: AtomicBool::new(last.tagged.load(Ordering::Relaxed)),
                     mlt_present: last.mlt_present,
                     head: Some(Arc::new(table)),
                     loaded_generation,
@@ -242,13 +231,11 @@ impl SegmentedTxHead {
             let loaded_generation = table.snapshot_generation();
             let first_fk = seg.first_fk;
             let file_id = seg.file_id;
-            let tagged = seg.tagged.load(Ordering::Relaxed);
             *seg = Arc::new(Segment {
                 first_fk,
                 count: AtomicU64::new(count),
                 file_id,
                 sealed: false,
-                tagged: AtomicBool::new(tagged),
                 mlt_present: seg.mlt_present,
                 head: Some(Arc::new(table)),
                 loaded_generation,
@@ -385,55 +372,6 @@ impl SegmentedTxHead {
             .iter()
             .map(|s| s.head.as_ref().map(|h| h.map_bytes()).unwrap_or(0))
             .sum()
-    }
-
-    /// Unsealed segments whose slots still lack fingerprints (meta v1 heads):
-    /// `(file_id, first_fk, count)`.
-    pub fn untagged_open_ranges(&self) -> Vec<(u32, u64, u64)> {
-        self.segments_snapshot()
-            .iter()
-            .filter(|s| !s.sealed && !s.tagged.load(Ordering::Relaxed))
-            .map(|s| (s.file_id, s.first_fk, s.count.load(Ordering::Relaxed)))
-            .collect()
-    }
-
-    /// Record that every slot of unsealed segment `file_id` carries its
-    /// fingerprint (after [`Self::fill_fingerprints`] and a flush).
-    pub fn mark_tagged(&self, file_id: u32) -> Result<(), StoreError> {
-        let _w = self.write.lock().unwrap_or_else(|e| e.into_inner());
-        let segs = self.segments_snapshot();
-        let seg = segs
-            .iter()
-            .find(|s| s.file_id == file_id)
-            .ok_or(StoreError::Corrupt("tx.head mark tagged: file_id missing"))?;
-        seg.tagged.store(true, Ordering::Relaxed);
-        self.persist_meta_locked()
-    }
-
-    /// Write fingerprints into unsealed segment `file_id` for rows that
-    /// predate tags. `keys` are `(mixed, absolute fk)`; fks before the segment
-    /// are skipped.
-    pub fn fill_fingerprints(
-        &self,
-        file_id: u32,
-        keys: &[([u8; 32], Fk)],
-    ) -> Result<(), StoreError> {
-        let segs = self.segments_snapshot();
-        let seg = segs
-            .iter()
-            .find(|s| s.file_id == file_id)
-            .ok_or(StoreError::Corrupt(
-                "tx.head fill fingerprints: file_id missing",
-            ))?;
-        let Some(head) = seg.head.as_ref() else {
-            return Ok(());
-        };
-        let rels: Vec<([u8; 32], Fk)> = keys
-            .iter()
-            .filter(|(_, fk)| fk.0 >= seg.first_fk)
-            .map(|(m, fk)| (*m, Fk(fk.0 - seg.first_fk + 1)))
-            .collect();
-        head.fill_fingerprints(&rels)
     }
 
     /// Heap-owned sealed fuse8 fingerprints (**0** when mapped from `.fuse8`).
@@ -889,26 +827,6 @@ impl SegmentedTxHead {
         Ok(out)
     }
 
-    /// Rewrite this head as a meta v1 head: untagged slots, no `FLAG_TAGGED`.
-    #[cfg(all(debug_assertions, feature = "testutil"))]
-    pub fn downgrade_to_v1_for_test(&self) -> Result<(), StoreError> {
-        let segs = self.segments_snapshot();
-        let mut descs = Vec::new();
-        for s in segs.iter() {
-            if let Some(head) = s.head.as_ref() {
-                head.strip_tags_for_test()?;
-            }
-            let flags = if s.sealed { FLAG_SEALED } else { 0 };
-            descs.push((
-                s.first_fk,
-                s.count.load(Ordering::Relaxed),
-                s.file_id,
-                flags,
-            ));
-        }
-        write_meta_versioned(&self.dir, META_V1_UNTAGGED, self.layout.bits, &descs)
-    }
-
     pub fn flush(&self) -> Result<(), StoreError> {
         let (held, snapshot) = self.flush_parts();
         snapshot.and(held)
@@ -1022,7 +940,6 @@ impl SegmentedTxHead {
             count: AtomicU64::new(0),
             file_id,
             sealed: false,
-            tagged: AtomicBool::new(true),
             mlt_present: false,
             head: Some(Arc::new(head)),
             loaded_generation: None,
@@ -1118,7 +1035,6 @@ impl SegmentedTxHead {
                 count: AtomicU64::new(count),
                 file_id,
                 sealed: true,
-                tagged: AtomicBool::new(true),
                 mlt_present: true,
                 head: None,
                 loaded_generation: None,
@@ -1281,7 +1197,6 @@ impl SegmentedTxHead {
                 count: AtomicU64::new(count),
                 file_id: p.file_id,
                 sealed: true,
-                tagged: AtomicBool::new(true),
                 mlt_present: true,
                 head: None,
                 loaded_generation: None,
@@ -1332,7 +1247,6 @@ impl SegmentedTxHead {
                     count: AtomicU64::new(last.count.load(Ordering::Relaxed)),
                     file_id: last.file_id,
                     sealed: false,
-                    tagged: AtomicBool::new(last.tagged.load(Ordering::Relaxed)),
                     mlt_present: last.mlt_present,
                     head: Some(Arc::new(AddressHead::empty(self.layout))),
                     loaded_generation: None,
@@ -1362,9 +1276,9 @@ impl SegmentedTxHead {
         let descs: Vec<(u64, u64, u32, u32)> = segs
             .iter()
             .map(|s| {
-                let mut flags = if s.sealed { FLAG_SEALED } else { 0 };
-                if s.tagged.load(Ordering::Relaxed) {
-                    flags |= FLAG_TAGGED;
+                let mut flags = FLAG_TAGGED;
+                if s.sealed {
+                    flags |= FLAG_SEALED;
                 }
                 if s.mlt_present {
                     flags |= FLAG_MLT;
@@ -1534,75 +1448,23 @@ pub fn head_root(dir: &Path) -> PathBuf {
     dir.join("tx.head")
 }
 
-#[doc(hidden)]
-pub fn refuse_legacy_mono_head(dir: &Path) -> Result<(), StoreError> {
-    let mono = dir.join("tx.head");
-    if mono.is_file() {
-        return Err(StoreError::Corrupt(
-            "legacy monolithic tx.head present — reindex required (segmented 25-bit heads)",
-        ));
-    }
-    // Directory is the **new** segment home. Segment files with no `meta` (and
-    // no pending flat migration) are a rebuild that power loss cut before its
-    // `meta` landed. The head is derived from Class A: wipe the directory, and
-    // the caller rebuilds it.
-    if mono.is_dir() && !mono.join("meta").is_file() && !dir.join("tx.head.meta").is_file() {
-        let non_empty = std::fs::read_dir(&mono)
+/// Make sure `tx.head/` exists. Segment files with no `meta` are a rebuild
+/// that power loss cut before its `meta` landed. The head is derived from
+/// Class A: wipe the directory, and the caller rebuilds it.
+fn prepare_head_dir(dir: &Path) -> Result<(), StoreError> {
+    let root = head_root(dir);
+    if root.is_dir() && !meta_path(dir).is_file() {
+        let non_empty = std::fs::read_dir(&root)
             .map(|rd| rd.filter_map(|e| e.ok()).next().is_some())
             .unwrap_or(false);
         if non_empty {
             rbitcoin_log::warn!(
                 "store: tx.head/ has segment files and no meta — wipe + rebuild from Class A"
             );
-            std::fs::remove_dir_all(&mono).map_err(|e| StoreError::io(&mono, e))?;
+            std::fs::remove_dir_all(&root).map_err(|e| StoreError::io(&root, e))?;
         }
     }
-    for name in [
-        "tx.head.new",
-        "tx.head.resize",
-        "tx.head.bak",
-        "tx.head.overflow",
-    ] {
-        let p = dir.join(name);
-        if p.exists() {
-            rbitcoin_log::warn!(
-                "store: removing obsolete mono-head artifact {}",
-                p.display()
-            );
-            let _ = std::fs::remove_file(&p);
-        }
-    }
-    ensure_head_layout(dir)?;
-    Ok(())
-}
-
-/// Leftover flat `tx.head.meta` (pre-directory layout).
-pub const INDEX_REFUSE_FLAT_HEAD: &str = "index refuses flat tx.head.meta; wipe store/tx.head then restart (Class A kept; tx.head rebuilds)";
-
-/// Leftover **layouts** that must not auto-rebuild (v1 fuse, flat `tx.head.meta`).
-/// Torn current-layout files (`bdz mphf:*`, short meta) rebuild from Class A.
-pub fn is_index_open_refuse(err: &StoreError) -> bool {
-    matches!(
-        err,
-        StoreError::Corrupt(m)
-            if *m == crate::fuse8_filter::INDEX_REFUSE_FUSE8_V1 || *m == INDEX_REFUSE_FLAT_HEAD
-    )
-}
-
-/// Ensure `tx.head/` exists. Leftover flat `tx.head.meta` refuses.
-#[doc(hidden)]
-pub fn ensure_head_layout(dir: &Path) -> Result<(), StoreError> {
-    let root = head_root(dir);
-    let new_meta = meta_path(dir);
-    let flat_meta = dir.join("tx.head.meta");
-    if flat_meta.is_file() {
-        return Err(StoreError::Corrupt(INDEX_REFUSE_FLAT_HEAD));
-    }
-    if new_meta.is_file() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(&root).map_err(|e| StoreError::io(&root, e))?;
-    Ok(())
+    std::fs::create_dir_all(&root).map_err(|e| StoreError::io(&root, e))
 }
 
 #[doc(hidden)]
@@ -1639,39 +1501,21 @@ pub fn meta_path(dir: &Path) -> PathBuf {
     head_root(dir).join("meta")
 }
 
-/// True when segmented head meta exists (subdir or pre-migration flat).
+/// True when the segmented head has its `meta`.
 pub fn head_meta_exists(dir: &Path) -> bool {
-    meta_path(dir).is_file() || dir.join("tx.head.meta").is_file()
+    meta_path(dir).is_file()
 }
 
-/// Remove all segmented head files (subdir layout + any leftover flat files).
+/// Remove all segmented head files.
 pub fn wipe_segmented_head_files(dir: &Path) {
     let root = head_root(dir);
     if root.is_dir() {
         let _ = std::fs::remove_dir_all(&root);
     }
-    let _ = std::fs::remove_file(dir.join("tx.head.meta"));
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for ent in rd.flatten() {
-            let s = ent.file_name().to_string_lossy().into_owned();
-            if s.starts_with("tx.head.") {
-                let _ = std::fs::remove_file(ent.path());
-            }
-        }
-    }
 }
 
 #[doc(hidden)]
 pub fn write_meta(dir: &Path, bits: u32, segs: &[(u64, u64, u32, u32)]) -> Result<(), StoreError> {
-    write_meta_versioned(dir, META_VERSION, bits, segs)
-}
-
-fn write_meta_versioned(
-    dir: &Path,
-    version: u32,
-    bits: u32,
-    segs: &[(u64, u64, u32, u32)],
-) -> Result<(), StoreError> {
     let path = meta_path(dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| StoreError::io(parent, e))?;
@@ -1680,7 +1524,7 @@ fn write_meta_versioned(
     buf.extend_from_slice(&STORE_MAGIC);
     buf.extend_from_slice(&SCHEMA_VERSION.to_le_bytes());
     buf.extend_from_slice(&0u16.to_le_bytes());
-    buf.extend_from_slice(&version.to_le_bytes());
+    buf.extend_from_slice(&META_VERSION.to_le_bytes());
     buf.extend_from_slice(&(segs.len() as u32).to_le_bytes());
     buf.extend_from_slice(&bits.to_le_bytes());
     buf.extend_from_slice(&0u32.to_le_bytes());
@@ -1722,7 +1566,7 @@ pub fn read_meta_buf(buf: &[u8]) -> Result<(u32, Vec<SegDesc>), StoreError> {
         return Err(StoreError::Corrupt("tx.head.meta magic"));
     }
     let meta_ver = le_u32!(head, 8);
-    if meta_ver != META_VERSION && meta_ver != META_V1_UNTAGGED {
+    if meta_ver != META_VERSION {
         return Err(StoreError::Corrupt("tx.head.meta version"));
     }
     let seg_count = le_u32!(head, 12) as usize;

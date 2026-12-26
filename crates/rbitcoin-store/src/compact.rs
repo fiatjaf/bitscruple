@@ -77,7 +77,7 @@ pub fn decode_output_amount(exp: u8, buf: &[u8]) -> Result<(u64, usize), StoreEr
     Ok((v, n))
 }
 
-/// Input record flags (schema v10).
+/// Input record flags.
 pub mod input_flags {
     /// `sequence == 0xffff_ffff`
     pub const SEQ_FINAL: u8 = 1 << 0;
@@ -85,18 +85,14 @@ pub mod input_flags {
     pub const EMPTY_SCRIPT: u8 = 1 << 1;
     /// Empty witness stack
     pub const EMPTY_WITNESS: u8 = 1 << 2;
-    /// Legacy coinbase: no inline `create_fk` payload; `prev_index` is `u32::MAX`.
-    /// New records leave the parent edge on `input.body` and set [`PREV_ON_INPUTS`] instead.
-    pub const NULL_PREV: u8 = 1 << 3;
     /// Parent `create_fk` and vout are not in this record. They live on `input.body`.
-    /// Bit 4 was v9 `LOCAL_PREV`, then reserved.
+    /// Every record sets it. One without it is corrupt.
     pub const PREV_ON_INPUTS: u8 = 1 << 4;
-    /// Bits 5–7 reserved (schema 17 freeze). Reject so a later Δfk writer
-    /// cannot be silently misparsed.
-    pub const RESERVED_HIGH: u8 = 0xE0;
+    /// Bits 3 and 5–7 are reserved: a record with one is corrupt.
+    pub const RESERVED: u8 = 0xE8;
 }
 
-/// Output record flags (schema v5).
+/// Output record flags.
 pub mod output_flags {
     /// Empty scriptPubKey
     pub const EMPTY_SCRIPT: u8 = 1 << 0;
@@ -106,7 +102,7 @@ pub mod output_flags {
     pub const MULTI_SPENDER: u8 = 1 << 2;
 }
 
-/// Schema-17 `txout` script-kind nibble (bits 0–3 of the output flags byte).
+/// `txout` script-kind nibble (bits 0–3 of the output flags byte).
 pub const SCRIPT_KIND_V17_RAW: u8 = 0;
 pub const SCRIPT_KIND_V17_EMPTY: u8 = 1;
 pub const SCRIPT_KIND_V17_OP_TRUE: u8 = 2;

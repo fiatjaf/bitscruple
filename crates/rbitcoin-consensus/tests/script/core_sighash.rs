@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::fs;
 
 fn load_array() -> Vec<Value> {
-    let path = super::core_fixture::stage_core_json("sighash.json");
+    let path = super::core_fixture("sighash.json");
     let s = fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {path:?}: {e}"));
     let v: Value = serde_json::from_str(&s).expect("sighash.json");
     v.as_array()

@@ -32,7 +32,7 @@ spk hash    ──► scripthash.head/NN.mphf+.val  sealed BDZ3 main (2-bit g + 
 | Sealed SH main | `scripthash.head/NN.mphf` + `.val` | Electrum **scripthash prefix** → pack8 locators. Compact BDZ3: packed 2-bit `g` FdOnly; occupancy mapped (prefix through occ, not tags); tags/val FdOnly. Pass-1 extract BDZ writes this path (`inline_one` vs Empty) before pack; **`MphfHead::exists` is not pack-done** (RAM unsealed until `publish_packed_shard`). | After tip bulk |
 | Ingest + L0/L1 ovf | `scripthash.ovf/ingest` (created on first insert; absent is empty), L0 `SHSR`, L1 MPHF, `ovf/body` | Same pack8 key for incremental / post-seal new keys | Tip; lookup ingest → L0 → L1 → main |
 
-`tx.head` is **not** a `HashHead`. Header slots come from `HeadScale` (`RBITCOIN_HEAD_SLOTS_HEADER` override). Sorted/MPHF SH shards are `sh_main_shard_count` (tiny=1, mainnet=64), not a HashHead. Leftover 256-way `header.head/` is Layout refuse.
+`tx.head` is **not** a `HashHead`. Header slots come from `HeadScale` (`RBITCOIN_HEAD_SLOTS_HEADER` override). Sorted/MPHF SH shards are `sh_main_shard_count` (tiny=1, mainnet=64), not a HashHead.
 
 ## Lookup path (txid → create_fk)
 
@@ -51,7 +51,7 @@ remaining segments once a connected match is found.
 `sealed_age_from_index` still labels sealed
 age for winner-age stats only; probe waves do not filter by age. Lookup
 does not union ages 1..=3 before identity. It is not an IO flag.
-`RWF_DONTCACHE` is retired ([`SCHEMA.md`](../SCHEMA.md) Schema 17 freeze).
+`RWF_DONTCACHE` is not used ([`SCHEMA.md`](../SCHEMA.md#layout-choices)).
 
 ## Confirm stages (head contact only)
 

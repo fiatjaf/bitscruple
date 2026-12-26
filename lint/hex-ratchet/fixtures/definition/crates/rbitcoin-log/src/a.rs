@@ -1,3 +1,0 @@
-const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
-pub const FIB_MUL: u64 = 0x9E37_79B9_7F4A_7C15u64;
-static S: u64 = 0x9E37_79B9_7F4A_7C15;

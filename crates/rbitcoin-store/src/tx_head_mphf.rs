@@ -70,10 +70,6 @@ pub fn mphf_path(base: &Path) -> PathBuf {
     sidecar(base, ".mphf")
 }
 
-pub fn rel_path(base: &Path) -> PathBuf {
-    sidecar(base, ".rel")
-}
-
 #[doc(hidden)]
 pub fn mlt_path(base: &Path) -> PathBuf {
     sidecar(base, ".mlt")
@@ -118,10 +114,6 @@ impl TxHeadMphf {
         let mphf = BdzMphf::build_assigned(keys, values, modulus)?;
         mphf.write_packed_to(&mphf_path(base))?;
         drop(mphf);
-        let rp = rel_path(base);
-        if rp.is_file() {
-            let _ = std::fs::remove_file(&rp);
-        }
         write_mlt(&mlt_path(base), mlt)?;
         Self::open(base)
     }
@@ -143,11 +135,6 @@ impl TxHeadMphf {
         let base = base.as_ref().to_path_buf();
         let mp = mphf_path(&base);
         let mphf = BdzMphf::read_packed_from(&mp)?;
-        let rp = rel_path(&base);
-        if rp.is_file() {
-            eprintln!("store: dropping leftover tx.head .rel (schema 20 MPHF is value-assigned)");
-            let _ = std::fs::remove_file(&rp);
-        }
         let mlt_file = mlt_path(&base);
         if require_mlt && !mlt_file.is_file() {
             return Err(StoreError::Corrupt("tx.head mlt missing"));

@@ -227,7 +227,5 @@ touches. Census: [`SCHEMA.md`](../SCHEMA.md) (tip 962298, 1.42 B creates).
 | **IBD + reconstruct/getdata** | Previous + `seqsigwit` + `input` | **~740 GiB** | `txstat`, block filters, `sp_tweaks` |
 | **SH tip materialize** | Two `txout` scans (16 MiB libc `pread` spans + 1 MiB write buffers); extract workers min(CPUs, free RAM / 1.5 GiB); ingest OA **~768 MiB** (2²⁵×24 B) | **~1.5 GiB** heap per extract worker (BDZ `g` + fuse + maps); pack ~8 MiB packed `g` + 16 MiB `body_buf` | No catalog k-way pages; no 64 × `.val` random-read set on the scan |
 
-Packed schema 13/14 needed the whole **`tx.body` (~663 GiB)** hot for the same
-pin/annotate work. Split Class A drops that to **~161 GiB** (`txout`+`spent`)
-plus loc/identity. A **16 GiB** host can tip-follow (OPERATOR §16 GiB) but IBD
+A **16 GiB** host can tip-follow (OPERATOR §16 GiB) but IBD
 parent pin will be **disk-bound** on `txout`/`spent`.

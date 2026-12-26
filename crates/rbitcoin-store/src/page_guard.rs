@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use rbitcoin_primitives::{schema_file_openable, SCHEMA_VERSION, STORE_MAGIC};
+use rbitcoin_primitives::{SCHEMA_VERSION, STORE_MAGIC};
 
 use crate::error::StoreError;
 use crate::file::{fsync_parent_dir, handle_pwrite_all, write_file_synced_tmp_rename, TableFile};
@@ -305,11 +305,7 @@ pub fn clear_page_guard(path: &Path, data: &File, data_path: &Path) -> Result<()
 pub fn clear_page_guard_files(path: &Path, files: &[(&File, &Path)]) -> Result<(), StoreError> {
     mark_parent(path)?;
     for (data, data_path) in files {
-        #[cfg(feature = "write-probe")]
-        let probe_n = crate::write_probe::sync_begin(data_path, Some(data));
         crate::file::sync_file_data(data, || *data_path)?;
-        #[cfg(feature = "write-probe")]
-        crate::write_probe::synced(data_path, probe_n);
     }
     let mut synced = HashSet::with_capacity(files.len());
     for (_, data_path) in files {
@@ -401,84 +397,6 @@ pub fn arm_store_group(
     arm_page_guard_group(&dir.join(mark), pages)
 }
 
-/// Whether `guard/` under `dir` holds a published `sh-*` mark. Builds before
-/// #2207 armed one per scripthash commit; this build writes none. A
-/// `sh-*.tmp` is an arm that was never renamed into place, not a mark.
-pub(crate) fn sh_marks_present(dir: &Path) -> Result<bool, StoreError> {
-    let guard = dir.join(GUARD_DIR);
-    let rd = match std::fs::read_dir(&guard) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(StoreError::io(&guard, e)),
-    };
-    for ent in rd {
-        let ent = ent.map_err(|e| StoreError::io(&guard, e))?;
-        if ent
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.starts_with("sh-") && !n.ends_with(".tmp"))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// Drop every `guard/sh-*` mark. Missing is `Ok`.
-#[doc(hidden)]
-pub fn clear_sh_marks(dir: &Path) -> Result<(), StoreError> {
-    let guard = dir.join("guard");
-    let rd = match std::fs::read_dir(&guard) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(StoreError::io(&guard, e)),
-    };
-    // Every entry is read before the first unlink, so a directory-entry
-    // error cannot follow an unlink.
-    let mut names = Vec::new();
-    for ent in rd {
-        let ent = ent.map_err(|e| StoreError::io(&guard, e))?;
-        if let Some(name) = ent.file_name().to_str() {
-            if name.starts_with("sh-") {
-                names.push(name.to_string());
-            }
-        }
-    }
-    names.sort_unstable();
-    let mut released = Vec::new();
-    let mut unlinked = false;
-    for name in names {
-        let path = guard.join(&name);
-        let mut named = HashSet::new();
-        if !name.ends_with(".tmp") {
-            if let Ok(raw) = std::fs::read(&path) {
-                if let Ok(pages) = mark_group_pages(&raw) {
-                    for (file, _, _) in pages {
-                        named.insert(file);
-                    }
-                }
-            }
-        }
-        match std::fs::remove_file(&path) {
-            Ok(()) => {
-                unlinked = true;
-                released.extend(live_paths(&path, &named));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                // The earlier unlinks are not durable, and a retry no longer
-                // finds those marks: their files latch.
-                latch(&released);
-                return Err(StoreError::io(&path, e));
-            }
-        }
-    }
-    if !unlinked {
-        return Ok(());
-    }
-    sync_mark_dir_then_release(&guard, &released)
-}
-
 /// Sync every live file, then drop those files' relative names from `mark`.
 #[doc(hidden)]
 pub fn clear_page_guard_rel(
@@ -488,11 +406,7 @@ pub fn clear_page_guard_rel(
 ) -> Result<(), StoreError> {
     mark_parent(mark)?;
     for (data, data_path) in files {
-        #[cfg(feature = "write-probe")]
-        let probe_n = crate::write_probe::sync_begin(data_path, Some(data));
         crate::file::sync_file_data(data, || *data_path)?;
-        #[cfg(feature = "write-probe")]
-        crate::write_probe::synced(data_path, probe_n);
     }
     let mut synced = HashSet::with_capacity(files.len());
     for (_, data_path) in files {
@@ -845,7 +759,7 @@ fn mark_group_pages(raw: &[u8]) -> Result<Vec<(String, u64, usize)>, StoreError>
         return Err(StoreError::Corrupt("page guard mark is not a guard file"));
     }
     let schema = u16::from_le_bytes([raw[4], raw[5]]);
-    if !schema_file_openable(schema) {
+    if schema != SCHEMA_VERSION {
         return Err(StoreError::Corrupt("page guard mark schema"));
     }
     let kind = u16::from_le_bytes([raw[6], raw[7]]);
@@ -920,42 +834,4 @@ fn run_commit_hook() -> Result<(), StoreError> {
         Some(hook) => hook(),
         None => Ok(()),
     }
-}
-
-/// Write probe: a snapshot of the live arm's pages for one file. One lock
-/// covers every page question the probe asks about a write.
-#[cfg(feature = "write-probe")]
-pub(crate) struct ArmedView<'a>(Option<&'a HashSet<u64>>);
-
-#[cfg(feature = "write-probe")]
-impl ArmedView<'_> {
-    /// The arm images every page of the write.
-    pub(crate) fn covers(&self, offset: u64, len: u64) -> bool {
-        self.0.is_some_and(|pages| pages_cover(pages, offset, len))
-    }
-
-    /// The arm images at least one page of the write.
-    pub(crate) fn touches(&self, offset: u64, len: u64) -> bool {
-        if len == 0 {
-            return false;
-        }
-        let Some(pages) = self.0 else {
-            return false;
-        };
-        let mut page = offset & !(PAGE - 1);
-        while page < offset + len {
-            if pages.contains(&page) {
-                return true;
-            }
-            page += PAGE;
-        }
-        false
-    }
-}
-
-/// Run `f` with one snapshot of `path`'s live arm pages.
-#[cfg(feature = "write-probe")]
-pub(crate) fn with_armed_view<R>(path: &Path, f: impl FnOnce(ArmedView<'_>) -> R) -> R {
-    let map = armed_map().lock().unwrap_or_else(|e| e.into_inner());
-    f(ArmedView(map.get(path)))
 }

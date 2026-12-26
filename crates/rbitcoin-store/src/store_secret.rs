@@ -14,7 +14,7 @@
 //!   (segments are by create_fk range; SH shards are scripthash prefix).
 //!
 //! Plaintext reconstruct always de-obfuscates on read. Missing secret on open of a
-//! schema-12+ store is an error (wipe / recreate datadir).
+//! store is an error (wipe / recreate datadir).
 
 use crate::error::StoreError;
 use rbitcoin_primitives::sha256::Sha256Engine;
@@ -115,7 +115,7 @@ impl StoreSecret {
     pub fn load_existing(store_dir: &Path) -> Result<Self, StoreError> {
         if !secret_path(store_dir).exists() {
             return Err(StoreError::Corrupt(
-                "store.secret missing (schema 12+ requires wipe or recreate)",
+                "store.secret missing (wipe or recreate the datadir)",
             ));
         }
         Self::load_from_store_dir(store_dir)

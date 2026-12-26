@@ -1,7 +1,7 @@
-//! Schema-15 scripthash body packing: geometric slabs + ULEB128 fk deltas.
+//! Scripthash body packing: geometric slabs + ULEB128 fk deltas.
 //!
-//! Occupancy helpers compare schema-14 4 KiB page allocation against
-//! schema-15 size-class slabs (megakeys still use pages). Encode/decode of
+//! Occupancy helpers compare 4 KiB page allocation against
+//! size-class slabs (megakeys still use pages). Encode/decode of
 //! the fk stream is shared by slab payloads and megakey pages
 //! ([`encode_fk_delta_stream_into`]).
 

@@ -615,7 +615,7 @@ pub struct ArchiveWritePlan {
     /// External parent identity stamped at lookup (`txid` + optional body/spent/pin).
     ///
     /// Load pin denserels by `ParentIdent.body` (skip `tx.idx`). Prep pin fills
-    /// schema-13 zero body `TxRecord.txid` from `ParentIdent.txid` — **never**
+    /// zero body `TxRecord.txid` from `ParentIdent.txid` — **never**
     /// re-pread `txid.body` on the pin path.
     pub external_parents: crate::U64Map<crate::ParentIdent>,
     /// create_fk_id → spent need-vouts, filled while packing (load pin reuses).

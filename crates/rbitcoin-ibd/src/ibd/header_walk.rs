@@ -3344,7 +3344,7 @@ pub fn send_getheaders(
 ) -> Result<bool, rbitcoin_net::error::NetError> {
     ensure_origin(st, hub);
     super::path::append_stored_headers(st, hub);
-    // An older binary saved this tip and then stored more headers without
+    // More headers may have been stored after this tip was saved, without
     // rewriting the file. The next height is already indexed, so the ask
     // would never go out. Start again from the stored path.
     if st.header_walk.restored_unproved {
@@ -4471,7 +4471,8 @@ pub fn parse_adopt(bytes: &[u8]) -> Option<HeaderWalk> {
     })
 }
 
-/// A saved walk from an older binary stored the queue tail as `base_height`.
+/// Take the confirmed tip as the base of a restored walk.
+///
 /// While this walk is still under the floor, the lead is the confirmed tip.
 fn rebase_unproved_base(st: &mut IbdWorkState, hub: &ChainHub) {
     if st.header_walk.proven {
@@ -4480,8 +4481,8 @@ fn rebase_unproved_base(st: &mut IbdWorkState, hub: &ChainHub) {
     let Some(tip_h) = hub.tip_height() else {
         return;
     };
-    // Above or below: an older file stored the queue tail, which is often
-    // under the blocks already confirmed. The lead is this tip either way.
+    // Above or below: blocks may have been confirmed or disconnected since
+    // the walk was saved. The lead is this tip either way.
     if st.header_walk.base_height == tip_h {
         return;
     }

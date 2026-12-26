@@ -46,9 +46,9 @@ pub const SH_PAGE_OFF_N_FKS: usize = 1;
 pub const SH_PAGE_OFF_PACKED: usize = 3;
 /// Bit 0 of packed u40: this page is last (`off` is first page index).
 pub const SH_PAGE_LAST_BIT: u64 = 1;
-/// Schema-17 megakey pages: uleb fk0 + uleb deltas (not raw u64 slots).
+/// Megakey pages: uleb fk0 + uleb deltas (not raw u64 slots).
 pub const SH_PAGE_DELTA_VER: u8 = 1;
-/// Schema-19 last-in-extent / chain-last page: header also holds extent_base + extent_n.
+/// Last-in-extent / chain-last page: header also holds extent_base + extent_n.
 pub const SH_PAGE_EXTENT_VER: u8 = 2;
 /// Max FKs if every stream byte is a 1-byte uleb (`ver=1` header).
 pub const SH_PAGE_STREAM_MAX: usize = SH_PAGE_SIZE - SH_PAGE_HEADER_LEN;

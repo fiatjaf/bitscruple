@@ -1,5 +1,4 @@
 use rbitcoin_store::block_queue::*;
-use rbitcoin_store::testutil::TempDir;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -21,9 +20,8 @@ fn enqueue_dedup_keeps_first_body() {
 }
 
 #[test]
-fn enqueue_peek_bounds_and_no_disk_rehydrate() {
-    let dir = TempDir::labeled("bq-basic").unwrap();
-    let mut q = BlockQueue::open_or_create(&dir).unwrap();
+fn enqueue_peek_and_bounds() {
+    let mut q = BlockQueue::empty();
     let payload = b"wire-bytes-height-42".to_vec();
     let id42 = q.enqueue(42, [0x11u8; 32], 3, &payload).unwrap();
     let id15 = q.enqueue(15, [0x22u8; 32], 2, b"bb").unwrap();
@@ -55,25 +53,18 @@ fn enqueue_peek_bounds_and_no_disk_rehydrate() {
     assert_eq!(q.dequeue_height(10).unwrap(), 1);
     assert_eq!(q.dequeue_height(15).unwrap(), 1);
     assert_eq!(q.count(), 0);
-    q.enqueue(100, [0xABu8; 32], 7, b"no-rehydrate").unwrap();
-    drop(q);
-    let q2 = BlockQueue::open_or_create(&dir).unwrap();
-    assert_eq!(q2.count(), 0, "RAM queue does not rehydrate on restart");
 }
 
 #[test]
-fn enqueue_accepts_large_payloads_and_drops_legacy_dir() {
-    let dir = TempDir::labeled("bq-large").unwrap();
+fn enqueue_accepts_large_payloads() {
     {
-        let mut q = BlockQueue::open_or_create(&dir).unwrap();
+        let mut q = BlockQueue::empty();
         let big65 = vec![0u8; 65 * 1024 * 1024];
         q.enqueue(1, [9u8; 32], 1, &big65)
             .expect("enqueue has no byte ceiling");
         assert_eq!(q.count(), 1);
     }
-    let legacy = dir.join("block_queue");
-    std::fs::create_dir_all(&legacy).unwrap();
-    let mut q = BlockQueue::open_or_create(&dir).unwrap();
+    let mut q = BlockQueue::empty();
     let big32 = vec![0u8; 32 * 1024 * 1024];
     q.enqueue(1, [1u8; 32], 1, &big32).unwrap();
     q.enqueue(2, [2u8; 32], 2, &big32).unwrap();

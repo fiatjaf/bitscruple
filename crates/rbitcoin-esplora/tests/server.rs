@@ -23,7 +23,6 @@ use rbitcoin_store::{HeaderRecord, InputRecord, OutputRecord, TxRecord};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -630,9 +629,6 @@ fn test_app_state(q: Arc<Query>) -> AppState {
         max_body: 1 << 20,
         sh_join: Arc::new(Mutex::new(JoinCache::default())),
         join_header_trusted: false,
-        block_template: None,
-        gbt_cache: Arc::new(Mutex::new(None)),
-        gbt_build: Arc::new(GbtFlight::default()),
         reply_bytes: ReplyBytes::new(ESPLORA_REPLY_BYTES),
         mempool_txids_cache: Arc::new(Mutex::new(None)),
         mempool_txids_flight: Arc::new(MempoolTxidsFlight::default()),
@@ -1858,554 +1854,6 @@ async fn esplora_blocks_waits_on_store_budget_and_surface_ceiling() {
     handle.shutdown().await;
 }
 
-/// Core `getblocktemplate` reuse: on the same tip, a template at least 5 s
-/// old is rebuilt for a mempool change within the 15 s TTL. The journey
-/// `template_build_is_shared_and_keeps_through_pool_churn` covers the
-/// younger template that survives one.
-#[tokio::test]
-async fn block_template_rebuilds_for_pool_churn_after_5s() {
-    let dir = rbitcoin_store::testutil::TempDir::labeled("gbt-5s").expect("dir");
-    let q = Arc::new(Query::open_or_create_tiny(dir.path().join("store")).unwrap());
-    connect_genesis(&q);
-    let mp = rbitcoin_net::MempoolHub::open(dir.path().join("mempool"), Arc::clone(&q)).unwrap();
-    let calls = Arc::new(AtomicU64::new(0));
-    let calls_fn = Arc::clone(&calls);
-    let st = AppState {
-        mempool: Some(Arc::clone(&mp)),
-        block_template: Some(BlockTemplateFn(Arc::new(move || {
-            calls_fn.fetch_add(1, Ordering::Relaxed);
-            Ok(json!({"height": 1}))
-        }))),
-        ..test_app_state(Arc::clone(&q))
-    };
-    let gbt_cache = Arc::clone(&st.gbt_cache);
-    let app = Router::new()
-        .route("/block-template", get(handlers::block_template))
-        .with_state(st);
-    let (status, body) = oneshot_http(&app, get_with_client("/block-template", "c1")).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    mp.note_template_update();
-    gbt_cache.lock().unwrap().as_mut().expect("seeded cache").at =
-        std::time::Instant::now() - Duration::from_secs(6);
-    let (status, body) = oneshot_http(&app, get_with_client("/block-template", "c1")).await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        2,
-        "a 6 s old template after a pool change"
-    );
-}
-
-/// The 15s cache mutex is not held while `template_prev` waits on connect.
-#[tokio::test]
-async fn block_template_does_not_lock_the_cache_across_template_prev() {
-    let dir = rbitcoin_store::testutil::TempDir::labeled("gbt-cache-hold").expect("dir");
-    let hub = rbitcoin_net::testutil::regtest_hub(
-        Query::open_or_create_tiny(dir.path().join("store")).unwrap(),
-    );
-    hub.ensure_genesis().unwrap();
-    let q = Arc::clone(&hub.query);
-    let mp = rbitcoin_net::MempoolHub::open_with_weight(
-        dir.path().join("mempool"),
-        Arc::clone(&q),
-        300_000_000,
-    )
-    .unwrap();
-    let (held_tx, held_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
-    let mp_hold = Arc::clone(&mp);
-    let holder = std::thread::spawn(move || {
-        let hold = mp_hold.template_hold();
-        held_tx.send(()).unwrap();
-        let _ = release_rx.recv();
-        drop(hold);
-    });
-    held_rx.recv().unwrap();
-    let calls = Arc::new(AtomicU64::new(0));
-    let calls_fn = Arc::clone(&calls);
-    let mp_fn = Arc::clone(&mp);
-    let st = AppState {
-        mempool: Some(mp),
-        block_template: Some(BlockTemplateFn(Arc::new(move || {
-            let _ = mp_fn.template_prev();
-            calls_fn.fetch_add(1, Ordering::Relaxed);
-            Ok(json!({"height": 1}))
-        }))),
-        ..test_app_state(q)
-    };
-    let cache = Arc::clone(&st.gbt_cache);
-    let task = tokio::spawn(async move { handlers::block_template(State(st)).await });
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(
-        !task.is_finished(),
-        "block-template returned while template_prev was held"
-    );
-    assert!(
-        cache.try_lock().is_ok(),
-        "gbt cache held across template_prev"
-    );
-    release_tx.send(()).unwrap();
-    let response = tokio::time::timeout(Duration::from_secs(5), task)
-        .await
-        .expect("block-template finishes after the hold")
-        .expect("join");
-    assert_eq!(response.status(), 200);
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    holder.join().unwrap();
-}
-
-/// A heavy (`>= 4 KiB`) `/block-template` encodes on `rbtc-scripts-*` once on
-/// the miss and caches the encoded bytes so subsequent cache hits do not wait
-/// on script workers or re-serialize per request.
-#[tokio::test]
-async fn block_template_caches_encoded_bytes_without_reencoding_on_hit() {
-    let dir = rbitcoin_store::testutil::TempDir::labeled("gbt-bytes-hit").expect("dir");
-    let q = Arc::new(Query::open_or_create_tiny(dir.path().join("store")).unwrap());
-    connect_genesis(&q);
-    let pad = "a".repeat(rbitcoin_electrum::JSON_CPU_MIN);
-    let pad_first = pad.clone();
-    let calls = Arc::new(AtomicU64::new(0));
-    let calls_fn = Arc::clone(&calls);
-    let st = AppState {
-        block_template: Some(BlockTemplateFn(Arc::new(move || {
-            calls_fn.fetch_add(1, Ordering::Relaxed);
-            Ok(json!({"height": 1, "pad": pad_first}))
-        }))),
-        ..test_app_state(q)
-    };
-
-    let hold = ScriptHold::all();
-    let first = {
-        let st = st.clone();
-        tokio::spawn(async move { handlers::block_template(State(st)).await })
-    };
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert!(
-        !first.is_finished(),
-        "first heavy /block-template encoded while script workers were held"
-    );
-    drop(hold);
-    let resp = tokio::time::timeout(Duration::from_secs(5), first)
-        .await
-        .expect("first /block-template finishes")
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(
-        resp.headers()
-            .get(axum::http::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
-    let body1 = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-
-    let hold_again = ScriptHold::all();
-    let hit = tokio::time::timeout(
-        Duration::from_millis(300),
-        handlers::block_template(State(st.clone())),
-    )
-    .await
-    .expect(
-        "cached /block-template hit must serve pre-encoded bytes without waiting on script workers",
-    );
-    assert_eq!(hit.status(), StatusCode::OK);
-    assert_eq!(
-        hit.headers()
-            .get(axum::http::header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok()),
-        Some("no-store")
-    );
-    let body2 = axum::body::to_bytes(hit.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body2, body1);
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    drop(hold_again);
-
-    block_template_reserves_budget_before_encoding(&st.query, &pad).await;
-    block_template_timeout_shares_503_with_concurrent_waiters(&st.query, &pad).await;
-    block_template_cancel_during_run_cpu_keeps_holds(&st.query, &pad).await;
-    block_template_publish_unpinned_when_waiter_queued(&st.query, &pad).await;
-    block_template_cache_age_starts_at_selection(&st.query, &pad).await;
-}
-
-fn gbt_test_state(
-    q: &Arc<Query>,
-    budget: usize,
-    wait: Duration,
-    f: impl Fn() -> Result<serde_json::Value, String> + Send + Sync + 'static,
-) -> AppState {
-    AppState {
-        block_template: Some(BlockTemplateFn(Arc::new(f))),
-        reply_bytes: ReplyBytes::with_wait(budget, wait),
-        ..test_app_state(Arc::clone(q))
-    }
-}
-
-async fn block_template_reserves_budget_before_encoding(q: &Arc<Query>, pad: &str) {
-    let val = json!({"height": 1, "pad": pad});
-    let exact = serde_json::to_vec(&val).unwrap().len();
-    assert_eq!(handlers::json_encoded_len_bound(&val), exact);
-    let pad_owned = pad.to_string();
-    let st = gbt_test_state(q, exact, Duration::from_millis(60), move || {
-        Ok(json!({"height": 1, "pad": pad_owned}))
-    });
-    let blocker = st.reply_bytes.try_take(exact).expect("fill budget");
-    let hold = ScriptHold::all();
-    let resp = tokio::time::timeout(
-        Duration::from_millis(500),
-        handlers::block_template(State(st.clone())),
-    )
-    .await
-    .expect("503 on exhausted budget must not wait for script workers to encode");
-    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body.as_ref(), b"reply budget exceeded");
-    drop(hold);
-    drop(blocker);
-    assert_eq!(st.reply_bytes.available(), exact);
-}
-
-async fn block_template_timeout_shares_503_with_concurrent_waiters(q: &Arc<Query>, pad: &str) {
-    const WAIT: Duration = Duration::from_secs(10);
-    let val = json!({"height": 1, "pad": pad});
-    let exact = serde_json::to_vec(&val).unwrap().len();
-    let calls = Arc::new(AtomicU64::new(0));
-    let calls_fn = Arc::clone(&calls);
-    let pad_owned = pad.to_string();
-    tokio::time::pause();
-    let _resume = ResumeTime;
-    let st = gbt_test_state(q, exact, WAIT, move || {
-        calls_fn.fetch_add(1, Ordering::SeqCst);
-        Ok(json!({"height": 1, "pad": pad_owned}))
-    });
-    let blocker = st.reply_bytes.try_take(exact).expect("fill budget");
-    let started = tokio::time::Instant::now();
-    let waiters: Vec<_> = (0..3)
-        .map(|_| {
-            let st = st.clone();
-            tokio::spawn(async move { handlers::block_template(State(st)).await })
-        })
-        .collect();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        #[cfg(debug_assertions)]
-        let ready = st.reply_bytes.wait_count() == 1 && st.gbt_build.followers_joined() == 2;
-        #[cfg(not(debug_assertions))]
-        let ready = calls.load(Ordering::SeqCst) == 1;
-        if ready {
-            break;
-        }
-        assert!(Instant::now() < deadline, "gbt waiters did not coalesce");
-        std::thread::sleep(Duration::from_millis(1));
-        tokio::task::yield_now().await;
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        std::thread::sleep(Duration::from_millis(20));
-        tokio::task::yield_now().await;
-    }
-    tokio::time::advance(WAIT + Duration::from_millis(1)).await;
-    for w in waiters {
-        let resp = w.await.unwrap();
-        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
-        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(body.as_ref(), b"reply budget exceeded");
-    }
-    assert!(
-        started.elapsed() < WAIT + Duration::from_secs(5),
-        "concurrent gbt misses must share one budget timeout"
-    );
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "shared refusal must not repeat template selection"
-    );
-    #[cfg(debug_assertions)]
-    {
-        assert_eq!(st.reply_bytes.wait_count(), 1);
-        assert_eq!(st.gbt_build.followers_joined(), 2);
-    }
-
-    // Later callers retry with a fresh build once budget frees, and hits stay cached.
-    drop(blocker);
-    let ok = handlers::block_template(State(st.clone())).await;
-    assert_eq!(ok.status(), StatusCode::OK);
-    drop(ok);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-    let hit = handlers::block_template(State(st.clone())).await;
-    assert_eq!(hit.status(), StatusCode::OK);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-}
-
-/// A build for the old tip still waits for reply budget when a block
-/// connects. A request that arrives after the block is not answered with it,
-/// with or without a pool that keeps a template tip.
-#[cfg(debug_assertions)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn block_template_waiter_gets_the_tip_it_asked_on() {
-    template_waiter_gets_the_tip_it_asked_on(true).await;
-    template_waiter_gets_the_tip_it_asked_on(false).await;
-}
-
-#[cfg(debug_assertions)]
-async fn template_waiter_gets_the_tip_it_asked_on(pool: bool) {
-    let dir = rbitcoin_store::testutil::TempDir::labeled("gbt-old-tip").expect("dir");
-    let hub = Arc::new(rbitcoin_net::testutil::regtest_hub(
-        Query::open_or_create_tiny(dir.path().join("store")).unwrap(),
-    ));
-    hub.ensure_genesis().unwrap();
-    let hub_fn = Arc::clone(&hub);
-    let budget = 4096;
-    let mut st = gbt_test_state(&hub.query, budget, Duration::from_secs(20), move || {
-        let prev = hub_fn.tip_hash().unwrap().to_string();
-        Ok(json!({"height": 1, "previousblockhash": prev}))
-    });
-    if pool {
-        let mp = rbitcoin_net::MempoolHub::open(dir.path().join("mempool"), Arc::clone(&hub.query))
-            .unwrap();
-        hub.attach_mempool(Arc::clone(&mp)).ok().unwrap();
-        assert!(mp.begin_pool_maintenance());
-        st.mempool = Some(mp);
-    }
-    let ask = |st: &AppState| {
-        let st = st.clone();
-        tokio::spawn(async move {
-            let resp = handlers::block_template(State(st)).await;
-            assert_eq!(resp.status(), StatusCode::OK);
-            let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
-                .await
-                .unwrap();
-            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            body["previousblockhash"].as_str().unwrap().to_string()
-        })
-    };
-    let old = hub.tip_hash().unwrap().to_string();
-    let blocker = st.reply_bytes.try_take(budget).expect("fill budget");
-    let first = ask(&st);
-    wait_until("the first build waits for budget", || {
-        st.reply_bytes.wait_count() == 1
-    })
-    .await;
-    let spk = bitcoin::ScriptBuf::from_bytes(vec![0x51]);
-    let mined = hub.generate_pool_for_rpc_async(1, spk).await.unwrap();
-    let second = ask(&st);
-    wait_until("the second joins it", || {
-        st.gbt_build.followers_joined() == 1
-    })
-    .await;
-    drop(blocker);
-    assert_eq!(first.await.unwrap(), old);
-    assert_eq!(second.await.unwrap(), mined[0].to_string());
-}
-
-async fn block_template_cancel_during_run_cpu_keeps_holds(q: &Arc<Query>, pad: &str) {
-    let val = json!({"height": 1, "pad": pad});
-    let exact = serde_json::to_vec(&val).unwrap().len();
-    let budget = exact * 2;
-    let pad_owned = pad.to_string();
-    let st = gbt_test_state(q, budget, Duration::from_secs(5), move || {
-        Ok(json!({"height": 1, "pad": pad_owned}))
-    });
-    let hold = ScriptHold::all();
-    let task = tokio::spawn({
-        let st = st.clone();
-        async move { handlers::block_template(State(st)).await }
-    });
-    wait_until("gbt never took budget", || {
-        !(st.reply_bytes.available() == budget)
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    task.abort();
-    let _ = task.await;
-    assert_eq!(
-        st.reply_bytes.available(),
-        budget - exact,
-        "cancelling heavy /block-template mid-run_cpu must keep ReplyBytes held"
-    );
-    #[cfg(debug_assertions)]
-    assert!(
-        st.gbt_build.in_flight(),
-        "cancelling heavy /block-template mid-run_cpu must keep gbt_build held"
-    );
-    drop(hold);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        #[cfg(debug_assertions)]
-        let released = st.reply_bytes.available() == budget && !st.gbt_build.in_flight();
-        #[cfg(not(debug_assertions))]
-        let released = st.reply_bytes.available() == budget;
-        if released {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "detached /block-template encode never released holds"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-async fn block_template_publish_unpinned_when_waiter_queued(q: &Arc<Query>, pad: &str) {
-    let val = json!({"height": 1, "pad": pad});
-    let exact = serde_json::to_vec(&val).unwrap().len();
-    let calls = Arc::new(AtomicU64::new(0));
-    let calls_fn = Arc::clone(&calls);
-    let pad_owned = pad.to_string();
-    let st = gbt_test_state(q, exact, Duration::from_secs(5), move || {
-        calls_fn.fetch_add(1, Ordering::SeqCst);
-        Ok(json!({"height": 1, "pad": pad_owned}))
-    });
-    let hold = ScriptHold::all();
-    let build = tokio::spawn({
-        let st = st.clone();
-        async move { handlers::block_template(State(st)).await }
-    });
-    wait_until("gbt never took full budget", || {
-        !(st.reply_bytes.available() > 0)
-    })
-    .await;
-    let follower = tokio::spawn({
-        let st = st.clone();
-        async move { handlers::block_template(State(st)).await }
-    });
-    let waiter = tokio::spawn({
-        let rb = st.reply_bytes.clone();
-        async move { rb.body(vec![0u8; 64]).await }
-    });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        #[cfg(debug_assertions)]
-        let ready = st.reply_bytes.wait_count() == 1 && st.gbt_build.followers_joined() == 1;
-        #[cfg(not(debug_assertions))]
-        let ready = true;
-        if ready {
-            break;
-        }
-        assert!(Instant::now() < deadline, "waiter/follower never queued");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    #[cfg(not(debug_assertions))]
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    drop(hold);
-    let resp = tokio::time::timeout(Duration::from_secs(5), build)
-        .await
-        .expect("gbt finishes")
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    drop(resp);
-    let follower_resp = tokio::time::timeout(Duration::from_secs(5), follower)
-        .await
-        .expect("joined follower receives leader's reply directly even when published unpinned")
-        .unwrap();
-    assert_eq!(follower_resp.status(), StatusCode::OK);
-    assert_eq!(
-        calls.load(Ordering::SeqCst),
-        1,
-        "joined follower must not rebuild an unpinned template"
-    );
-    drop(follower_resp);
-    let body = tokio::time::timeout(Duration::from_secs(2), waiter)
-        .await
-        .expect("queued waiter must wake once gbt responses drop")
-        .unwrap();
-    assert!(
-        body.is_some(),
-        "gbt cache published while waiter was queued must stay unpinned"
-    );
-}
-
-async fn block_template_cache_age_starts_at_selection(q: &Arc<Query>, pad: &str) {
-    let pad_owned = pad.to_string();
-    let selected = Arc::new(AtomicU64::new(0));
-    let selected_fn = Arc::clone(&selected);
-    let st = gbt_test_state(q, ESPLORA_REPLY_BYTES, Duration::from_secs(5), move || {
-        let v = json!({"height": 1, "pad": pad_owned});
-        selected_fn.fetch_add(1, Ordering::SeqCst);
-        Ok(v)
-    });
-    let hold = ScriptHold::all();
-    let build = tokio::spawn({
-        let st = st.clone();
-        async move { handlers::block_template(State(st)).await }
-    });
-    wait_until("selection never ran", || {
-        !(selected.load(Ordering::SeqCst) == 0)
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    let before_publish = Instant::now();
-    drop(hold);
-    let resp = tokio::time::timeout(Duration::from_secs(5), build)
-        .await
-        .expect("gbt finishes")
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let cached_at = st
-        .gbt_cache
-        .lock()
-        .unwrap()
-        .as_ref()
-        .expect("gbt cached")
-        .at;
-    assert!(
-        cached_at < before_publish,
-        "GbtCache.at must record selection completion, not post-encode publication"
-    );
-}
-
-fn assert_json_encoded_len_bound() {
-    let samples = [
-        json!(null),
-        json!(true),
-        json!(false),
-        json!(0u64),
-        json!(1u64),
-        json!(u64::MAX),
-        json!(-1i64),
-        json!(i64::MIN),
-        json!(0.0f64),
-        json!(-1.7976931348623157e308f64),
-        json!(""),
-        json!("plain ascii hex 0123456789abcdef"),
-        json!("quote\"backslash\\ctrl\n\t\u{0000}\u{001f}utf8-é-🚀"),
-        json!([]),
-        json!([1, "two", null, true, false, -42, 3.5]),
-        json!({}),
-        json!({"a\"b": "\u{0001}", "nested": [1, {"k": "v"}]}),
-    ];
-    for v in &samples {
-        let actual = serde_json::to_vec(v).unwrap().len();
-        let bound = handlers::json_encoded_len_bound(v);
-        assert!(bound >= actual, "bound {bound} < actual {actual} for {v:?}");
-    }
-    let gbt = json!({
-        "version": 536870912,
-        "previousblockhash": "0".repeat(64),
-        "transactions": [
-            {"data": "aa".repeat(120), "txid": "1".repeat(64), "hash": "2".repeat(64), "depends": [], "fee": 1200, "sigops": 4, "weight": 888}
-        ],
-        "coinbasevalue": 5000001200u64,
-        "bits": "207fffff",
-        "height": 101,
-        "mintime": 1700000000u64,
-        "curtime": 1700000600u64,
-        "mutable": ["time", "transactions", "prevblock"]
-    });
-    assert_eq!(
-        handlers::json_encoded_len_bound(&gbt),
-        serde_json::to_vec(&gbt).unwrap().len(),
-        "typical GBT JSON bound must match encoded byte length exactly"
-    );
-}
-
 /// A POST keeps its upload permit until it is answered, not just while
 /// its body is read, so bodies waiting for a slot stay under
 /// `max_conn * max_body`. The POST takes the only slot and waits on the
@@ -2757,9 +2205,8 @@ async fn reply_bytes_unpins_idle_caches_and_keeps_weak_sharing(
     hub: &Arc<rbitcoin_net::MempoolHub>,
 ) {
     const BUDGET: usize = 200;
-    let gbt_fn = BlockTemplateFn(Arc::new(|| Ok(json!({"height": 1, "pad": "x".repeat(80)}))));
-    let mut st = mempool_txids_state(q, hub, BUDGET, Duration::from_secs(5));
-    st.block_template = Some(gbt_fn.clone());
+    const OTHER: usize = 102;
+    let st = mempool_txids_state(q, hub, BUDGET, Duration::from_secs(5));
 
     // Populate /mempool/txids (135 B) and finish reading it so the cache is idle.
     let resp = handlers::mempool_txids(State(st.clone())).await;
@@ -2767,27 +2214,34 @@ async fn reply_bytes_unpins_idle_caches_and_keeps_weak_sharing(
     drop(resp);
     assert_eq!(st.reply_bytes.available(), BUDGET - 135);
 
-    // /block-template (~102 B) needs more than the remaining 65 B; unpinning
-    // the idle /mempool/txids cache frees its share immediately.
-    let gbt = handlers::block_template(State(st.clone())).await;
-    assert_eq!(gbt.status(), StatusCode::OK);
-    drop(gbt);
-    assert!(st.reply_bytes.available() < 135);
+    // Another reply needs more than the remaining 65 B; unpinning the idle
+    // /mempool/txids cache frees its share immediately.
+    let other = st
+        .reply_bytes
+        .take_or_unpin(OTHER, || st.unpin_reply_caches())
+        .await
+        .expect("an idle cache gives its bytes back");
+    assert_eq!(st.reply_bytes.available(), BUDGET - OTHER);
+    drop(other);
 
-    // Next /mempool/txids unpins the idle /block-template cache and stays active.
     let active_txids = handlers::mempool_txids(State(st.clone())).await;
     assert_eq!(active_txids.status(), StatusCode::OK);
     assert_eq!(st.reply_bytes.available(), BUDGET - 135);
     #[cfg(debug_assertions)]
     let collects_before = hub.meter_live_txids_collect.load(Ordering::Relaxed);
 
-    // /block-template unpins /mempool/txids's strong pin, then waits because
-    // `active_txids` still owns the bytes.
-    let gbt_wait = {
+    // The other reply unpins /mempool/txids, then waits because `active_txids`
+    // still owns the bytes.
+    let other = {
         let st = st.clone();
-        tokio::spawn(async move { handlers::block_template(State(st)).await })
+        tokio::spawn(async move {
+            st.reply_bytes
+                .take_or_unpin(OTHER, || st.unpin_reply_caches())
+                .await
+                .is_some()
+        })
     };
-    wait_until("gbt never waited on ReplyBytes", || {
+    wait_until("the other reply never waited on ReplyBytes", || {
         !(st.reply_bytes.available() > 0)
     })
     .await;
@@ -2810,29 +2264,16 @@ async fn reply_bytes_unpins_idle_caches_and_keeps_weak_sharing(
     drop(active_txids);
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(
-        !gbt_wait.is_finished(),
-        "gbt woke while weak_hit still held the shared snapshot"
+        !other.is_finished(),
+        "the other reply woke while weak_hit still held the shared snapshot"
     );
     drop(weak_hit);
-    let gbt = tokio::time::timeout(Duration::from_secs(5), gbt_wait)
+    let taken = tokio::time::timeout(Duration::from_secs(5), other)
         .await
-        .expect("gbt wakes once last active reader drops")
+        .expect("the other reply wakes once the last active reader drops")
         .unwrap();
-    assert_eq!(gbt.status(), StatusCode::OK);
-    drop(gbt);
-
-    // /block-template answers 503 when ReplyBytes stays spent past its wait.
-    let mut st_full = mempool_txids_state(q, hub, BUDGET, Duration::from_millis(60));
-    st_full.block_template = Some(gbt_fn);
-    let blocker = st_full.reply_bytes.try_take(150).expect("hold budget");
-    let refused = handlers::block_template(State(st_full.clone())).await;
-    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body = axum::body::to_bytes(refused.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    assert_eq!(body.as_ref(), b"reply budget exceeded");
-    drop(blocker);
-    assert_eq!(st_full.reply_bytes.available(), BUDGET);
+    assert!(taken);
+    assert_eq!(st.reply_bytes.available(), BUDGET);
 }
 
 async fn mempool_txids_singleflight_coalesces(
@@ -3712,7 +3153,6 @@ fn pure_route_json_and_fee_helpers() {
     assert_route_asof_and_chain_view_gates();
     assert_json_reply_encode_script_worker_gating();
     assert_inflight_join_wait_queued_before_and_after_lock();
-    assert_json_encoded_len_bound();
 
     let fee_cases = [
         (Some("0.000015"), 1_500u64),

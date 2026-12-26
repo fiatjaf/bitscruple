@@ -10,29 +10,22 @@ update that file — do not paste a parallel spec.
 |----------|-------|------|
 | Operator / new human | [`README.md`](../README.md) → [`OPERATOR.md`](../OPERATOR.md) | Task routes into setup, operations, storage/indexes, client interfaces, and field notes |
 | Product / interop | [`COMPAT.md`](../COMPAT.md) | Intentional differences, Electrum/RPC surface |
-| Contributor (human) | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Getting started (any OS, no Nix), principles, when to open an issue, automated review order, issue and review text, review checklist, comments-as-smell, CI commands |
+| Contributor (human) | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Getting started, principles, when to open an issue, issue and review text, review checklist |
 | Agent | [`AGENTS.md`](../AGENTS.md) | Short hard rules + pointers (not a second design book) |
-| On-disk | [`SCHEMA.md`](../SCHEMA.md) | Current bytes; soft migrate / bump / refuse; history in [`SCHEMA_HISTORY.md`](../SCHEMA_HISTORY.md) |
+| On-disk | [`SCHEMA.md`](../SCHEMA.md) | Current bytes; what forces a version bump |
 | Confirm / store implementer | [`invariants.md`](./invariants.md) + [`concurrency.md`](./concurrency.md) | Stage IO, leftover union, roles, tip commit |
-| Tests | [`TESTING.md`](../TESTING.md) | How to run, budgets, coverage, default-CI pin vs nightly Core |
-| Peer full nodes | [`peer-clients.md`](./peer-clients.md) | Hornet / satd comparison; later-consideration tests and ideas |
+| Tests | [`TESTING.md`](../TESTING.md) | How to run, budgets, fixtures, scenario catalog |
 
-Planning a multi-step change: [`how-we-plan.md`](./how-we-plan.md).
 Workspace crate roles and dependency orientation: [`CRATES.md`](./CRATES.md).
 Home-node overlays and seqsigwit-window prune: [`operator/operations.md`](./operator/operations.md).
-Releases (tag / `vX.Y.x` / `.99`): [`releases.md`](./releases.md).
-Living quality backlog: [`quality.md`](./quality.md).
 
 Agent task router (not a second fact index): [`ORIENT.md`](./ORIENT.md).
-Process playbooks: [`.agents/skills/`](../.agents/skills/). Do not copy them
-into `AGENTS.md`.
 
 [`sidechain.md`](./sidechain.md) owns everything that differs from upstream
-rbitcoin. The spec crosswalks, `external_findings/`, `consensus-tests.md`,
-`core-functional.md`, and the harnesses in
-`scripts/core-functional/` compare upstream with Bitcoin Core. What they say about
-testnets, signet, and activation heights isn't true of this fork, and those
-harnesses don't pass here.
+rbitcoin. [`consensus-tests.md`](./consensus-tests.md) compares upstream with Bitcoin
+Core. What it says about testnets, signet, and activation heights isn't true of
+this fork, and the fuzzing and functional test harnesses that it mentions were
+removed.
 
 ---
 
@@ -56,23 +49,12 @@ harnesses don't pass here.
 | [`sidechain.md`](./sidechain.md) | The scruple sidechain: running it, wallets, pegging in and out, mining, and every rule that differs from Bitcoin. |
 | [`rpc.md`](./rpc.md) | Core-class JSON-RPC subset. |
 | [`consensus-tests.md`](./consensus-tests.md) | Rules we own vs Core corpora. |
-| [`blvm-consensus-crosswalk.md`](./blvm-consensus-crosswalk.md) | BLVM register ids mapped to our code and tests. Gaps both ways stay there. |
-| [`core-functional.md`](./core-functional.md) | Core functional harness. |
-| [`overlay-functional.md`](./overlay-functional.md) | Private Tor / i2pd / cjdns mesh harness (labeled / nightly). |
-| [`how-we-plan.md`](./how-we-plan.md) | Agent contract (cycle, Agent RAM, keep-compiling), then human rationale. |
-| [`sv2-template-provider.md`](./sv2-template-provider.md) | Landed SV2 template-provider outcome (Q-64). Flags and session limits stay in [`operator/interfaces.md`](./operator/interfaces.md). |
-| [`releases.md`](./releases.md) | Tag `vX.Y.Z`, `vX.Y.x` patch line, `.99` bump, Highlights / GitHub notes. |
-| [`code-shape.md`](./code-shape.md) | Control flow, types, naming, composition (CONTRIBUTING principle 10). First cause is rule 10. Named extracts: quality.md **Q-61** (Completed). Clippy: no workspace `allow` list; leftover lints are site-local with a reason. |
-| [`quality.md`](./quality.md) | Living quality roadmap (Open + Won't-fix + Parked + Protect). |
-| [`reproducible-builds.md`](./reproducible-builds.md) | Pinned Nix / musl byte-identity. |
+| [`code-shape.md`](./code-shape.md) | Control flow, types, naming, composition (CONTRIBUTING principle 10). First cause is rule 10. Clippy: no workspace `allow` list; leftover lints are site-local with a reason. |
 | [`rust-bitcoin-limitations.md`](./rust-bitcoin-limitations.md) | rust-bitcoin workarounds, and the upstream issue queue (user-facing bugs, node-only gaps, performance). |
 | [`mempool-fee-estimation.md`](./mempool-fee-estimation.md) | Fee estimator notes. |
 | [`errata.md`](./errata.md) | Known one-off store/confirm quirks. |
-| [`peer-clients.md`](./peer-clients.md) | Hornet Node and satd: what to steal (tests/ideas) and what not to copy. Ranked items stay here; do not copy into quality.md. |
-| [`lightning.md`](./lightning.md) | CLN, ldk-node, and LND as Bitcoin backends: `bcli` calls, Esplora/Electrum chain sync, LND `rpcpolling`, `--sh-index` API matrix. | 
-| [`wallets.md`](./wallets.md) | Which on-chain wallets connect, and the server string or RPC cookie for each. Lightning stays in `lightning.md`. |
+| [`wallets.md`](./wallets.md) | Which on-chain wallets connect, and the server string or RPC cookie for each. |
 | [`esplora-openapi.yaml`](./esplora-openapi.yaml) | OpenAPI 3.1 shapes for the Esplora REST surface, including `?asof=`. Behavior stays owned by COMPAT.md. |
-| [`external_findings/`](./external_findings/) | Numbered audit reports + regression pointers. Do not flatten into CHANGELOG. |
 
 ## Root (stay at root)
 
@@ -80,15 +62,13 @@ harnesses don't pass here.
 |-----|------|
 | [`README.md`](../README.md) | Product pitch + short pointer table (this map is the rest). |
 | [`OPERATOR.md`](../OPERATOR.md) | Task index into [`operator/`](./operator/). |
-| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Getting started (rustup; Linux / macOS / Windows) + human+agent principles + opening a change (issue optional, CodeRabbit then rearden-grok) + issue and review text + checklist. |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Getting started, principles, opening a change, issue and review text, checklist. |
 | [`AGENTS.md`](../AGENTS.md) | Harness-injected agent contract (hard rules + pointers; not a second design book). |
 | `crates/*/AGENTS.md` | Crate index: neighbors, read-first owners, verify command. Owns no facts. |
 | [`COMPAT.md`](../COMPAT.md) | Product surface. |
 | [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting (email or a private GitHub security advisory), including remote denial of service. |
-| [`CHANGELOG.md`](../CHANGELOG.md) | Published release notes. Unreleased fragments: [`changelog.d/`](../changelog.d/). Process: [`releases.md`](./releases.md). |
-| [`SCHEMA.md`](../SCHEMA.md) | Current on-disk schema (`SCHEMA_VERSION` home). Soft migrate / bump / refuse. |
-| [`SCHEMA_HISTORY.md`](../SCHEMA_HISTORY.md) | Prior versions and migrations. |
-| [`TESTING.md`](../TESTING.md) | Suite, budgets, coverage policy, default-CI pin vs nightly Core. |
+| [`SCHEMA.md`](../SCHEMA.md) | Current on-disk schema (`SCHEMA_VERSION` home). Any other version is refused. |
+| [`TESTING.md`](../TESTING.md) | Suite, budgets, fixtures, scenario catalog. |
 
 ## Confirm stage IO (one table)
 
@@ -108,4 +88,4 @@ table. Do not paste a second Allowed/Forbidden IO copy, including into
 3. Do not resurrect `docs/future-features/`, `docs/store-format.md`,
    `docs/startup-states.md`, `docs/design-ibd-most-work-reorg.md`,
    `docs/algo-review.md`, or `COVERAGE.md`. Their content lives in SCHEMA /
-   invariants / architecture / TESTING / quality.md.
+   invariants / architecture / TESTING.

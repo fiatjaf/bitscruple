@@ -17,12 +17,10 @@ shared libraries through storage and runtime crates to composition and tools;
 | `rbitcoin-rpc` | Core-class JSON-RPC subset |
 | `rbitcoin-electrum` | Electrum TCP server |
 | `rbitcoin-esplora` | Esplora REST server |
-| `rbitcoin-sv2` | Stratum v2 Template Distribution Protocol server (Noise over TCP) |
 | `rbitcoin-node` | Product binary and process composition |
 | `rbitcoin-scruple` | The scruple sidechain: follows a scruple node, checks merge-mining proofs and deposits, tracks peg-outs; `bitscruple-miner` ([`sidechain.md`](./sidechain.md)) |
 | `rbitcoin-cli` | RPC client binary |
 | `rbitcoin-test` | High-level scenario and integration-test harness |
-| `rbitcoin-bench` | Optional Electrum/Esplora client benchmark |
 
 For crate neighbors and read-first links, see
 `crates/<name>/AGENTS.md` when present. Those files own no facts. Test locations and suite selection are

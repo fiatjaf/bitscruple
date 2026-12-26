@@ -114,69 +114,9 @@ pub const DEFAULT_HEALTH_PORT: u16 = 9332;
 
 pub const STORE_MAGIC: [u8; 4] = *b"RBT1";
 
-/// Current on-disk schema version. Live layout: workspace `SCHEMA.md`.
-/// Historic versions: `SCHEMA_HISTORY.md`.
-///
-/// **31:** A page-guard mark may exist under `store/guard/`. No table
-///         rewrite. Open rewrites 22–30 `meta` to 31, and a new store is
-///         created at 31. Files keep the stamp they were written with. A 30
-///         binary refuses 31 `meta`, so it never opens a store with a mark
-///         it would ignore.
-/// **30:** Every spend slot is a note in `spent.delta/`: page records in
-///         16 MiB segments, a directory base plus log, and `commit`. Class A
-///         writes no `spent.body` bytes; only a fold does. A 29 binary would
-///         read an empty `spent.body` and miss the delta, so it refuses 30
-///         `meta`. This binary rewrites 22–29 `meta` to 30 and adopts a 29
-///         `spent.body` and page log as the first delta generation.
-/// **29:** `spend.pages.commit` records name the generation file that holds
-///         each page image. An unchanged page stays in the older file. A
-///         schema-28 binary reads every offset as the newest file and would
-///         delete the parked files, so it refuses 29 `meta`. This binary
-///         rewrites 22–28 `meta` to 29. A record generation of 0 still means
-///         the header generation, so a schema-28 commit loads.
-/// **28:** `meta` only. A schema-27 binary does not read `spend.pages` and
-///         would hide spends it wrote into `spent.body` under a live log, so
-///         it refuses 28 `meta`. A 28 binary rewrote 22–27 `meta` to 28.
-/// **27:** `meta` only. Historical spend slots, including the short tail
-///         page, live in `spend.pages` until fold. `--prune-seqsigwit` can
-///         leave `seqsigwit` at a header while creates remain. A 26 binary
-///         treats that empty locator as damage and truncates the chain, and
-///         it does not read the spend page log. A 27 binary refuses 28 `meta`.
-/// **26:** `header.body` is 88 B again. Occupied 24/25 strips the trailing
-///         `size:u32` + `weight:u32`. Block size and weight come from `txstat`.
-///         A 25 binary refuses 26 `meta`.
-/// **25:** `txstat.body` 8 B/create (ULEB `fee_sat`/`base`/`wit_extra`,
-///         per-header remaining-byte overflow). Occupied 24 rewrites `meta`
-///         and extends a zeroed `txstat.body` to loc count (no `txout.body`
-///         rewrite). Unreleased leftover `txfixed.body` is unlinked. A 24
-///         binary refuses 25 `meta`.
-/// **24:** `header.body` 96 B (trailing `size:u32` + `weight:u32`). Occupied 23
-///         rewrites 88 B rows (`header.body.grow` then rename); zeros until
-///         confirm stamps. SH extent last-page reserved is create count.
-/// **23:** `create.loc.ovf` rows are 16 B (`fk:u64` + strides/`n_out` u32) so a
-///         ~1 MiB consensus-valid txout (and `n_out > 65535`) stores. Occupied
-///         22 Class A rewrites 12 B ovf rows and `meta`.
-/// **22:** `create.loc` + `seqsigwit.loc`; LAYOUT17 omits `output_count`. Spent
-///         slot is flags + u40 spend fk + u16 vin. This is the oldest meta
-///         this binary opens.
-/// **21 and older:** not opened. Meta below 22 is one wipe-and-IBD refuse.
-///         Those layouts are archaeology in `SCHEMA_HISTORY.md`.
+/// On-disk schema version. Layout: workspace `SCHEMA.md`. No other version
+/// opens: there are no migrations.
 pub const SCHEMA_VERSION: u16 = 31;
-
-/// True if `ver` may appear in store `meta` / table headers this binary can open.
-///
-/// Schema **31** is current. Meta **22** through **31** opens. Occupied **22**
-/// rewrites `create.loc.ovf` 12 B rows to 16 B. Occupied **24/25** strips
-/// trailing size/weight from 96 B `header.body` rows. Any meta below **31**
-/// is rewritten to 31; a short `txstat.body` is aligned to the loc count.
-/// An older binary refuses 31 `meta`.
-/// Meta older than **22** is not
-/// openable: those Class A bodies (`tx.body`, `txout.body`, `inwit.body` /
-/// `seqsigwit.body`) were wiped, not rewritten.
-#[inline]
-pub fn schema_file_openable(ver: u16) -> bool {
-    (22..=SCHEMA_VERSION).contains(&ver)
-}
 
 /// 1-based foreign key into a store table body. Zero means null / absent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -245,7 +185,7 @@ pub const RPC_PORT: u16 = 8332;
 pub enum TableKind {
     Meta = 1,
     Header = 2,
-    /// Class A outputs body (`txout.body`); was `Tx` through schema 14.
+    /// Class A outputs body (`txout.body`).
     TxOut = 3,
     StrongTx = 7,
     Confirmed = 8,
@@ -257,7 +197,7 @@ pub enum TableKind {
     Spender = 13,
     /// Dense create_fk-ordered txid sidefile (`txid.body`).
     TxidBody = 14,
-    /// Optional BIP-352 thin tweak body (`sp_tweaks.body`). Schema 14 side product.
+    /// Optional BIP-352 thin tweak body (`sp_tweaks.body`).
     SpTweaks = 15,
     /// Class A input-side + witness (`seqsigwit.body`).
     SeqSigWit = 16,
@@ -277,11 +217,11 @@ pub enum TableKind {
     InputLoc = 23,
     /// Optional BIP158 basic filter bytes (`blockfilter.body`).
     BlockFilter = 24,
-    /// Schema-30 spend delta segment (`spent.delta/seg.<id>`).
+    /// Spend delta segment (`spent.delta/seg.<id>`).
     SpendDelta = 25,
-    /// Schema-30 spend delta page directory base (`spent.delta/idx.<id>`).
+    /// Spend delta page directory base (`spent.delta/idx.<id>`).
     SpendDeltaIdx = 26,
-    /// Schema-30 spend delta directory log (`spent.delta/log.<id>`).
+    /// Spend delta directory log (`spent.delta/log.<id>`).
     SpendDeltaLog = 27,
 }
 

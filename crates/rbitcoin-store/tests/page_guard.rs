@@ -1,7 +1,7 @@
 //! A mark of whole 4 KiB images.
 use rbitcoin_primitives::{SCHEMA_VERSION, STORE_MAGIC};
 use rbitcoin_store::page_guard::{
-    arm_page_guard_group, clear_page_guard, clear_page_guard_rel, clear_sh_marks, guard_rel_name,
+    arm_page_guard_group, clear_page_guard, clear_page_guard_rel, guard_rel_name,
     restore_page_guard_group,
 };
 use rbitcoin_store::testutil::TempDir;
@@ -543,8 +543,8 @@ fn page1_is_rejected(file: &rbitcoin_store::file::TableFile) {
 }
 
 /// Release check enforces the sector rule (appends inside committed tail block
-/// allowed; in-place writes outside armed pages rejected) and both
-/// `clear_page_guard_rel` and `clear_sh_marks` forget the in-memory armed pages.
+/// allowed; in-place writes outside armed pages rejected) and
+/// `clear_page_guard_rel` forgets the in-memory armed pages.
 #[test]
 fn release_check_sector_rule_and_clear_forgets_armed() {
     let dir = TempDir::labeled("page-guard-sector").unwrap();
@@ -563,53 +563,15 @@ fn release_check_sector_rule_and_clear_forgets_armed() {
     clear_page_guard_rel(&mark, dir.path(), &[(&file.read_file, path.as_path())]).unwrap();
     assert!(!mark.exists());
     file.write_at(PAGE as u64, &[0x55; 16]).unwrap();
-
-    // `clear_sh_marks` deletes `guard/sh-*` and forgets its armed pages.
-    let dir = TempDir::labeled("page-guard-sh-forget").unwrap();
-    let (file, _path) = committed_body(&dir);
-    arm_page0(&dir, "guard/sh-ovf");
-    page1_is_rejected(&file);
-    clear_sh_marks(dir.path()).unwrap();
-    assert!(!dir.path().join("guard/sh-ovf").exists());
-    file.write_at(PAGE as u64, &[0x77; 16]).unwrap();
 }
 
-/// Failed `guard/` directory syncs or partial unlinks on `clear_sh_marks`,
-/// `clear_page_guard_rel`, and `restore_page_guard_group` latch the affected
-/// file even after a retry finds the mark gone.
+/// Failed `guard/` directory syncs on `clear_page_guard_rel` and
+/// `restore_page_guard_group` latch the affected file even after a retry finds
+/// the mark gone.
 #[cfg(debug_assertions)]
 #[test]
-fn dir_sync_failure_on_clear_sh_clear_rel_and_restore_latches_files() {
-    // 1. clear_sh_marks dir sync failure latches; retry does not release.
-    let dir = TempDir::labeled("page-guard-sh-retry").unwrap();
-    let (file, _path) = committed_body(&dir);
-    arm_page0(&dir, "guard/sh-ovf");
-    let guard = dir.path().join("guard");
-    rbitcoin_store::page_guard::fail_next_mark_dir_sync(&guard);
-    assert!(clear_sh_marks(dir.path()).is_err());
-    assert!(!guard.join("sh-ovf").exists());
-    assert!(file.write_at(PAGE as u64 + 256, &[0x44; 16]).is_err());
-    clear_sh_marks(dir.path()).unwrap();
-    assert_latched(file.write_at(PAGE as u64, &[0x77; 16]), "sh retry");
-
-    // 2. clear_sh_marks partial unlink latches earlier unlinked mark's file.
-    #[cfg(unix)]
-    {
-        let dir = TempDir::labeled("page-guard-sh-partial").unwrap();
-        let (file, path) = committed_body(&dir);
-        arm_page0(&dir, "guard/sh-a");
-        let guard = dir.path().join("guard");
-        std::fs::create_dir(guard.join("sh-b")).unwrap();
-        assert!(clear_sh_marks(dir.path()).is_err());
-        assert!(!guard.join("sh-a").exists());
-        let committed = rbitcoin_store::file::FILE_HEADER_LEN as u64 + 2 * PAGE as u64;
-        assert!(rbitcoin_store::page_guard::check_armed_write(&path, committed, 256, 16).is_err());
-        std::fs::remove_dir(guard.join("sh-b")).unwrap();
-        clear_sh_marks(dir.path()).unwrap();
-        assert_latched(file.write_at(PAGE as u64, &[0x77; 16]), "sh partial retry");
-    }
-
-    // 3. clear_page_guard_rel dir sync failure latches; retry does not release.
+fn dir_sync_failure_on_clear_rel_and_restore_latches_files() {
+    // 1. clear_page_guard_rel dir sync failure latches; retry does not release.
     let dir = TempDir::labeled("page-guard-rel-retry").unwrap();
     let (file, path) = committed_body(&dir);
     let mark = dir.path().join("guard/mark");
@@ -622,7 +584,7 @@ fn dir_sync_failure_on_clear_sh_clear_rel_and_restore_latches_files() {
     clear_page_guard_rel(&mark, dir.path(), &files).unwrap();
     assert_latched(file.write_at(PAGE as u64, &[0x77; 16]), "rel retry");
 
-    // 4. restore_page_guard_group dir sync failure blocks and latches; retry returns false.
+    // 2. restore_page_guard_group dir sync failure blocks and latches; retry returns false.
     let dir = TempDir::labeled("page-guard-restore-retry").unwrap();
     let live = dir.path().join("live");
     write_bytes(&live, 0, &fill(0x11));

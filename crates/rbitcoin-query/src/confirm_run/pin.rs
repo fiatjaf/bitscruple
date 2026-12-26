@@ -172,7 +172,7 @@ pub fn fill_pins(
     plan_by_id
 }
 
-/// Schema 25 leaves `input_count` at 0, which stays unknown. More than one
+/// Body meta leaves `input_count` at 0, which stays unknown. More than one
 /// input is not a coinbase.
 #[doc(hidden)]
 pub fn coinbase_flag(input_count: u32) -> Option<bool> {
@@ -332,7 +332,7 @@ pub fn denserels_by_stamped_range(
                         "invariant: lookup stage miss (load parent create identity not stamped)",
                     )))?;
         }
-        // Schema 25 meta leaves input_count at 0. That stays "unknown":
+        // Body meta leaves input_count at 0. That stays "unknown":
         // coinbase_fk_at_heights still runs, and a pread of input.loc per
         // parent would sit on this range-load loop.
         let cb = coinbase_flag(tx.input_count);

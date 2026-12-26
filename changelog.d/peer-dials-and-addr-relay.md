@@ -1,3 +1,0 @@
-Fixed
-
-- **Dial results reach the address book, and address relay cannot be steered.** Outside catch-up, neither an outbound session nor a feeler recorded whether it connected, so an address that worked was evicted from a full book like an untried one. Both now record it, and a proven address outlives every untried one. Gossiped addresses were relayed to peers picked by an unkeyed hash of the message, so a sender could choose who heard an address, or send it to everyone by changing its time. The choice is now secret and fixed for a day, and a peer is not sent an address it already has. An inbound peer hears addresses only after it has sent some or asked for them. `addnode` and `--connect` peers are dialed even after they misbehaved, as in Core; a ban still refuses them.

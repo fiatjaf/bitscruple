@@ -444,19 +444,6 @@ pub fn default_layout(scale: HeadScale) -> HeadLayout {
     HeadLayout::new(bits_for_scale(scale)).expect("default bits in range")
 }
 
-/// Legacy sidecar path (`tx.head.meta`) — only for best-effort cleanup of old datadirs.
-#[doc(hidden)]
-pub fn meta_path(head_path: &Path) -> PathBuf {
-    let mut p = head_path.as_os_str().to_os_string();
-    p.push(".meta");
-    PathBuf::from(p)
-}
-
-/// Drop leftover sidecar meta from pre-v5 layouts (layout is now in the footer).
-pub fn remove_legacy_meta_sidecar(head_path: &Path) {
-    let _ = std::fs::remove_file(meta_path(head_path));
-}
-
 /// Pack layout + generation into the 16-byte trailing-footer extension.
 #[inline]
 pub fn encode_layout_ext(layout: HeadLayout, generation: u64) -> [u8; 16] {
@@ -504,11 +491,6 @@ pub struct SnapshotImage {
 impl SnapshotImage {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let path = path.into();
-        if path.is_dir() {
-            return Err(StoreError::Corrupt(
-                "tx.head is a directory (legacy shards); wipe datadir for address head",
-            ));
-        }
         let (file, ext) = TableFile::open_trailing_header_from_end(&path, TableKind::HashHead)?;
         let (layout, generation) = decode_layout_ext(&ext)?;
         let body = file.data_len();
@@ -520,7 +502,6 @@ impl SnapshotImage {
                 "address head size mismatch vs footer layout",
             ));
         }
-        remove_legacy_meta_sidecar(&path);
         Ok(Self {
             file,
             layout,
@@ -625,13 +606,7 @@ impl AddressHead {
         layout: HeadLayout,
     ) -> Result<Self, StoreError> {
         let path = path.into();
-        if path.is_dir() {
-            return Err(StoreError::Corrupt(
-                "tx.head is a directory (legacy shards); wipe datadir for address head",
-            ));
-        }
         let _ = std::fs::remove_file(&path);
-        remove_legacy_meta_sidecar(&path);
         Ok(Self::empty(layout))
     }
 
@@ -788,44 +763,6 @@ impl AddressHead {
                 scan.cands.iter().map(|&(_, rel)| Fk(rel)).collect()
             })
             .collect()
-    }
-
-    /// Write the fingerprint of rows that predate tags: `(mixed, rel)` whose
-    /// rel sits on the key's chain. One store per row; a rel not on its chain
-    /// is left alone. Callers running in parallel must pass disjoint rels.
-    #[doc(hidden)]
-    pub fn fill_fingerprints(&self, keys: &[([u8; 32], Fk)]) -> Result<(), StoreError> {
-        let bits = self.layout.bits;
-        for (mixed, rel) in keys {
-            let scan = self.hop(mixed, 0);
-            let depth = scan
-                .cands
-                .iter()
-                .find(|&&(_, r)| r == rel.0)
-                .map(|&(d, _)| d);
-            if let Some(d) = depth {
-                let v = tag_entry(rel.0, fingerprint(mixed, bits), bits)
-                    .ok_or(StoreError::Corrupt("tx.head rel wider than bits"))?;
-                let slot = self.slot_at(mixed, d);
-                self.slots[slot].store(v, Ordering::Release);
-                self.dirty.store(true, Ordering::Release);
-            }
-        }
-        Ok(())
-    }
-
-    /// Rewrite every occupied slot without its tag, as a meta v1 head wrote it.
-    #[cfg(all(debug_assertions, feature = "testutil"))]
-    pub fn strip_tags_for_test(&self) -> Result<(), StoreError> {
-        let rel_mask = (1u32 << self.layout.bits) - 1;
-        for s in self.slots().iter() {
-            let raw = s.load(Ordering::Relaxed);
-            if raw != 0 {
-                s.store(raw & rel_mask, Ordering::Release);
-                self.dirty.store(true, Ordering::Release);
-            }
-        }
-        Ok(())
     }
 
     /// Hop one key and count its page's occupied slots. Leftover-miss dump only.

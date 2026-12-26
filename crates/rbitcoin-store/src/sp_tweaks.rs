@@ -21,9 +21,6 @@
 //! the idx length. The last record ends at the body length, so a body length
 //! that landed without its idx length lengthens it. Query open calls
 //! [`SpTweaksTable::trim_last_record`] with the block's `n_tx` to cut it back.
-//!
-//! Leftover **files** `sp_tweaks.idx` / `sp_tweaks.body` (pre-17 single-file)
-//! are unlinked on store open; `--sptweaks` backfill regenerates.
 
 use crate::error::StoreError;
 use crate::file::{TableFile, FILE_HEADER_LEN};
@@ -48,7 +45,7 @@ pub enum TrimLast {
 pub const TWEAK_LEN: u8 = 33;
 #[doc(hidden)]
 pub const SLOT: u64 = 4;
-/// Schema 17: segmented tip-only idx, original 0/33 body.
+/// Segmented tip-only idx, original 0/33 body.
 #[doc(hidden)]
 pub const IDX_FMT_SEG_TIP: u32 = 3;
 
@@ -192,27 +189,6 @@ impl SpTweaksTable {
         Ok(meta && body)
     }
 
-    /// Pre-17 single files (not the schema-17 directories).
-    pub fn legacy_files_present(dir: &Path) -> bool {
-        Self::idx_dir(dir).is_file() || Self::body_dir(dir).is_file()
-    }
-
-    /// Unlink leftover single-file idx/body. Returns true if anything was removed.
-    pub fn discard_legacy_files(dir: &Path) -> bool {
-        let idx = Self::idx_dir(dir);
-        let body = Self::body_dir(dir);
-        let mut dropped = false;
-        if idx.is_file() {
-            let _ = std::fs::remove_file(&idx);
-            dropped = true;
-        }
-        if body.is_file() {
-            let _ = std::fs::remove_file(&body);
-            dropped = true;
-        }
-        dropped
-    }
-
     pub fn create(dir: impl AsRef<Path>, origin: Height) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
         std::fs::create_dir_all(Self::idx_dir(&dir)).map_err(|e| StoreError::io(&dir, e))?;
@@ -246,11 +222,6 @@ impl SpTweaksTable {
 
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, StoreError> {
         let dir = dir.as_ref().to_path_buf();
-        if Self::legacy_files_present(&dir) {
-            return Err(StoreError::Corrupt(
-                "sp_tweaks: leftover single-file idx/body (schema 17 uses dirs)",
-            ));
-        }
         if !Self::files_present(&dir)? {
             return Err(StoreError::Corrupt("sp_tweaks.idx/ missing meta"));
         }
@@ -290,17 +261,10 @@ impl SpTweaksTable {
         Ok(())
     }
 
-    /// Open existing dirs, or create empty ones. Leftover single files are dropped.
+    /// Open existing dirs, or create empty ones.
     pub fn open_or_create(dir: impl AsRef<Path>, origin: Height) -> Result<Self, StoreError> {
         let dir = dir.as_ref();
-        // Before anything is unlinked, so a stat error leaves every file.
         let present = Self::files_present(dir)?;
-        if Self::discard_legacy_files(dir) {
-            rbitcoin_log::warn!(
-                "sp_tweaks: dropped leftover single-file idx/body; recreating origin={}",
-                origin.0
-            );
-        }
         let idx_d = Self::idx_dir(dir);
         let body_d = Self::body_dir(dir);
         let any_dir = stat(&idx_d)?.is_some() || stat(&body_d)?.is_some();

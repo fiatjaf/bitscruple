@@ -21,10 +21,15 @@ pub(super) fn standard_flags() -> rbitcoin_consensus::block::ScriptVerifyFlags {
     }
 }
 
+/// One of Bitcoin Core's `src/test/data` files, copied to `tests/fixtures/core`.
+fn core_fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/core")
+        .join(name)
+}
+
 mod classify;
 mod core_bip341;
-mod core_data;
-mod core_fixture;
 mod core_script;
 mod core_sighash;
 mod core_tx_vectors;

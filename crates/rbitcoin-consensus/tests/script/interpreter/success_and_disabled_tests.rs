@@ -338,7 +338,6 @@ fn witness_v0_nulldummy_follows_the_flag() {
 }
 
 /// BIP112: OP_CSV fails when tx.nVersion < 2 (unsigned), matching Core.
-/// (`docs/external_findings/004-csv-nop-and-scriptnum-width.md`).
 #[test]
 fn csv_fails_when_tx_version_below_2() {
     // Script: push 1, CSV, DROP, OP_TRUE — v1 must fail CSV version gate.

@@ -15,8 +15,7 @@ use crate::error::StoreError;
 use crate::header_table::block_header_hash;
 use crate::store::Store;
 use rbitcoin_primitives::{
-    bytes, le_u16, le_u32, le_u64, merkle_root_from_txids, schema_file_openable, Fk, Height,
-    SCHEMA_VERSION, STORE_MAGIC,
+    bytes, le_u16, le_u32, le_u64, merkle_root_from_txids, Fk, Height, SCHEMA_VERSION, STORE_MAGIC,
 };
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -119,7 +118,7 @@ impl TipSeal {
             return Err(StoreError::BadMagic);
         }
         let ver = le_u16!(buf, 4);
-        if !schema_file_openable(ver) {
+        if ver != SCHEMA_VERSION {
             return Err(StoreError::BadSchema(ver));
         }
         Ok(Some(Self {
@@ -195,34 +194,26 @@ impl TipFault {
 
 /// Cut or refuse a `confirmed[]` with a null slot under the tip open keeps.
 ///
-/// A torn page comes back from the write-ahead image, so the only nulls a
-/// crash of this binary leaves are on top: above the sealed tip, or a
-/// trailing run under it that the trim removes. A binary without the image
-/// rewrote the 4 KiB block that holds the sealed tip on every barrier, so a
-/// null in that block is its crash: the tip is cut below the first one, as
-/// the window used to. A null anywhere else is not crash damage. Open would
-/// build a fence without that height and clear its strong bits, so it
-/// refuses before any repair runs.
-///
-/// The cut is in RAM. `true` means the caller flushes `confirmed` once the
-/// spend delta has adopted a pre-30 `spent.body` and `meta` is current. The
-/// flush arms a mark, which needs a current `meta`, and a current `meta`
-/// beside a populated body with no `spent.delta/` refuses. A stop before
-/// that flush cuts again at the next open.
+/// A torn page comes back from its guard image, so the nulls a crash leaves
+/// are on top: above the sealed tip, or a trailing run under it that the
+/// trim removes. A null inside the 4 KiB block that holds the sealed tip
+/// cuts the tip below the first one. A null anywhere else is not crash
+/// damage. Open would build a fence without that height and clear its strong
+/// bits, so it refuses before any repair runs.
 pub(crate) fn cut_or_refuse_confirmed_hole(
     dir: &Path,
     confirmed: &crate::chain::ConfirmedTable,
-) -> Result<bool, StoreError> {
+) -> Result<(), StoreError> {
     use crate::array_table::{ELEM, FLUSH_SCRATCH};
     use crate::file::FILE_HEADER_LEN;
     let Some(tip) = confirmed.tip_height() else {
-        return Ok(false);
+        return Ok(());
     };
     let cap = TipSeal::load(dir)?.map_or(tip.0, |s| s.tip_height.min(tip.0));
     let mut top = cap;
     while confirmed.get(Height(top))?.is_none() {
         let Some(below) = top.checked_sub(1) else {
-            return Ok(false);
+            return Ok(());
         };
         top = below;
     }
@@ -231,7 +222,7 @@ pub(crate) fn cut_or_refuse_confirmed_hole(
         Ok(None) => Some(Ok(h)),
         Err(e) => Some(Err(e)),
     }) else {
-        return Ok(false);
+        return Ok(());
     };
     let hole = hole?;
     // The block is the one that holds the sealed tip, not the top non-null
@@ -250,7 +241,7 @@ pub(crate) fn cut_or_refuse_confirmed_hole(
     );
     let write = crate::array_table::ClassCWrite::new();
     confirmed.arr.truncate(&write, u64::from(hole))?;
-    Ok(true)
+    confirmed.flush()
 }
 
 impl Store {

@@ -19,7 +19,6 @@ test = false
 
 
 [features]
-mutants = []
 # Skip file flushes in `suite` (`cargo test --workspace --features
 # skip-flushes`, TESTING.md).
 skip-flushes = []
@@ -38,7 +37,6 @@ rbitcoin-ibd = { workspace = true }
 rbitcoin-rpc = { workspace = true }
 rbitcoin-electrum = { workspace = true }
 rbitcoin-esplora = { workspace = true }
-rbitcoin-sv2 = { workspace = true }
 rbitcoin-scruple = { workspace = true }
 bitcoin = { workspace = true }
 bitcoin_hashes = { workspace = true }

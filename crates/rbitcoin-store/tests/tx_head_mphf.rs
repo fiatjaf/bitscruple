@@ -111,7 +111,6 @@ fn tx_head_mphf_open_is_header_only() {
         .collect();
     let h = TxHeadMphf::write(&base, &pairs).unwrap();
     assert_eq!(h.mphf.g_bytes_resident(), 0);
-    assert!(!rel_path(&base).is_file());
     assert_eq!(&std::fs::read(mphf_path(&base)).unwrap()[0..4], b"BDZ2");
     let slots = h.slots_for(&[pairs[0].0]).unwrap();
     assert_eq!(slots.len(), 1);
@@ -145,23 +144,19 @@ fn group_assigned_pairs_unique_and_bip30_newest() {
 }
 
 #[test]
-fn tx_head_mphf_unlinks_leftover_rel_and_bip30_mlt() {
-    let dir = tmp("leftover-rel");
+fn tx_head_mphf_bip30_mlt() {
+    let dir = tmp("bip30-mlt");
     let base = dir.join("000000");
     let key = 0xB1B0_u64;
     let pairs = vec![(key, 1u32), (0x2222, 2), (key, 3)];
-    std::fs::write(rel_path(&base), [1u8, 2, 3, 4]).unwrap();
     let h = TxHeadMphf::write(&base, &pairs).unwrap();
-    assert!(!rel_path(&base).is_file());
     let slots = h.slots_for(&[key]).unwrap();
     assert_eq!(slots, vec![2]);
     let rels = h
         .read_rels_batch(&slots, &mut rbitcoin_store::IoCtx::none())
         .unwrap();
     assert_eq!(rels[0], vec![3, 1]);
-    std::fs::write(rel_path(&base), [9u8; 4]).unwrap();
     let h2 = TxHeadMphf::open(&base).unwrap();
-    assert!(!rel_path(&base).is_file());
     assert_eq!(
         h2.read_rels_batch(&slots, &mut rbitcoin_store::IoCtx::none())
             .unwrap()[0],

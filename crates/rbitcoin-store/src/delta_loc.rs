@@ -4,10 +4,8 @@
 //! [`DeltaLoc`] is the single-plane u16 sibling used by `seqsigwit.loc`.
 
 use crate::error::StoreError;
-use crate::file::{
-    leading_header_bytes, write_synced_tmp_rename, GrowPolicy, TableFile, FILE_HEADER_LEN,
-};
-use rbitcoin_primitives::{le_u16, le_u32, le_u64, Fk, TableKind, SCHEMA_VERSION};
+use crate::file::{GrowPolicy, TableFile, FILE_HEADER_LEN};
+use rbitcoin_primitives::{le_u16, le_u32, le_u64, Fk, TableKind};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::RwLock;
@@ -136,8 +134,6 @@ pub const CREATE_OVF_MISSING: &str = "invariant: create.loc overflow missing";
 #[doc(hidden)]
 pub const SEQSIGWIT_OVF_MISSING: &str = "invariant: seqsigwit.loc overflow missing";
 pub const CREATE_OVF_SLOT: u64 = 16;
-#[doc(hidden)]
-pub const CREATE_OVF_SLOT_V22: u64 = 12;
 
 #[inline]
 pub fn loc_window(id: u64) -> u64 {
@@ -857,75 +853,6 @@ pub fn load_create_ovf(
         "invariant: create.loc ovf order",
         |row| (le_u64!(row, 0), le_u32!(row, 8), le_u32!(row, 12)),
     )
-}
-
-#[doc(hidden)]
-pub fn create_ovf_header_ver(ovf: &TableFile) -> Result<u16, StoreError> {
-    let mut hdr = [0u8; FILE_HEADER_LEN];
-    ovf.pread_at(0, &mut hdr)?;
-    Ok(u16::from_le_bytes([hdr[4], hdr[5]]))
-}
-
-/// Schema 22 `create.loc.ovf` is 12 B (`fk:u64` + two u16). Schema 23 is 16 B
-/// (`fk:u64` + two u32). Rewrite on open so occupied 22 Class A can resume IBD.
-pub fn migrate_create_ovf_v22_if_needed(path: &Path) -> Result<(), StoreError> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let ovf = open_loc_file(path, TableKind::DeltaLoc)?;
-    let ver = create_ovf_header_ver(&ovf)?;
-    let data = ovf.data_len();
-    if ver >= 23 {
-        return Ok(());
-    }
-    if data == 0 {
-        let hdr = leading_header_bytes(TableKind::DeltaLoc, FILE_HEADER_LEN as u64);
-        ovf.write_at(0, &hdr)?;
-        ovf.flush()?;
-        return Ok(());
-    }
-    if data.is_multiple_of(CREATE_OVF_SLOT) && !data.is_multiple_of(CREATE_OVF_SLOT_V22) {
-        let logical = FILE_HEADER_LEN as u64 + data;
-        let hdr = leading_header_bytes(TableKind::DeltaLoc, logical);
-        ovf.write_at(0, &hdr)?;
-        ovf.flush()?;
-        return Ok(());
-    }
-    if !data.is_multiple_of(CREATE_OVF_SLOT_V22) {
-        return Err(StoreError::Corrupt("invariant: create.loc ovf size"));
-    }
-    let mut bytes = vec![0u8; data as usize];
-    ovf.read_at(FILE_HEADER_LEN as u64, &mut bytes)?;
-    drop(ovf);
-    let n = (data / CREATE_OVF_SLOT_V22) as usize;
-    let mut payload = Vec::with_capacity(n * CREATE_OVF_SLOT as usize);
-    let mut prev = 0u64;
-    let (raw, _) = bytes.as_chunks::<{ CREATE_OVF_SLOT_V22 as usize }>();
-    for row in raw {
-        let fk = le_u64!(row, 0);
-        let strides = le_u16!(row, 8);
-        let n_out = le_u16!(row, 10);
-        if fk == 0 {
-            return Err(StoreError::Corrupt("invariant: create.loc ovf order"));
-        }
-        if prev != 0 && fk <= prev {
-            return Err(StoreError::Corrupt("invariant: create.loc ovf order"));
-        }
-        prev = fk;
-        payload.extend_from_slice(&encode_create_ovf_row(
-            fk,
-            u32::from(strides),
-            u32::from(n_out),
-        ));
-    }
-    let logical = FILE_HEADER_LEN as u64 + payload.len() as u64;
-    let mut blob = leading_header_bytes(TableKind::DeltaLoc, logical).to_vec();
-    blob.extend_from_slice(&payload);
-    write_synced_tmp_rename(path, &blob)?;
-    rbitcoin_log::warn!(
-        "store: rewriting create.loc.ovf 12 B rows to 16 B (schema {SCHEMA_VERSION})"
-    );
-    Ok(())
 }
 
 pub fn create_table_file(path: &Path, kind: TableKind) -> Result<TableFile, StoreError> {

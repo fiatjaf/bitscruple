@@ -18,7 +18,7 @@ use bitcoin::{Amount, ScriptBuf, Witness};
 use serde_json::Value;
 
 fn load_rows() -> Vec<Value> {
-    let path = super::core_fixture::stage_core_json("script_tests.json");
+    let path = super::core_fixture("script_tests.json");
     let s = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("missing {path:?}: {e}"));
     serde_json::from_str(&s).expect("script_tests.json")
 }
@@ -586,8 +586,7 @@ fn core_script_tests_all_rows() {
 }
 
 /// Our script corpus, in addition to Core's JSON. Each `row` is Core
-/// `script_tests.json` form. The pinned Core oracle in `script-oracle/` runs the
-/// same file.
+/// `script_tests.json` form.
 #[test]
 fn script_corpus_rows_match_our_interpreter() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

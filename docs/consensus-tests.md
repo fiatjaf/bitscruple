@@ -2,23 +2,19 @@
 
 Every consensus rule **we implement** (not delegated wholesale to rust-bitcoin) has an automated test that would fail if the check were removed or inverted.
 
-**Out of scope:** secp256k1, which stays the shared library. Script opcode parity against Bitcoin Core is this corpus (`crates/rbitcoin-consensus/tests/fixtures/script_corpus/`) plus Core's JSON (`script_tests.json`, `tx_valid.json`, `tx_invalid.json`, `sighash.json`), both checked against the pinned Core `VerifyScript`. Not every historical mainnet retarget. One boundary is pinned: height 32256 compact `0x1d00d86a`, plus the quarter, 4×, and pow-limit clamp literals (`mainnet_retarget_32256_matches_core_compact`, `retarget_clamps_timespan_and_caps_at_pow_limit`).
+**Out of scope:** secp256k1, which stays the shared library. Script opcode parity against Bitcoin Core is this corpus (`crates/rbitcoin-consensus/tests/fixtures/script_corpus/`) plus Core's JSON (`script_tests.json`, `tx_valid.json`, `tx_invalid.json`, `sighash.json`). Not every historical mainnet retarget. One boundary is pinned: height 32256 compact `0x1d00d86a`, plus the quarter, 4×, and pow-limit clamp literals (`mainnet_retarget_32256_matches_core_compact`, `retarget_clamps_timespan_and_caps_at_pow_limit`).
 
 ## Running
 
 ```bash
-nix-shell
 cargo test -p rbitcoin-consensus --test suite
 cargo test -p rbitcoin-test --test suite consensus_rules::
-# Hornet spec.h / spec.html mapped subset (same tests, named selector):
-./scripts/test-hornet-rules.sh
 # Core JSON corpora (script_tests / tx_valid / tx_invalid / sighash / BIP341):
 cargo test -p rbitcoin-consensus --test suite core_script_tests_all_rows -- --nocapture
 cargo test -p rbitcoin-consensus --test suite core_tx_ -- --nocapture
 cargo test -p rbitcoin-consensus --test suite core_sighash -- --nocapture
 cargo test -p rbitcoin-consensus --test suite core_bip341 -- --nocapture
 cargo test -p rbitcoin-consensus --test suite script_corpus_rows_match_our_interpreter -- --quiet
-cargo test --manifest-path script-oracle/Cargo.toml --quiet
 cargo test -p rbitcoin-consensus --test suite block_866342 -- --nocapture
 cargo test -p rbitcoin-consensus --test suite script_edge
 # broader integration still covers connect success paths:
@@ -27,26 +23,23 @@ cargo test -p rbitcoin-test --test suite scenarios::consensus_
 
 ## Core consensus corpora (1:1 surface)
 
-Staged each `cargo test` run from the Bitcoin Core submodule (master
-**`f9e4b897`**, after v32.1)
-`third_party/bitcoin/src/test/data/` (MIT). Offline after
-`./scripts/core-functional/init-submodule.sh`. Bump the gitlink pin when
-refreshing; do not check copies into `tests/fixtures/`.
+Copied from Bitcoin Core master **`f9e4b897`** (after v32.1),
+`src/test/data/` (MIT), to `crates/rbitcoin-consensus/tests/fixtures/core/`.
 
 | Fixture | Path | Harness | Success criterion |
 |---------|------|---------|-------------------|
-| `script_tests.json` | `third_party/bitcoin/src/test/data/` (staged to `$CARGO_TARGET_DIR/core-data/`) | `script::core_vectors::core_script_tests_all_rows` | **every** data row; `fail == 0` (no allowlist) |
+| `script_tests.json` | `tests/fixtures/core/` | `script::core_vectors::core_script_tests_all_rows` | **every** data row; `fail == 0` (no allowlist) |
 | `tx_valid.json` | same | `script::core_tx_vectors::core_tx_valid_all_rows` | every data row accept |
 | `tx_invalid.json` | same | `script::core_tx_vectors::core_tx_invalid_all_rows` | every data row reject |
 | `sighash.json` | same | `script::core_sighash::core_sighash_all_rows` | every data row digest matches Core |
 | `bip341_wallet_vectors.json` | same | `script::core_bip341::core_bip341_wallet_vectors_all_rows` | key-path fully-signed + per-input spends accept; unknown-leaf script-path accepts |
-| `script_corpus/script_tests.json` | `tests/fixtures/script_corpus/` (ours, Core row form) | `script::core_vectors::script_corpus_rows_match_our_interpreter` and `script-oracle` | every row accept/reject matches the file; the oracle is the pinned Core `VerifyScript` |
+| `script_corpus/script_tests.json` | `tests/fixtures/script_corpus/` (ours, Core row form) | `script::core_vectors::script_corpus_rows_match_our_interpreter` | every row accept/reject matches the file |
 | mainnet 866342 + prevouts | `tests/fixtures/block_866342/` (Floresta zstd) | `block::block_866342::block_866342_structure_scripts_and_overweight` | structure at height + every non-coinbase `verify_job_all_inputs`; extra-NOP clone is 4_000_001 WU |
 | BIP 54 vectors (`timestamps`, `coinbases`, `txsize`, `sigops`) | `tests/fixtures/bip54/` (bitcoin/bips `bip-0054/test_vectors`; the two large files under zstd) | `block::bip54_vectors::*` | every case accepts or rejects as its `valid` says, with mainnet parameters and `enforce_bip54` set; a reject carries the BIP 54 reason |
 
 ### How the harness works
 
-1. Stage JSON from the submodule (not network, not an in-tree copy).
+1. Read the JSON.
 2. Parse Core script language / hex txs.
 3. Build Core-style **credit/spend** txs (script_tests) or deserialize fixture txs (tx_*).
 4. Call shipped **`verify_job_all_inputs(ScriptCheckJob)`** (or bare EvalScript+P2SH path when `WITNESS` flag is off — Core treats v0 programs as bare without that flag).
@@ -70,23 +63,10 @@ refreshing; do not check copies into `tests/fixtures/`.
 | Topic | Doc |
 |-------|-----|
 | rust-bitcoin gaps we wrap | [`rust-bitcoin-limitations.md`](./rust-bitcoin-limitations.md) |
-| External consensus findings | [`external_findings/`](./external_findings/) |
 
 ### Origin / update
 
 See `crates/rbitcoin-consensus/tests/fixtures/README.md`.
-
-The BLVM / Orange Paper register (163 ids) is a separate crosswalk:
-[`blvm-consensus-crosswalk.md`](./blvm-consensus-crosswalk.md). It does
-not own these S/H/C rows.
-
-Hornet’s published rule table is a gap checklist against this matrix, not a
-second spec. The ID map is [`peer-clients.md`](./peer-clients.md) § Hornet
-block-validation rules. The page and `spec.h` match at `0e3b0a1b` (35 rules,
-S02 and S03 separate). GitHub `main` `151462fa` still folds S02 into S03.
-Selector: `./scripts/test-hornet-rules.sh` (runs `structure_rule_tests`,
-header version/time, `finality_tests`, `sigop_cost_tests`,
-`consensus_rules`).
 
 ## A. Block structure — `validate_block_structure_hashed`
 
@@ -111,7 +91,7 @@ header version/time, `finality_tests`, `sigop_cost_tests`,
 | S17 | No duplicate outpoints in a tx | `bad-txns-inputs-duplicate` | `rpc_regtest_from_genesis` |
 | S18 | Non-coinbase inputs non-null | `bad-txns-prevout-null` | `rpc_regtest_from_genesis` |
 
-The Test column is the witness. Do not copy it into [`TESTING.md`](../TESTING.md) or [`peer-clients.md`](./peer-clients.md).
+The Test column is the witness. Do not copy it into [`TESTING.md`](../TESTING.md).
 
 ## B. Header — `validate_header` / helpers
 
@@ -137,11 +117,11 @@ walks) and `crates/rbitcoin-consensus/tests/header/median_time_past_tests.rs`
 |----|------|--------------|------|
 | C15 | Core `tx_valid` / `tx_invalid` | accept / reject at listed flags; valid still accepts with extra implemented flags off (FillFlags-implied bits skipped); invalid still rejects with extra **restriction** flags on (not P2SH/WITNESS/TAPROOT class changes) | `script::core_tx_vectors::*` |
 | C16 | Core `script_tests.json` | accept / reject | `script::core_vectors::core_script_tests_all_rows` |
-| C17 | Stack + altstack share `MAX_STACK_SIZE` | `stack size` | `stack_and_altstack_share_max_size_on_pushdata` ([022](./external_findings/022-stack-altstack-share-max-size.md)) |
+| C17 | Stack + altstack share `MAX_STACK_SIZE` | `stack size` | `stack_and_altstack_share_max_size_on_pushdata` |
 | C18 | Core `sighash.json` | 32-byte digest via `SighashCache::legacy_signature_hash` | `script::core_sighash::core_sighash_all_rows` |
 | C19 | Core `bip341_wallet_vectors.json` | `verify_job_all_inputs` accept (taproot+witness) | `script::core_bip341::core_bip341_wallet_vectors_all_rows` |
 | C20 | Mainnet 866342 + Floresta prevouts | structure + scripts; overweight 4_000_001 WU rejects | `block::block_866342::*` |
-| C21 | Tapscript initial witness 1000 / 520 | `stack size` / `PUSH_SIZE`; OP_SUCCESS overrides | `script_path_rejects_initial_stack_over_max_size` ([023](./external_findings/023-tapscript-initial-stack-limits.md)) |
+| C21 | Tapscript initial witness 1000 / 520 | `stack size` / `PUSH_SIZE`; OP_SUCCESS overrides | `script_path_rejects_initial_stack_over_max_size` |
 | C24 | Signet last 38-byte BIP141 commitment; challenge P2SH|WITNESS|DERSIG|NULLDUMMY (no CLEANSTACK); no solution section spends any challenge with an empty scriptSig and witness; the modified commitment re-encodes pushes like Core `CScript <<` (empty push keeps its bare opcode) | accept / `signet solution invalid` | `witness_commitment_index_last_exact_38_byte`, `signet_challenge_op_true_twice_is_not_cleanstack`, `signet_challenge_p2wpkh_empty_witness_rejected`, `missing_signet_section_lets_challenge_script_decide`, `signet_section_reencodes_pushes_like_core_cscript` |
 | C25 | BIP342 tapscript validation weight | `tapscript validation weight` | `script_path_rejects_tapscript_validation_weight` |
 | C26 | P2SH scriptSig eval + IsPushOnly | `script too large` / accept OP_1NEGATE | `p2sh_legacy_op_1negate_scriptsig_accepted`, `p2sh_legacy_scriptsig_over_10k_rejected` |
@@ -152,13 +132,13 @@ walks) and `crates/rbitcoin-consensus/tests/header/median_time_past_tests.rs`
 | C32 | P2PKH fast path: scriptSig push > 520 falls back to the interpreter | `PUSH_SIZE` | `p2pkh_signature_push_over_520_rejected_pre_bip66` |
 | C33 | P2WPKH fast path (native + nested): strict DER only with DERSIG; witness element ≤ 520 | `PUSH_SIZE` / DER reject | `p2wpkh_der_follows_bip66_flag_and_push_size` |
 | C34 | Base CHECKMULTISIG FindAndDelete of an empty sig removes every OP_0 opcode before the other sigs hash scriptCode | accept / `SIG_DER` | `legacy_multisig_empty_sig_deletes_op_0_from_script_code` |
-| C35 | P2SH scriptPubKey `HASH160 <20> EQUAL` runs on the scriptSig stack: 1000 items fail `MAX_STACK_SIZE` at the `<20>` push, with or without BIP16 | `stack size` | `p2sh_script_pubkey_push_counts_against_max_stack_size` ([086](./external_findings/086-p2sh-spk-stack-size.md)) |
+| C35 | P2SH scriptPubKey `HASH160 <20> EQUAL` runs on the scriptSig stack: 1000 items fail `MAX_STACK_SIZE` at the `<20>` push, with or without BIP16 | `stack size` | `p2sh_script_pubkey_push_counts_against_max_stack_size` |
 | C36 | A tx is final at the connect height | `locktime=100` accepts at height 101; `locktime==height` rejects | `header_and_spending_boundaries` |
 | C37 | BIP30: a txid is not created again while an unspent output of that txid still exists. Exceptions 91842 and 91880. The BIP34 ancestry skip resolves the ancestor once per write and remembers the confirmed header until that block is disconnected. A wrong hash keeps the check on | every connecting block; `is_bip30_repeat_matches_core` | `buried_rules_and_a_lying_header_path`, `bip30_duplicate_coinbase_in_one_batch`, `repeated_coinbase_chain_connects_in_any_batch_split`, `repeated_coinbase_chain_rejects_what_core_rejects`, `bip34_era_repeat_connects_in_any_batch_split`, `bip34_era_repeated_spend_rejects_bip30_in_any_batch_split`, `repeated_coinbase_connects_when_ibd_merges_load_batches`, `respend_of_a_same_block_spend_rejects_in_any_split`, `repeated_tx_spent_in_its_own_block_connects_in_any_split`, `third_copy_of_a_coinbase_connects_in_any_split`, `third_copy_over_an_unspent_copy_rejects_bip30_in_any_split`, `repeated_coinbase_archived_retry_connects_the_valid_prefix`, `bip34_ancestor_in_the_same_write_skips_bip30`, `bip34_ancestor_already_committed_skips_bip30`, `wrong_bip34_ancestor_keeps_bip30_on`, `bip34_ancestor_reorg_drops_the_match` |
-| C38 | An input's prevout exists and is still unspent, also after a multi-block write rejects and IBD retries one block at a time on its archived bodies | height-1 coinbase spend accepts | missing txid → `MissingPrevout`; child-before-parent; a second spend of the same outpoint; two spends in one block. `header_and_spending_boundaries`; a later block re-spends a same-block spend after the merged write rejects: `consensus_rules::respend_of_a_same_block_spend_rejects_on_single_block_retry`, IBD `merged_respend_of_a_same_block_spend_is_rejected_alone` ([114](./external_findings/114-respend-after-rejected-write.md)); a block that leaves the chain and connects again, with a spend checkpoint while it was active and another before it returns, keeps an output it spent inside itself spent: `reconnected_block_keeps_its_in_block_spend_across_checkpoints` ([116](./external_findings/116-reconnected-in-block-spend.md)) |
+| C38 | An input's prevout exists and is still unspent, also after a multi-block write rejects and IBD retries one block at a time on its archived bodies | height-1 coinbase spend accepts | missing txid → `MissingPrevout`; child-before-parent; a second spend of the same outpoint; two spends in one block. `header_and_spending_boundaries`; a later block re-spends a same-block spend after the merged write rejects: `consensus_rules::respend_of_a_same_block_spend_rejects_on_single_block_retry`, IBD `merged_respend_of_a_same_block_spend_is_rejected_alone`; a block that leaves the chain and connects again, with a spend checkpoint while it was active and another before it returns, keeps an output it spent inside itself spent: `reconnected_block_keeps_its_in_block_spend_across_checkpoints` |
 | C40 | A tx's output sum ≤ its input sum | `in==out` accepts | `in+1` rejects. `header_and_spending_boundaries` |
 | C41 | BIP68 relative finality. The coinbase is not an input: version ≥ 2 and a relative lock that would fail on a non-coinbase still connect | `nSequence=10` at height 101 accepts; time-type after MTP | `nSequence=200` at 101 rejects; `bip68_skips_a_coinbase_whose_relative_lock_would_fail`; `finality_tests` 109/110 |
-| C42 | An input binds only to an output from an earlier block or an earlier tx in its own block, also inside one multi-block confirm batch (Core connects one block at a time). A repeated txid binds the newest copy created before the spend, including when the bodies are already archived | `MissingPrevout` (`bad-txns-inputs-missingorspent`) | `consensus_rules::same_batch_spend_of_a_later_block_is_missing`; `plan_batch_spend_between_repeated_txid_binds_the_earlier_copy`; `repeated_coinbase_archived_retry_connects_the_valid_prefix`; IBD isolation `batched_spend_of_a_later_block_is_rejected_alone` ([087](./external_findings/087-forward-spend-in-batch.md)); same block: `header_and_spending_boundaries` ([005](./external_findings/005-non-topological-block-accepted.md)) |
+| C42 | An input binds only to an output from an earlier block or an earlier tx in its own block, also inside one multi-block confirm batch (Core connects one block at a time). A repeated txid binds the newest copy created before the spend, including when the bodies are already archived | `MissingPrevout` (`bad-txns-inputs-missingorspent`) | `consensus_rules::same_batch_spend_of_a_later_block_is_missing`; `plan_batch_spend_between_repeated_txid_binds_the_earlier_copy`; `repeated_coinbase_archived_retry_connects_the_valid_prefix`; IBD isolation `batched_spend_of_a_later_block_is_rejected_alone`; same block: `header_and_spending_boundaries` |
 | C43 | An output whose script starts with `OP_RETURN`, or is longer than 10,000 bytes, is not a coin. A 10,000-byte script that does not start with `OP_RETURN` is a coin. The archive still stores the output | `MissingPrevout` / `bad-txns-inputs-missingorspent`, with scripts on and under a height-only milestone | `spending_an_unspendable_output_is_missing_prevout`; `resolve_prevout_rejects_an_unspendable_script`; `proposal_spend_of_an_unspendable_output_is_missing` |
 | C44 | Anchored script skip requires this block's hash and the anchor hash on the header path. A failing script above the anchor, or under a different hash, still runs | confirm accepts only when both hashes match | `anchored_milestone_skips_a_failing_p2pkh_script` (empty P2PKH scriptSig) |
 
@@ -169,7 +149,5 @@ walks) and `crates/rbitcoin-consensus/tests/header/median_time_past_tests.rs`
 3. For Core corpora: every row must pass; never reintroduce allowlist/skip debt.
 4. Assert the reject code or variant a caller matches, so removing the check fails the test. Do not pin incidental log prose.
 
-Dependency gate: `cargo tree -i bitcoinconsensus` must not resolve
-(product workspace). The isolated [`fuzz/`](../fuzz/) workspace may depend on
-it as a **fuzz-oracle-only** interpreter (`script_kernel_differential`); that
-crate is not a product consensus path.
+Dependency gate: `cargo tree -i bitcoinconsensus` must not resolve.
+

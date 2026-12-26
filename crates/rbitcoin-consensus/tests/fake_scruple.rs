@@ -1,5 +1,5 @@
 use bitcoin::block::Version;
-use bitcoin::{Block, CompactTarget, ScriptBuf, Target};
+use bitcoin::{CompactTarget, ScriptBuf, Target};
 use rbitcoin_consensus::block::{check_coinbase_value, ValidationContext};
 use rbitcoin_consensus::fake_scruple::*;
 use rbitcoin_consensus::{block_reject_reason, ChainParams, Milestone};
@@ -136,34 +136,6 @@ fn prepare_regtest_candidate_keeps_version_and_txids() {
     );
     let target = Target::from_compact(block.header.bits);
     assert!(block.header.validate_pow(target).is_ok());
-}
-
-/// The fuzzer compares with Bitcoin Core on this block, so it is on Core's
-/// regtest genesis.
-#[test]
-fn regtest_height1_fixture_matches_mine_empty() {
-    let genesis = rbitcoin_consensus::testutil::regtest_genesis();
-    let b = mine_empty_regtest(
-        genesis.block_hash(),
-        genesis.header.time + REGTEST_BLOCK_SPACING,
-        1,
-    );
-    let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/regtest_height1.bin");
-    let raw = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-    let got: Block = bitcoin::consensus::encode::deserialize(&raw).expect("fixture block");
-    assert_eq!(got.header.prev_blockhash, genesis.block_hash());
-    assert_eq!(
-        got.header.bits,
-        CompactTarget::from_consensus(REGTEST_POW_BITS)
-    );
-    let target = Target::from_compact(got.header.bits);
-    assert!(got.header.validate_pow(target).is_ok());
-    assert_eq!(
-        bitcoin::consensus::encode::serialize(&b),
-        raw,
-        "regtest_height1.bin must match mine_empty_regtest(genesis, t+600, 1)"
-    );
 }
 
 /// A miner gets a deposit in every block, unless the test says what is
